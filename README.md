@@ -2,7 +2,7 @@
 
 Tag et billede af en vare. Appen finder ud af, hvad det er, søger priser og skriver en færdig annonce.
 
-Status: version 2.1 (Android). Ikke testet på en rigtig telefon endnu.
+Status: version 2.2 (Android). Ikke testet på en rigtig telefon endnu.
 
 ## Mapper
 - `www/` – selve appen (skærme, prisregning, prissøgning)

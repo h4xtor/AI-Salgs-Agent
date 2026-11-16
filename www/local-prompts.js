@@ -16,8 +16,9 @@
       'Step 2: From that text and the photo, decide the brand, the exact model number and what kind of product it is.',
       stand ? `The seller says the condition is: ${stand}.` : '',
       notes ? `Seller notes: ${notes}` : '',
+      'weight_kg = your best estimate of the shipping weight in kg including simple packaging.',
       'Return only this JSON:',
-      '{"label_text":"all text read on labels","brand":"","model":"exact model number from the label","product":"short English name: brand + model + product type","product_da":"kort dansk navn: mærke + model + type","category":"","condition_guess":"new|like new|used|worn|broken","facts":["short facts that are visible, e.g. number of ports"],"search_query":"search words that find the exact same item on eBay, usually brand + model","confidence":0.0}',
+      '{"label_text":"all text read on labels","brand":"","model":"exact model number from the label","product":"short English name: brand + model + product type","product_da":"kort dansk navn: mærke + model + type","category":"","condition_guess":"new|like new|used|worn|broken","facts":["short facts that are visible, e.g. number of ports"],"search_query":"search words that find the exact same item on eBay, usually brand + model","weight_kg":0,"confidence":0.0}',
     ].filter(Boolean).join('\n');
   }
 

@@ -277,6 +277,100 @@ class LocalAiPlugin : Plugin() {
         }
     }
 
+    // ---------------- salgsside-vindue ----------------
+    private var publisherView: View? = null
+    private var publisherWeb: WebView? = null
+    private var publisherCall: PluginCall? = null
+    private var backCallback: androidx.activity.OnBackPressedCallback? = null
+
+    @SuppressLint("SetJavaScriptEnabled")
+    @PluginMethod
+    fun openPublisher(call: PluginCall) {
+        val url = call.getString("url") ?: return call.reject("Mangler adresse")
+        val script = call.getString("script") ?: ""
+        val title = call.getString("title") ?: "Salgsside"
+        val allowed = listOf("https://www.ebay.com/", "https://www.dba.dk/", "https://www.guloggratis.dk/", "https://www.tradera.com/")
+        if (allowed.none { url.startsWith(it) }) return call.reject("Siden er ikke tilladt")
+        call.setKeepAlive(true)
+        main.post {
+            val act = activity as? androidx.appcompat.app.AppCompatActivity ?: return@post call.reject("Appen er ikke åben")
+            closePublisher(false)
+            publisherCall = call
+            val density = act.resources.displayMetrics.density
+            val dp = { v: Int -> (v * density).toInt() }
+            val container = android.widget.LinearLayout(act).apply {
+                orientation = android.widget.LinearLayout.VERTICAL
+                setBackgroundColor(Color.WHITE)
+                fitsSystemWindows = true
+                isClickable = true
+            }
+            val bar = android.widget.LinearLayout(act).apply {
+                orientation = android.widget.LinearLayout.HORIZONTAL
+                setBackgroundColor(Color.parseColor("#16213A"))
+                gravity = android.view.Gravity.CENTER_VERTICAL
+                setPadding(dp(8), dp(6), dp(8), dp(6))
+            }
+            fun barButton(text: String) = android.widget.Button(act).apply {
+                this.text = text; isAllCaps = false; textSize = 16f
+                setTextColor(Color.parseColor("#16213A")); setBackgroundColor(Color.parseColor("#FFC72C"))
+                minHeight = dp(44); setPadding(dp(14), 0, dp(14), 0)
+            }
+            val close = barButton("Luk")
+            val label = android.widget.TextView(act).apply {
+                text = title; textSize = 17f; setTextColor(Color.WHITE)
+                setPadding(dp(12), 0, dp(12), 0)
+                layoutParams = android.widget.LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f)
+            }
+            val refill = barButton("Udfyld igen")
+            bar.addView(close); bar.addView(label); bar.addView(refill)
+            val web = WebView(act)
+            android.webkit.CookieManager.getInstance().setAcceptCookie(true)
+            android.webkit.CookieManager.getInstance().setAcceptThirdPartyCookies(web, true)
+            web.settings.javaScriptEnabled = true
+            web.settings.domStorageEnabled = true
+            web.settings.setSupportMultipleWindows(false)
+            web.settings.javaScriptCanOpenWindowsAutomatically = false
+            // Vis siden som almindelig mobil-Chrome (nogle sider afviser app-browsere)
+            web.settings.userAgentString = web.settings.userAgentString.replace("; wv", "").replace(Regex("Version/\\d+\\.\\d+ "), "")
+            val runFill = Runnable { if (script.isNotEmpty()) web.evaluateJavascript(script, null) }
+            web.webViewClient = object : WebViewClient() {
+                override fun shouldOverrideUrlLoading(view: WebView, request: WebResourceRequest): Boolean {
+                    val u = request.url.toString()
+                    return !(u.startsWith("https://") || u.startsWith("http://"))
+                }
+                override fun onPageFinished(view: WebView, finishedUrl: String) {
+                    main.removeCallbacks(runFill)
+                    main.postDelayed(runFill, 1500)
+                }
+            }
+            web.webChromeClient = android.webkit.WebChromeClient()
+            container.addView(bar, android.widget.LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT))
+            container.addView(web, android.widget.LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, 0, 1f))
+            close.setOnClickListener { closePublisher(true) }
+            refill.setOnClickListener { web.evaluateJavascript("window.__saState=null;window.__saRunning=false;", null); runFill.run() }
+            val root = act.findViewById<ViewGroup>(android.R.id.content)
+            root.addView(container, FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT))
+            publisherView = container
+            publisherWeb = web
+            backCallback = object : androidx.activity.OnBackPressedCallback(true) {
+                override fun handleOnBackPressed() { if (web.canGoBack()) web.goBack() else closePublisher(true) }
+            }.also { act.onBackPressedDispatcher.addCallback(it) }
+            web.loadUrl(url)
+        }
+    }
+
+    @PluginMethod
+    fun closePublisherWindow(call: PluginCall) { main.post { closePublisher(true); call.resolve() } }
+
+    private fun closePublisher(notify: Boolean) {
+        backCallback?.remove(); backCallback = null
+        publisherWeb?.let { try { android.webkit.CookieManager.getInstance().flush(); it.stopLoading(); (it.parent as? ViewGroup)?.removeView(it); it.destroy() } catch (_: Throwable) {} }
+        publisherView?.let { (it.parent as? ViewGroup)?.removeView(it) }
+        publisherWeb = null; publisherView = null
+        publisherCall?.let { if (notify) it.resolve(JSObject().apply { put("closed", true) }); bridge.releaseCall(it) }
+        publisherCall = null
+    }
+
     private fun keepScreenOn(on: Boolean) {
         main.post {
             val w = activity?.window ?: return@post

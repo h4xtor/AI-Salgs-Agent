@@ -275,13 +275,15 @@ async function identify(images) {
 ${state.stand ? 'Sælgeren oplyser, at standen er: ' + state.stand + '.' : ''}
 ${state.notes ? 'Sælgerens noter: ' + state.notes : ''}
 Svar med JSON i dette format:
-{"vare":"kort navn, fx 'Allied Telesis AT-FS750/48 switch'","maerke":"","model":"","kategori":"","stand_gaet":"ny|som ny|brugt|slidt|defekt","data":["vigtige fakta, der er set på billederne"],"soegeord":["2-4 søgninger, der finder sammenlignelige annoncer"],"sikkerhed":0.0,"usikkerhed":"hvad du er i tvivl om, ellers tom streng"}`,
+{"vare":"kort navn, fx 'Allied Telesis AT-FS750/48 switch'","maerke":"","model":"","kategori":"","stand_gaet":"ny|som ny|brugt|slidt|defekt","data":["vigtige fakta, der er set på billederne"],"soegeord":["2-4 søgninger, der finder sammenlignelige annoncer"],"sikkerhed":0.0,"vaegt_kg":0,"usikkerhed":"hvad du er i tvivl om, ellers tom streng"}
+vaegt_kg er dit bedste skøn over forsendelsesvægten i kg med enkel emballage.`,
   });
   const j = extractJson(text);
   if (!j.vare) throw new ApiError('parse', 'AI kunne ikke se, hvad varen er. Prøv et tydeligere billede af typeskiltet.');
   j.soegeord = Array.isArray(j.soegeord) ? j.soegeord : [];
   j.data = Array.isArray(j.data) ? j.data : [];
   j.sikkerhed = Number(j.sikkerhed) || 0;
+  j.weightKg = Number(j.vaegt_kg) || 0;
   return j;
 }
 
@@ -563,6 +565,7 @@ function buildResult(ident, rs, ls, extra) {
 
 function showResult(result) {
   state.result = result;
+  state.photosFor = result.id;
   state.tab = Object.keys(result.listings)[0] || 'ebay';
   history.unshift(result);
   history = history.slice(0, 30);
@@ -717,6 +720,7 @@ async function identifyLocal(images) {
     labelText: String(j.label_text || '').slice(0, 1500),
     // Står modelnummeret ordret i den tekst, der blev læst på billedet? Så er det ikke gættet.
     modelOnLabel: !!j.model && String(j.label_text || '').toLowerCase().replace(/[^a-z0-9]/g, '').includes(String(j.model).toLowerCase().replace(/[^a-z0-9]/g, '')),
+    weightKg: Number(j.weight_kg) || 0,
     searchQuery: String(j.search_query || [j.brand, j.model].filter(Boolean).join(' ') || product).trim(),
     soegeord: [],
     sikkerhed: Number(j.confidence) || 0,
@@ -1025,6 +1029,7 @@ function viewResult() {
       h('button', { class: 'btn small quiet', style: 'margin-top:10px', onclick: regenerateListings }, 'Skriv annoncerne igen')));
   } else if (keys.length) {
     if (!keys.includes(state.tab)) state.tab = keys[0];
+    out.push(h('button', { class: 'btn go', id: 'btn-publish-all', style: 'margin-top:22px', onclick: publishAll }, icon('out'), `Lav opslag på alle ${keys.length} sider`));
     out.push(h('div', { class: 'tabs', role: 'tablist' }, keys.map((k) => h('button', {
       role: 'tab', 'aria-selected': String(state.tab === k),
       onclick: () => { state.tab = k; render(); },
@@ -1032,6 +1037,57 @@ function viewResult() {
     out.push(listingPanel(state.tab));
   }
   return out;
+}
+
+/* ---------- opslag på salgssiderne ---------- */
+const PUB_ORDER = ['dba', 'gul', 'tradera', 'ebay'];
+
+function publishData(pf) {
+  const r = state.result;
+  const l = r.listings[pf];
+  const images = state.photos.length && state.photosFor === r.id ? state.photos.map((p) => p.dataUrl) : (r.thumbs || []);
+  return {
+    title: l.titel,
+    description: l.beskrivelse,
+    price: r.priceDkk || 0,
+    priceSek: r.priceDkk ? Math.round(r.priceDkk / settings.rates.SEK / 10) * 10 : 0,
+    priceForeign: r.priceDkk ? Math.round(r.priceDkk / settings.rates.USD) : 0,
+    condition: r.stand || ({ ny: 'Ny', 'som ny': 'Som ny', brugt: 'Brugt, god stand', slidt: 'Brugt, slidt', defekt: 'Defekt eller til reservedele' })[r.ident.stand_gaet] || '',
+    weightKg: r.ident.weightKg || 0,
+    categoryHint: [r.ident.kategori, r.ident.product, r.ident.vare].filter(Boolean).join(' '),
+    searchQuery: r.ident.searchQuery || r.ident.model || r.name,
+    images,
+  };
+}
+
+async function openPublisher(pf) {
+  const r = state.result;
+  if (!r || !r.listings[pf]) return;
+  if (!r.priceDkk) { toast('Skriv en pris på prisskiltet først.'); return; }
+  const site = window.Publishers.SITES[pf === 'gul' ? 'gul' : pf];
+  const ai = localAi();
+  const d = publishData(pf);
+  if (!(state.photos.length && state.photosFor === r.id)) toast('Bruger små billeder fra historikken. Tag nye billeder for bedre kvalitet.');
+  if (!ai || !ai.openPublisher) {
+    // Uden for appen: kopiér teksten og åbn siden.
+    try { await navigator.clipboard.writeText(`${d.title}\n\n${d.description}`); } catch (e) { /* ignorer */ }
+    window.open(site.start, '_blank');
+    return;
+  }
+  try {
+    await ai.openPublisher({ url: site.start, title: site.name, script: window.Publishers.script(pf, d) });
+  } catch (e) {
+    toast((e && e.message) || 'Salgssiden kunne ikke åbnes');
+  }
+}
+
+async function publishAll() {
+  const r = state.result;
+  const sites = PUB_ORDER.filter((k) => r.listings[k]);
+  for (const k of sites) {
+    toast(`Åbner ${window.Publishers.SITES[k].name}`);
+    await openPublisher(k);
+  }
 }
 
 function listingPanel(pf) {
@@ -1067,7 +1123,8 @@ function listingPanel(pf) {
       h('label', { for: 'l-desc' }, `Beskrivelse (${def.lang})`),
       h('textarea', { id: 'l-desc', oninput: (e) => { l.beskrivelse = e.target.value; persistResult(); } }, l.beskrivelse)),
     h('button', { class: 'btn quiet', onclick: () => copy(l.beskrivelse, 'Beskrivelsen') }, icon('copy'), 'Kopiér beskrivelse'),
-    h('button', { class: 'btn go', onclick: () => window.open(def.url, '_blank') }, icon('out'), def.open));
+    h('button', { class: 'btn go', id: 'btn-publish', onclick: () => openPublisher(pf) }, icon('out'), `Lav opslaget på ${def.name}`),
+    h('p', { class: 'hint' }, 'Appen udfylder annoncen på siden. Du tjekker den og trykker selv på udgiv.'));
 }
 
 async function regenerateListings() {

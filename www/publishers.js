@@ -19,7 +19,7 @@
     window.__saRunning = true;
     const S = window.__saState = window.__saState || { done: {}, log: [] };
     const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
-    const NEVER = /udgiv|publicer|publish|list it|sätt ut|lägg upp|fortsæt|continue|betal|pay|submit/i;
+    const NEVER = /udgiv|publicer|publish|list it|sätt ut|lägg upp|fortsæt|continue|betal|pay|submit|opret annonce|gennemgå/i;
 
     async function waitFor(fn, ms) {
       const end = Date.now() + (ms || 15000);
@@ -83,8 +83,11 @@
     /* ---------------- DBA ---------------- */
     async function dba() {
       if (location.pathname.startsWith('/create-item/start')) {
-        const card = [...document.querySelectorAll('a,button')].find((e) => /Markedspladsen/.test(e.innerText || ''));
-        if (card) { safeClick(card); return; }
+        // "Markedspladsen" er en formular i en indkapslet komponent. Den opretter kun en kladde.
+        const form = await waitFor(() => deepAll('form[action*="/api/create"]')[0], 10000);
+        if (form && !S.done.start) { S.done.start = true; form.requestSubmit ? form.requestSubmit() : form.submit(); return; }
+        if (signedOut()) return banner('Log ind på DBA. Så fortsætter jeg bagefter.');
+        return banner('Tryk på Markedspladsen.');
       }
       if (!/\/recommerce\/create/.test(location.pathname)) {
         if (signedOut() || /login|auth|konto/i.test(location.href)) return banner('Log ind på DBA. Så fortsætter jeg bagefter.');
@@ -119,39 +122,72 @@
     }
 
     /* ---------------- GulogGratis ---------------- */
+    // Vælger i GulogGratis' pop-op-lister: tryk på feltet, tryk på den valgmulighed, hvis tekst passer.
+    async function ggPick(labelRe, wanted) {
+      const btn = [...document.querySelectorAll('button')].find((b) => b.labels && b.labels[0] && labelRe.test(b.labels[0].innerText))
+        || [...document.querySelectorAll('button')].find((b) => b.innerText.trim() === 'Vælg' && labelRe.test(((b.closest('div') || {}).parentElement || {}).innerText || ''));
+      if (!btn) return null;
+      btn.click(); await sleep(900);
+      const leaves = [...document.querySelectorAll('span,div,label')].filter((e) => e.children.length === 0 && e.offsetParent !== null && e.innerText.trim());
+      let leaf = null;
+      for (const w of wanted) { leaf = leaves.find((e) => (w instanceof RegExp ? w.test(e.innerText.trim()) : e.innerText.trim() === w)); if (leaf) break; }
+      if (!leaf) { document.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true })); await sleep(300); return null; }
+      (leaf.closest('button') || leaf.parentElement).click(); await sleep(700);
+      return leaf.innerText.trim();
+    }
+    function ggWeight(kg) {
+      const k = Number(kg) || 0;
+      if (!k) return null;
+      if (k <= 1) return 'Op til 1 kg'; if (k <= 2) return '1 - 2 kg'; if (k <= 3) return '2 - 3 kg'; if (k <= 5) return '3 - 5 kg';
+      if (k <= 10) return '5 - 10 kg'; if (k <= 15) return '10 - 15 kg'; if (k <= 20) return '15 - 20 kg'; return '+20 kg';
+    }
     async function gul() {
       if (signedOut()) return banner('Log ind på GulogGratis. Så fortsætter jeg bagefter.');
       if (!/\/annonce\/opret/.test(location.pathname)) return;
       const file = await waitFor(() => document.getElementById('image-upload') || document.querySelector('input[type=file]'));
       if (file && !S.done.img) { mark('img', await upload(file, d.images), `${d.images.length} billede(r) lagt på`); }
       if (!S.done.cat) {
-        const sugg = await waitFor(() => { const r = [...document.querySelectorAll('input[name=ai-category-suggestions]')]; return r.length ? r : null; }, 20000);
+        const sugg = await waitFor(() => { const r = [...document.querySelectorAll('input[name=ai-category-suggestions]')]; return r.length ? r : null; }, 25000);
         if (sugg) {
           const words = String(d.categoryHint || '').toLowerCase().split(/[^a-zæøå0-9]+/).filter((w) => w.length > 3);
           const pick = sugg.find((r) => words.some((w) => ((r.labels[0] || {}).innerText || '').toLowerCase().includes(w))) || sugg[0];
-          pick.click();
-          mark('cat', true, 'Kategori: ' + ((pick.labels[0] || {}).innerText || '').trim());
+          const txt = ((pick.labels[0] || {}).innerText || '').trim();
+          pick.click(); await sleep(1500);
+          mark('cat', true, 'Kategori: ' + txt);
         } else mark('cat', false, 'Vælg kategori selv');
       }
       const title = await waitFor(() => document.getElementById('title'));
       if (!title) return banner('Formularen blev ikke fundet. Udfyld resten selv.');
-      mark('title', setVal(title, d.title), 'Overskrift');
-      mark('desc', setVal(document.getElementById('description'), d.description), 'Beskrivelse');
-      if (d.condition && !S.done.cond) {
-        const btn = [...document.querySelectorAll('button')].find((b) => b.labels && b.labels[0] && /Varens stand/.test(b.labels[0].innerText));
-        if (btn) {
-          btn.click(); await sleep(900);
-          const map = { 'Ny': 'Ny', 'Som ny': 'Næsten som ny', 'Brugt, god stand': 'God, men brugt', 'Brugt, slidt': 'Slidt', 'Defekt eller til reservedele': 'Defekt' };
-          const want = map[d.condition] || 'God, men brugt';
-          const leaf = [...document.querySelectorAll('span,div,label')].find((e) => e.children.length === 0 && e.offsetParent !== null && e.innerText.trim() === want);
-          const row = leaf && (leaf.closest('button') || leaf.parentElement);
-          if (row) { row.click(); await sleep(600); }
-          mark('cond', !!row, row ? `Stand: ${want}` : 'Vælg stand selv');
-        }
+      // Valglister først – de kan nulstille tekstfelterne, når de ændres.
+      if (!S.done.ptype) {
+        const words = String(d.title + ' ' + (d.categoryHint || '')).toLowerCase().split(/[^a-zæøå0-9]+/).filter((w) => w.length > 3);
+        const got = await ggPick(/Produkttype/, words.map((w) => new RegExp('^' + w + '$', 'i')).concat(words.map((w) => new RegExp(w, 'i'))));
+        mark('ptype', !!got, got ? `Produkttype: ${got}` : 'Vælg produkttype selv');
       }
-      const price = byLabel(/^Pris/i) || document.querySelector('input[name=price],input#price');
-      mark('price', price ? setVal(price, d.price) : false, price ? `Pris: ${d.price} kr.` : 'Skriv prisen selv');
-      banner('Vælg produkttype og forsendelse, hvis siden beder om det. Tryk derefter udgiv.');
+      if (d.condition && !S.done.cond) {
+        const map = { 'Ny': 'Ny', 'Som ny': 'Næsten som ny', 'Brugt, god stand': 'God, men brugt', 'Brugt, slidt': 'Slidt', 'Defekt eller til reservedele': 'Defekt' };
+        const got = await ggPick(/Varens stand/, [map[d.condition] || 'God, men brugt']);
+        mark('cond', !!got, got ? `Stand: ${got}` : 'Vælg stand selv');
+      }
+      if (!S.done.ship) {
+        const w = d.pickupOnly ? 'Nej' : ggWeight(d.weightKg);
+        const got = w ? await ggPick(/Forsendelse|vægtinterval/i, [w]) : null;
+        mark('ship', !!got, got ? `Forsendelse: ${got}${d.weightKg ? ' (AI-skøn, tjek vægten)' : ''}` : 'Vælg forsendelse (vægt) selv');
+      }
+      await sleep(800);
+      // Tekstfelter til sidst, og tjek dem igen, hvis siden har nulstillet dem.
+      for (let round = 0; round < 3; round++) {
+        const t = document.getElementById('title'), de = document.getElementById('description'), pr = document.getElementById('price') || byLabel(/^Pris/i);
+        if (t && t.value !== d.title) setVal(t, d.title);
+        if (de && de.value !== d.description) setVal(de, d.description);
+        if (pr && d.price && pr.value !== String(d.price)) setVal(pr, d.price);
+        await sleep(700);
+      }
+      const t = document.getElementById('title'), de = document.getElementById('description'), pr = document.getElementById('price');
+      mark('title', !!t && t.value === d.title, 'Overskrift');
+      mark('desc', !!de && de.value === d.description, 'Beskrivelse');
+      mark('price', !!pr && pr.value === String(d.price), pr ? `Pris: ${d.price} kr.` : 'Skriv prisen selv (vælg forsendelse først)');
+      banner('Tjek annoncen og tryk Opret annonce.');
     }
 
     /* ---------------- eBay (ikke afprøvet hele vejen) ---------------- */
@@ -192,7 +228,10 @@
       mark('title', setVal(title, d.title), 'Overskrift');
       mark('desc', setRich(document.getElementById('tip-tap-editor') || document.querySelector('[contenteditable=true]'), d.description), 'Beskrivelse');
       const bid = document.getElementById('openingBid') || byLabel(/pris/i);
-      mark('price', bid && d.priceForeign ? setVal(bid, d.priceForeign) : false, bid ? `Pris: ${d.priceForeign}` : 'Skriv prisen selv');
+      // Tradera viser prisen i brugerens valuta (DKK for danskere, SEK for svenskere).
+      const cur = /DKK/.test((bid && bid.closest('div') && bid.closest('div').parentElement || document.body).innerText) ? 'DKK' : 'SEK';
+      const val = cur === 'DKK' ? d.price : d.priceSek;
+      mark('price', bid && val ? setVal(bid, val) : false, bid ? `Startpris: ${val} ${cur}` : 'Skriv prisen selv');
       const cat = (document.body.innerText.match(/Kategori\n([^\n]+)/) || [])[1];
       mark('cat', !!cat && !/Vælg/.test(cat), cat && !/Vælg/.test(cat) ? `Kategori: ${cat}` : 'Vælg kategori selv');
       banner('Vælg stand, sæt flueben i "Jeg bekræfter" og tryk Publicer.');

@@ -17,6 +17,7 @@ function mockScript({ ident, listing, ebay, dba, mode, downloaded }) {
     addListener: async (ev, fn) => { L[ev] = fn; return { remove() { delete L[ev]; } }; },
     download: async ({ expectedBytes, url, fileName }) => { window.__dl = { url, fileName, expectedBytes }; for (let i = 1; i <= 5; i++) { await sleep(60); L.downloadProgress && L.downloadProgress({ bytes: expectedBytes * i / 5, total: expectedBytes }); } st.downloaded = true; return { bytes: expectedBytes }; },
     cancelDownload: async () => {},
+    openPublisher: async (o) => { (window.__pub = window.__pub || []).push(o); await sleep(30); return { closed: true }; },
     deleteModel: async () => { st.downloaded = false; st.loaded = false; },
     load: async () => { await sleep(50); st.loaded = true; return { backend: 'gpu', ms: 50 }; },
     generate: async ({ images, prompt, system }) => { window.__calls.push({ n: images.length, prompt, system }); await sleep(60); if (mode === 'genfail') throw new Error('Out of memory'); return { text: images.length ? ident : listing, ms: 60 }; },
@@ -132,6 +133,25 @@ function mockScript({ ident, listing, ebay, dba, mode, downloaded }) {
   await t.page.waitForSelector('#price-input', { timeout: 10000 });
   const pv = await t.page.inputValue('#price-input'), tv = await t.page.inputValue('#l-title'); ok(pv === '670' && tv.startsWith('Allied Telesis AT-FS750/48'), 'ét tryk gav vare, pris og annonce uden mellemtrin (brugt-pulje, midtpris 665 → 670): ' + pv + ' | ' + tv);
   ok(t.errors.length === 0, 'ingen JS-fejl');
+  await t.ctx.close();
+
+  console.log('\n[2d] Opslag på salgssiderne');
+  t = await mk({ downloaded: true, auto: true });
+  await addPhoto(t.page); await t.page.click('#btn-run');
+  await t.page.waitForSelector('#btn-publish-all', { timeout: 10000 });
+  await t.page.click('.tabs button:has-text("DBA")');
+  await t.page.click('#btn-publish');
+  let pub = await t.page.evaluate(() => window.__pub);
+  ok(pub.length === 1 && pub[0].url === 'https://www.dba.dk/create-item/start' && pub[0].title === 'DBA', 'DBA-opslag åbner DBAs opret-side i appen');
+  ok(pub[0].script.includes('"title":"Allied Telesis AT-FS750/48 Switch') && pub[0].script.includes('"price":670') && pub[0].script.includes('data:image/jpeg;base64,'), 'udfylderen får titel, pris og billedet i fuld størrelse');
+  ok(await t.page.evaluate((src) => { try { new Function(src); return true; } catch (e) { return e.message; } }, pub[0].script) === true, 'udfylder-koden er gyldig JavaScript');
+  ok(/"weightKg":\d/.test(pub[0].script), 'vægt-skøn sendes med (til forsendelse)');
+  await t.page.evaluate(() => { window.__pub = []; });
+  await t.page.click('#btn-publish-all');
+  await t.page.waitForFunction(() => (window.__pub || []).length === 3, null, { timeout: 5000 });
+  pub = await t.page.evaluate(() => window.__pub.map((p) => p.title));
+  ok(JSON.stringify(pub) === '["DBA","GulogGratis","eBay"]', 'Lav opslag på alle: én side ad gangen i rækkefølge ' + JSON.stringify(pub));
+  ok(t.errors.length === 0, 'ingen JS-fejl' + (t.errors.length ? ': ' + t.errors.join(' | ') : ''));
   await t.ctx.close();
 
   console.log('\n[3] eBay kræver login');
