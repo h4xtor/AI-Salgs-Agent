@@ -1,0 +1,286 @@
+package dk.lense.salgsrobot.ai
+
+import android.annotation.SuppressLint
+import android.app.ActivityManager
+import android.content.Context
+import android.graphics.Color
+import android.os.Handler
+import android.os.Looper
+import android.os.StatFs
+import android.util.Base64
+import android.view.View
+import android.view.ViewGroup
+import android.view.WindowManager
+import android.webkit.WebResourceRequest
+import android.webkit.WebView
+import android.webkit.WebViewClient
+import android.widget.FrameLayout
+import com.getcapacitor.JSObject
+import com.getcapacitor.Plugin
+import com.getcapacitor.PluginCall
+import com.getcapacitor.PluginMethod
+import com.getcapacitor.annotation.CapacitorPlugin
+import org.json.JSONArray
+import java.io.File
+import java.io.RandomAccessFile
+import java.net.HttpURLConnection
+import java.net.URL
+import java.util.concurrent.Executors
+import java.util.concurrent.atomic.AtomicBoolean
+
+/**
+ * Bro mellem appens skærme (JavaScript) og telefonen:
+ *  - henter AI-modellen ned og gemmer den på telefonen
+ *  - kører modellen lokalt (billede + tekst ind, tekst ud)
+ *  - åbner søgesider i en usynlig browser og giver siden tilbage, så appen kan læse priserne
+ */
+@CapacitorPlugin(name = "LocalAi")
+class LocalAiPlugin : Plugin() {
+    private val aiThread = Executors.newSingleThreadExecutor()
+    private val ioThread = Executors.newSingleThreadExecutor()
+    private val main = Handler(Looper.getMainLooper())
+    private val cancelDownload = AtomicBoolean(false)
+    private var core: LocalLlmCore? = null
+
+    private fun modelDir(): File = File(context.filesDir, "models").apply { mkdirs() }
+    private fun modelFile(name: String): File = File(modelDir(), name)
+    private fun safeName(call: PluginCall): String? {
+        val n = call.getString("fileName") ?: return null
+        return if (n.matches(Regex("^[A-Za-z0-9._-]+\\.litertlm$"))) n else null
+    }
+
+    // ---------------- status ----------------
+    @PluginMethod
+    fun status(call: PluginCall) {
+        val name = safeName(call) ?: return call.reject("Ugyldigt filnavn")
+        val f = modelFile(name)
+        val part = File(f.path + ".part")
+        val am = context.getSystemService(Context.ACTIVITY_SERVICE) as ActivityManager
+        val mem = ActivityManager.MemoryInfo().also { am.getMemoryInfo(it) }
+        val stat = StatFs(context.filesDir.path)
+        call.resolve(JSObject().apply {
+            put("downloaded", f.exists())
+            put("bytes", if (f.exists()) f.length() else 0L)
+            put("partialBytes", if (part.exists()) part.length() else 0L)
+            put("loaded", core?.isLoaded() == true)
+            put("backend", core?.backendName ?: "ingen")
+            put("freeBytes", stat.availableBytes)
+            put("totalRam", mem.totalMem)
+            put("availRam", mem.availMem)
+        })
+    }
+
+    // ---------------- download ----------------
+    @PluginMethod
+    fun download(call: PluginCall) {
+        val name = safeName(call) ?: return call.reject("Ugyldigt filnavn")
+        val url = call.getString("url") ?: return call.reject("Mangler adresse")
+        if (!url.startsWith("https://huggingface.co/")) return call.reject("Modellen må kun hentes fra Hugging Face")
+        val expected = call.getLong("expectedBytes") ?: 0L
+        val target = modelFile(name)
+        val part = File(target.path + ".part")
+        cancelDownload.set(false)
+        call.setKeepAlive(true)
+        keepScreenOn(true)
+        ioThread.execute {
+            try {
+                val stat = StatFs(context.filesDir.path)
+                val need = expected - (if (part.exists()) part.length() else 0L)
+                if (expected > 0 && stat.availableBytes < need + 300_000_000L) {
+                    throw IllegalStateException("Der er ikke plads nok på telefonen. Frigør ca. ${(need / 1_000_000_000.0).let { "%.1f".format(it) }} GB og prøv igen.")
+                }
+                var current = URL(url)
+                var conn: HttpURLConnection
+                var redirects = 0
+                while (true) {
+                    conn = current.openConnection() as HttpURLConnection
+                    conn.instanceFollowRedirects = false
+                    conn.connectTimeout = 20_000
+                    conn.readTimeout = 60_000
+                    val have = if (part.exists()) part.length() else 0L
+                    if (have > 0) conn.setRequestProperty("Range", "bytes=$have-")
+                    val code = conn.responseCode
+                    if (code in 300..399) {
+                        val loc = conn.getHeaderField("Location") ?: throw IllegalStateException("Download blev omdirigeret uden adresse")
+                        current = URL(current, loc)
+                        conn.disconnect()
+                        if (++redirects > 8) throw IllegalStateException("For mange omdirigeringer")
+                        continue
+                    }
+                    if (code == 429) throw IllegalStateException("Hugging Face har travlt. Vent et par minutter og tryk Hent igen.")
+                    if (code != 200 && code != 206) throw IllegalStateException("Download fejlede (kode $code)")
+                    break
+                }
+                val resume = conn.responseCode == 206
+                val start = if (resume) part.length() else 0L
+                val total = if (expected > 0) expected else start + conn.contentLengthLong
+                RandomAccessFile(part, "rw").use { out ->
+                    out.setLength(start)
+                    out.seek(start)
+                    conn.inputStream.use { input ->
+                        val buf = ByteArray(1 shl 16)
+                        var done = start
+                        var lastTick = 0L
+                        while (true) {
+                            if (cancelDownload.get()) throw InterruptedException("Stoppet")
+                            val n = input.read(buf)
+                            if (n < 0) break
+                            out.write(buf, 0, n)
+                            done += n
+                            val now = System.currentTimeMillis()
+                            if (now - lastTick > 400) {
+                                lastTick = now
+                                notifyListeners("downloadProgress", JSObject().apply { put("bytes", done); put("total", total) })
+                            }
+                        }
+                    }
+                }
+                if (expected > 0 && part.length() != expected) throw IllegalStateException("Filen blev ikke hentet helt (${part.length()} af $expected bytes). Tryk Hent igen for at fortsætte.")
+                if (!part.renameTo(target)) throw IllegalStateException("Kunne ikke gemme modellen")
+                notifyListeners("downloadProgress", JSObject().apply { put("bytes", target.length()); put("total", target.length()) })
+                call.resolve(JSObject().apply { put("bytes", target.length()) })
+            } catch (e: InterruptedException) {
+                call.reject("Download stoppet. Tryk Hent igen for at fortsætte, hvor den slap.", "CANCELLED")
+            } catch (e: Throwable) {
+                call.reject(e.message ?: "Download fejlede", "DOWNLOAD_FAILED")
+            } finally {
+                keepScreenOn(false)
+                bridge.releaseCall(call)
+            }
+        }
+    }
+
+    @PluginMethod
+    fun cancelDownload(call: PluginCall) {
+        cancelDownload.set(true)
+        call.resolve()
+    }
+
+    @PluginMethod
+    fun deleteModel(call: PluginCall) {
+        val name = safeName(call) ?: return call.reject("Ugyldigt filnavn")
+        aiThread.execute {
+            core?.unload(); core = null
+            modelFile(name).delete(); File(modelFile(name).path + ".part").delete()
+            call.resolve()
+        }
+    }
+
+    // ---------------- AI ----------------
+    @PluginMethod
+    fun load(call: PluginCall) {
+        val name = safeName(call) ?: return call.reject("Ugyldigt filnavn")
+        val preferGpu = call.getBoolean("preferGpu", true) ?: true
+        aiThread.execute {
+            try {
+                val f = modelFile(name)
+                if (!f.exists()) throw IllegalStateException("AI-modellen er ikke hentet endnu")
+                val c = core ?: LocalLlmCore(f.path, File(context.cacheDir, "litertlm").apply { mkdirs() }.path).also { core = it }
+                val t = System.currentTimeMillis()
+                val backend = c.load(preferGpu)
+                call.resolve(JSObject().apply { put("backend", backend); put("ms", System.currentTimeMillis() - t) })
+            } catch (e: Throwable) {
+                core?.unload(); core = null
+                call.reject(e.message ?: "Modellen kunne ikke starte", "LOAD_FAILED")
+            }
+        }
+    }
+
+    @PluginMethod
+    fun generate(call: PluginCall) {
+        val system = call.getString("system") ?: ""
+        val prompt = call.getString("prompt") ?: return call.reject("Mangler opgave")
+        val maxTokens = call.getInt("maxTokens", 800) ?: 800
+        val temperature = call.getDouble("temperature", 0.2) ?: 0.2
+        val imgs = call.getArray("images") ?: JSArrayEmpty()
+        aiThread.execute {
+            try {
+                val c = core ?: throw IllegalStateException("AI-modellen er ikke startet")
+                val bytes = ArrayList<ByteArray>()
+                for (i in 0 until imgs.length()) {
+                    val s = imgs.getString(i)
+                    bytes.add(Base64.decode(s.substringAfter(","), Base64.DEFAULT))
+                }
+                val t = System.currentTimeMillis()
+                val text = c.generate(system, bytes, prompt, maxTokens, temperature)
+                call.resolve(JSObject().apply { put("text", text); put("ms", System.currentTimeMillis() - t) })
+            } catch (e: Throwable) {
+                call.reject(e.message ?: "AI-modellen fejlede", "GENERATE_FAILED")
+            }
+        }
+    }
+
+    private fun JSArrayEmpty() = com.getcapacitor.JSArray()
+
+    // ---------------- usynlig browser ----------------
+    @SuppressLint("SetJavaScriptEnabled")
+    @PluginMethod
+    fun fetchPage(call: PluginCall) {
+        val url = call.getString("url") ?: return call.reject("Mangler adresse")
+        val allowed = listOf("https://www.ebay.com/", "https://www.ebay.de/", "https://www.ebay.co.uk/", "https://www.dba.dk/", "https://www.guloggratis.dk/", "https://www.tradera.com/", "https://html.duckduckgo.com/")
+        if (allowed.none { url.startsWith(it) }) return call.reject("Siden er ikke tilladt")
+        val timeoutMs = (call.getInt("timeoutMs", 25_000) ?: 25_000).toLong()
+        val settleMs = (call.getInt("settleMs", 1_200) ?: 1_200).toLong()
+        main.post {
+            val act = activity ?: return@post call.reject("Appen er ikke åben")
+            val root = act.window.decorView as ViewGroup
+            val web = WebView(act)
+            val done = AtomicBoolean(false)
+            fun finish(html: String?, error: String?) {
+                if (!done.compareAndSet(false, true)) return
+                val finalUrl = web.url ?: url
+                val title = web.title ?: ""
+                main.post {
+                    try { root.removeView(web); web.stopLoading(); web.destroy() } catch (_: Throwable) {}
+                }
+                if (html != null) call.resolve(JSObject().apply { put("html", html); put("finalUrl", finalUrl); put("title", title) })
+                else call.reject(error ?: "Siden kunne ikke hentes", "FETCH_FAILED")
+            }
+            web.settings.javaScriptEnabled = true
+            web.settings.domStorageEnabled = true
+            web.settings.loadsImagesAutomatically = false
+            web.settings.blockNetworkImage = true
+            web.setBackgroundColor(Color.TRANSPARENT)
+            web.visibility = View.INVISIBLE
+            web.webViewClient = object : WebViewClient() {
+                var pending: Runnable? = null
+                override fun shouldOverrideUrlLoading(view: WebView, request: WebResourceRequest): Boolean {
+                    val u = request.url.toString()
+                    return !(u.startsWith("https://") || u.startsWith("http://"))
+                }
+                override fun onPageFinished(view: WebView, finishedUrl: String) {
+                    pending?.let { main.removeCallbacks(it) }
+                    val r = Runnable {
+                        view.evaluateJavascript("(function(){return document.documentElement.outerHTML;})()") { value ->
+                            try {
+                                val html = JSONArray("[$value]").getString(0)
+                                finish(html, null)
+                            } catch (e: Throwable) {
+                                finish(null, "Siden kunne ikke læses")
+                            }
+                        }
+                    }
+                    pending = r
+                    main.postDelayed(r, settleMs)
+                }
+            }
+            root.addView(web, FrameLayout.LayoutParams(1, 1))
+            main.postDelayed({ finish(null, "Siden svarede ikke i tide") }, timeoutMs)
+            web.loadUrl(url)
+        }
+    }
+
+    private fun keepScreenOn(on: Boolean) {
+        main.post {
+            val w = activity?.window ?: return@post
+            if (on) w.addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
+            else w.clearFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
+        }
+    }
+
+    override fun handleOnDestroy() {
+        cancelDownload.set(true)
+        aiThread.execute { core?.unload(); core = null }
+        super.handleOnDestroy()
+    }
+}

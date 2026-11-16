@@ -1,0 +1,161 @@
+const { chromium } = require('/opt/npm-tools/node_modules/playwright');
+const http = require('http'), fs = require('fs'), path = require('path');
+const fx = require('./fixtures.js');
+const replies = JSON.parse(fs.readFileSync('model-replies.json', 'utf8'));
+let pass = 0, fail = 0;
+const ok = (c, m) => { if (c) { pass++; console.log('  ✓', m); } else { fail++; console.log('  ✗ FEJL:', m); } };
+const mime = { '.html': 'text/html', '.js': 'text/javascript', '.css': 'text/css', '.woff2': 'font/woff2' };
+const srv = http.createServer((req, res) => { const p = path.join('/home/claude/salgsrobot/www', req.url === '/' ? 'index.html' : req.url.split('?')[0]); fs.readFile(p, (e, d) => { if (e) { res.writeHead(404); return res.end(); } res.writeHead(200, { 'content-type': mime[path.extname(p)] || 'application/octet-stream' }); res.end(d); }); }).listen(8790);
+
+function mockScript({ ident, listing, ebay, dba, mode, downloaded }) {
+  const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
+  const st = { downloaded, loaded: false };
+  const L = {};
+  window.__calls = []; window.__fetched = [];
+  window.__LOCALAI_MOCK = {
+    status: async () => ({ downloaded: st.downloaded, bytes: st.downloaded ? 3659530240 : 0, partialBytes: 0, loaded: st.loaded, backend: st.loaded ? 'gpu' : 'ingen', freeBytes: 52e9, totalRam: 11.4e9, availRam: 6e9 }),
+    addListener: async (ev, fn) => { L[ev] = fn; return { remove() { delete L[ev]; } }; },
+    download: async ({ expectedBytes, url, fileName }) => { window.__dl = { url, fileName, expectedBytes }; for (let i = 1; i <= 5; i++) { await sleep(60); L.downloadProgress && L.downloadProgress({ bytes: expectedBytes * i / 5, total: expectedBytes }); } st.downloaded = true; return { bytes: expectedBytes }; },
+    cancelDownload: async () => {},
+    deleteModel: async () => { st.downloaded = false; st.loaded = false; },
+    load: async () => { await sleep(50); st.loaded = true; return { backend: 'gpu', ms: 50 }; },
+    generate: async ({ images, prompt, system }) => { window.__calls.push({ n: images.length, prompt, system }); await sleep(60); if (mode === 'genfail') throw new Error('Out of memory'); return { text: images.length ? ident : listing, ms: 60 }; },
+    fetchPage: async ({ url }) => {
+      window.__fetched.push(url); await sleep(40);
+      const isEbay = url.includes('ebay');
+      if ((mode === 'ebayblocked' || mode === 'allblocked') && isEbay) return { html: '<html></html>', finalUrl: 'https://signin.ebay.com/ws/eBayISAPI.dll?SignIn', title: 'Sign in or Register | eBay' };
+      if (mode === 'allblocked' && !isEbay) throw new Error('Siden svarede ikke i tide');
+      return { html: isEbay ? ebay : dba, finalUrl: url, title: isEbay ? 'x | eBay' : 'x | DBA' };
+    },
+  };
+}
+
+(async () => {
+  const browser = await chromium.launch({ executablePath: '/usr/bin/google-chrome', args: ['--no-sandbox'] });
+  const mk = async (opts) => {
+    const ctx = await browser.newContext({ viewport: { width: 390, height: 844 }, deviceScaleFactor: 2, permissions: ['clipboard-read', 'clipboard-write'], locale: 'da-DK' });
+    const page = await ctx.newPage();
+    const errors = [];
+    page.on('pageerror', (e) => errors.push(e.message));
+    page.on('console', (m) => { if (m.type() === 'error') errors.push(m.text()); });
+    page.on('dialog', (d) => d.accept());
+    await page.addInitScript(mockScript, { ident: replies.ident, listing: replies.listing, ebay: fx.ebay, dba: fx.dba, mode: opts.mode || '', downloaded: !!opts.downloaded });
+    await page.goto('http://localhost:8790/');
+    return { ctx, page, errors };
+  };
+  const addPhoto = async (page) => { await page.setInputFiles('#file-camera', '/home/claude/lt/run/img0.jpg'); await page.waitForSelector('.shot'); };
+  const runToConfirm = async (page) => { await addPhoto(page); await page.selectOption('#f-stand', 'Ny'); await page.fill('#f-notes', 'følger med strømkabel'); await page.click('#btn-run'); await page.waitForSelector('#btn-confirm', { timeout: 10000 }); };
+
+  console.log('\n[1] Første start: hent AI-model');
+  let t = await mk({});
+  await t.page.waitForSelector('#btn-open-model');
+  await t.page.screenshot({ path: 'shots/01-home-nomodel.png' });
+  ok((await t.page.textContent('.notice.warn')).includes('3,7 GB'), 'forsiden beder om at hente modellen (3,7 GB)');
+  await addPhoto(t.page);
+  ok(await t.page.isDisabled('#btn-run'), '"Lav annonce" er låst uden model');
+  await t.page.click('#btn-open-model');
+  await t.page.waitForSelector('#btn-download');
+  ok((await t.page.textContent('.hint')).length > 0 && (await t.page.content()).includes('11,4 GB RAM'), 'model-skærm viser telefonens RAM');
+  await t.page.screenshot({ path: 'shots/02-model.png' });
+  await t.page.click('#btn-download');
+  await t.page.waitForSelector('.progress');
+  await t.page.screenshot({ path: 'shots/03-downloading.png' });
+  await t.page.waitForSelector('text=AI-modellen er klar', { timeout: 5000 });
+  const dl = await t.page.evaluate(() => window.__dl);
+  ok(dl.fileName === 'gemma-4-E4B-it.litertlm' && dl.expectedBytes === 3659530240 && dl.url.endsWith('/gemma-4-E4B-it.litertlm'), 'henter E4B med rigtig størrelse og adresse');
+  await t.page.click('[aria-label="Tilbage"]');
+  ok(await t.page.locator('#btn-open-model').count() === 0 && !(await t.page.isDisabled('#btn-run')), 'efter download: advarsel væk, "Lav annonce" åben');
+  await t.ctx.close();
+
+  console.log('\n[2] Hele flowet med lokal AI');
+  t = await mk({ downloaded: true });
+  await runToConfirm(t.page);
+  await t.page.screenshot({ path: 'shots/04-confirm.png', fullPage: true });
+  ok(await t.page.inputValue('#c-model') === 'AT-FS750/48', 'modelnummer fra modellens rigtige svar: ' + await t.page.inputValue('#c-model'));
+  ok(await t.page.inputValue('#c-query') === 'Allied Telesis AT-FS750/48', 'søgeord udfyldt');
+  ok(!(await t.page.inputValue('#c-name')).includes('Serial'), 'varenavn uden serienummer');
+  const c1 = await t.page.evaluate(() => window.__calls[0]);
+  ok(c1.n === 1 && c1.prompt.includes('The seller says the condition is: Ny') && c1.prompt.includes('strømkabel'), 'billedet + stand + noter sendt til modellen');
+  await t.page.click('#btn-confirm');
+  await t.page.waitForSelector('#price-input', { timeout: 10000 });
+  await t.page.screenshot({ path: 'shots/05-result.png', fullPage: true });
+  const fetched = await t.page.evaluate(() => window.__fetched);
+  ok(fetched.length === 2 && fetched[0].includes('_nkw=Allied%20Telesis%20AT-FS750%2F48') && fetched[1].startsWith('https://www.dba.dk/recommerce/forsale/search?q='), 'søgte på eBay og DBA');
+  ok(await t.page.inputValue('#price-input') === '560', 'pris 560 kr. (midtpris 519 af 4 annoncer +8 %): ' + await t.page.inputValue('#price-input'));
+  const statsTxt = (await t.page.locator('.stats').allTextContents()).join(' | ');
+  ok(statsTxt.includes('eBay: 3 af 8 annoncer var samme model') && statsTxt.includes('DBA: 1 af 3'), 'viser hvor mange der var samme model');
+  ok(statsTxt.includes('ikke solgte varer'), 'forklarer at priserne er fra aktive annoncer');
+  ok(await t.page.locator('details.comps li').count() === 4, '4 sammenligninger i listen');
+  const c2 = await t.page.evaluate(() => window.__calls[1]);
+  ok(c2.n === 0 && c2.prompt.includes('"en"') && c2.prompt.includes('"da"') && !c2.prompt.includes('"sv"') && !/A04272|Serial/i.test(c2.prompt), 'annonce-opgave: engelsk+dansk, uden serienummer');
+  const tabs = await t.page.locator('.tabs button').allTextContents();
+  ok(JSON.stringify(tabs) === '["eBay","DBA","GulogGratis"]', 'faner: ' + JSON.stringify(tabs));
+  const enTitle = await t.page.inputValue('#l-title'), enDesc = await t.page.inputValue('#l-desc');
+  ok(enTitle === 'Allied Telesis AT-FS750/48 Switch - New', 'eBay-titel: ' + enTitle);
+  ok(enDesc.includes('Condition: New, unused.') && enDesc.endsWith('Buyer pays shipping. Ships from Denmark.') && !/Køber/.test(enDesc), 'eBay-tekst slutter med engelsk stand og fragt');
+  await t.page.click('.tabs button:has-text("DBA")');
+  const daDesc = await t.page.inputValue('#l-desc');
+  ok(daDesc.includes('Stand: Ny, ubrugt.') && daDesc.endsWith('Køber betaler fragt.') && (daDesc.match(/Køber betaler fragt/g) || []).length === 1, 'DBA-tekst har stand og fragt én gang');
+  ok((await t.page.textContent('#panel-price')) === 'Pris: 560 kr.', 'DBA-pris 560 kr.');
+  await t.page.click('.tabs button:has-text("eBay")');
+  ok((await t.page.textContent('#panel-price')).startsWith('Pris: 85 USD'), 'eBay-pris i dollars: ' + await t.page.textContent('#panel-price'));
+  ok(t.errors.length === 0, 'ingen JS-fejl' + (t.errors.length ? ': ' + t.errors.join(' | ') : ''));
+  await t.page.reload();
+  ok(await t.page.locator('.hist-item').count() === 1, 'gemt i historikken');
+  await t.ctx.close();
+
+  console.log('\n[3] eBay kræver login');
+  t = await mk({ downloaded: true, mode: 'ebayblocked' });
+  await runToConfirm(t.page); await t.page.click('#btn-confirm'); await t.page.waitForSelector('#price-input', { timeout: 10000 });
+  const st3 = (await t.page.locator('.stats').allTextContents()).join(' | ');
+  ok(st3.includes('eBay: Siden bad om login') && st3.includes('DBA: 1 af 3'), 'forklarer eBay-blokering, bruger DBA');
+  ok(await t.page.locator('text=Få sammenligninger').count() === 1, 'advarer om få sammenligninger');
+  await t.ctx.close();
+
+  console.log('\n[4] Ingen søgesider virker');
+  t = await mk({ downloaded: true, mode: 'allblocked' });
+  await runToConfirm(t.page); await t.page.click('#btn-confirm'); await t.page.waitForSelector('.item-name', { timeout: 10000 });
+  ok(await t.page.locator('text=Ingen priser fundet').count() === 1 && (await t.page.textContent('.notice.warn')).includes('Ingen af søgesiderne'), 'forklarer at ingen priser kunne hentes');
+  ok(await t.page.locator('#l-title').count() === 1, 'annoncerne er der stadig');
+  await t.page.fill('#price-input', '450');
+  ok((await t.page.textContent('#panel-price')).includes('68 USD'), 'egen pris kan skrives');
+  await t.ctx.close();
+
+  console.log('\n[5] AI-fejl');
+  t = await mk({ downloaded: true, mode: 'genfail' });
+  await addPhoto(t.page); await t.page.click('#btn-run'); await t.page.waitForSelector('text=Robotten stoppede', { timeout: 10000 });
+  ok((await t.page.textContent('.notice.warn')).includes('Out of memory'), 'fejlen vises: ' + (await t.page.textContent('.notice.warn')).slice(0, 80));
+  await t.page.screenshot({ path: 'shots/06-error.png' });
+  await t.ctx.close();
+
+  console.log('\n[6] Ret modelnummer før søgning');
+  t = await mk({ downloaded: true });
+  await runToConfirm(t.page);
+  await t.page.fill('#c-model', 'AT-FS750/16');
+  await t.page.fill('#c-query', 'AT-FS750/16');
+  await t.page.click('#btn-confirm'); await t.page.waitForSelector('#price-input', { timeout: 10000 });
+  const f6 = await t.page.evaluate(() => window.__fetched);
+  ok(f6[0].includes('AT-FS750%2F16'), 'søger på det rettede nummer');
+  ok(await t.page.locator('details.comps li').count() === 1, 'kun /16-annoncen matcher');
+  ok((await t.page.textContent('.item-name')).length > 0, 'resultat vist');
+  await t.ctx.close();
+
+  console.log('\n[7] Indstillinger');
+  t = await mk({ downloaded: true });
+  await t.page.click('[aria-label="Indstillinger"]');
+  ok(await t.page.inputValue('#s-provider') === 'local', 'lokal er standard');
+  ok((await t.page.textContent('#btn-model')).includes('klar'), 'viser at modellen er klar');
+  ok(await t.page.locator('#s-key').count() === 0, 'ingen API-nøgle-felt i lokal tilstand');
+  await t.page.screenshot({ path: 'shots/07-settings.png', fullPage: true });
+  await t.page.selectOption('#s-provider', 'anthropic');
+  ok(await t.page.locator('#s-key').count() === 1, 'Claude-valget viser nøglefelt');
+  await t.page.selectOption('#s-provider', 'local');
+  await t.page.click('#btn-model'); await t.page.waitForSelector('#btn-delete-model');
+  await t.page.click('#btn-delete-model'); await t.page.waitForSelector('#btn-download');
+  ok(true, 'model kan slettes');
+  ok(t.errors.length === 0, 'ingen JS-fejl' + (t.errors.length ? ': ' + t.errors.join(' | ') : ''));
+  await t.ctx.close();
+
+  console.log(`\nResultat: ${pass} bestået, ${fail} fejlet`);
+  await browser.close(); srv.close(); process.exit(fail ? 1 : 0);
+})().catch((e) => { console.error('TESTFEJL', e); process.exit(2); });

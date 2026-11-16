@@ -1,0 +1,38 @@
+const { chromium } = require('/opt/npm-tools/node_modules/playwright');
+const fx = require('./fixtures.js');
+const fs = require('fs');
+let pass = 0, fail = 0;
+const ok = (c, m) => { if (c) { pass++; console.log('  ✓', m); } else { fail++; console.log('  ✗ FEJL:', m); } };
+(async () => {
+  const b = await chromium.launch({ executablePath: '/usr/bin/google-chrome', args: ['--no-sandbox'] });
+  const p = await b.newPage();
+  await p.setContent('<html><body></body></html>');
+  await p.addScriptTag({ content: fs.readFileSync('/home/claude/salgsrobot/www/market.js', 'utf8') });
+  console.log('[Priser]');
+  const cases = [['DKK 1,075.27', 1075.27, 'DKK'], ['$20.00', 20, 'USD'], ['1.200 kr.', 1200, 'DKK'], ['EUR 12,50', 12.5, 'EUR'], ['2.500 kr.', 2500, 'DKK'], ['750 kr.', 750, 'DKK'], ['DKK 372.99', 372.99, 'DKK'], ['£1,200', 1200, 'GBP'], ['SEK 1 250', 1250, 'SEK']];
+  for (const [t, v, c] of cases) { const r = await p.evaluate((t) => Market.parsePrice(t), t); ok(r && Math.abs(r.value - v) < 0.001 && r.currency === c, `"${t}" → ${v} ${c} (fik ${JSON.stringify(r)})`); }
+  ok(await p.evaluate(() => Market.parsePrice('DKK 100.00 to DKK 200.00')) === null, 'prisinterval springes over');
+  console.log('[Samme model]');
+  const m = await p.evaluate(() => { const f = Market.makeMatcher({ model: 'AT-FS750/48' }); return ['Allied Telesis AT-FS750 48 port', 'AT-FS750/16 switch', 'FS750/48 webs', 'AT-FS750/480 x', 'Netgear FS750T2', 'AT-FS750/48 48-Port', 'xAT-FS750/48'].map(f); });
+  ok(JSON.stringify(m) === '[true,false,true,false,false,true,true]', 'matcher: ' + JSON.stringify(m));
+  const m2 = await p.evaluate(() => { const f = Market.makeMatcher({ model: '', product: 'Sony PlayStation 5 Slim disc' }); return ['PS5 Sony PlayStation 5 Slim Disc edition', 'Sony PlayStation 4 slim']. map(f); });
+  ok(JSON.stringify(m2) === '[true,false]', 'matcher uden modelnummer: ' + JSON.stringify(m2));
+  console.log('[eBay-side]');
+  const e = await p.evaluate((h) => Market.parseEbay(h), fx.ebay);
+  ok(e.length === 8, `8 annoncer læst (pladsholder og prisinterval sprunget over): ${e.length}`);
+  ok(e[0].titel === 'Allied Telesis AT-FS750/48-Port 10/100 Mbps WebSmart Switch' && e[0].pris === 372.99 && e[0].stand === 'brugt' && e[0].url === 'https://www.ebay.com/itm/111', 'første annonce korrekt: ' + JSON.stringify(e[0]));
+  ok(e.find((x) => x.url.endsWith('/333')).stand === 'ny', '"New (Other)" = ny');
+  ok(e.find((x) => x.url.endsWith('/888')).stand === 'defekt', '"For parts" = defekt');
+  console.log('[DBA-side]');
+  const d = await p.evaluate((h) => Market.parseDba(h), fx.dba);
+  ok(d.length === 3 && d[1].pris === 1200 && d[1].url === 'https://www.dba.dk/recommerce/forsale/item/2', 'DBA: 3 annoncer, 1.200 kr. læst rigtigt: ' + JSON.stringify(d[1]));
+  console.log('[Hele søgningen]');
+  const r = await p.evaluate(async ([eb, db]) => Market.research({ model: 'AT-FS750/48', searchQuery: 'Allied Telesis AT-FS750/48' }, async (u) => u.includes('ebay') ? { html: eb, finalUrl: u, title: 'x | eBay' } : { html: db, finalUrl: u, title: 'DBA' }), [fx.ebay, fx.dba]);
+  ok(r.comps.length === 4, '4 sammenlignelige (3 eBay + 1 DBA): ' + r.comps.map((c) => c.pris).join(', '));
+  ok(r.sources.ebay.found === 8 && r.sources.ebay.matched === 3 && r.sources.dba.matched === 1, 'kilde-tal: ' + JSON.stringify(r.sources));
+  const blocked = await p.evaluate(async (db) => Market.research({ model: 'AT-FS750/48' }, async (u) => u.includes('ebay') ? { html: '<html></html>', finalUrl: 'https://signin.ebay.com/ws/x', title: 'Sign in or Register | eBay' } : { html: db, finalUrl: u, title: 'DBA' }), fx.dba);
+  ok(!blocked.sources.ebay.ok && /login/.test(blocked.sources.ebay.error) && blocked.sources.dba.ok, 'login-side genkendes, DBA bruges stadig');
+  ok(await p.evaluate(() => Market.searchUrls('Allied Telesis AT-FS750/48').ebay) === 'https://www.ebay.com/sch/i.html?_nkw=Allied%20Telesis%20AT-FS750%2F48&_ipg=120', 'eBay-søgeadresse');
+  console.log(`\nResultat: ${pass} bestået, ${fail} fejlet`);
+  await b.close(); process.exit(fail ? 1 : 0);
+})();
