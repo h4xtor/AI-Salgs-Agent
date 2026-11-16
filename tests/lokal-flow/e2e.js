@@ -130,7 +130,7 @@ function mockScript({ ident, listing, ebay, dba, mode, downloaded }) {
   t = await mk({ downloaded: true, auto: true });
   await addPhoto(t.page); await t.page.click('#btn-run');
   await t.page.waitForSelector('#price-input', { timeout: 10000 });
-  ok(await t.page.inputValue('#price-input') === '520' && (await t.page.inputValue('#l-title')).startsWith('Allied Telesis AT-FS750/48'), 'ét tryk gav vare, pris og annonce uden mellemtrin');
+  const pv = await t.page.inputValue('#price-input'), tv = await t.page.inputValue('#l-title'); ok(pv === '670' && tv.startsWith('Allied Telesis AT-FS750/48'), 'ét tryk gav vare, pris og annonce uden mellemtrin (brugt-pulje, midtpris 665 → 670): ' + pv + ' | ' + tv);
   ok(t.errors.length === 0, 'ingen JS-fejl');
   await t.ctx.close();
 
