@@ -39,6 +39,7 @@ function mockScript({ ident, listing, ebay, dba, mode, downloaded }) {
     page.on('pageerror', (e) => errors.push(e.message));
     page.on('console', (m) => { if (m.type() === 'error') errors.push(m.text()); });
     page.on('dialog', (d) => d.accept());
+    if (!opts.auto) await page.addInitScript(() => { if (!localStorage.getItem('sr.settings')) localStorage.setItem('sr.settings', JSON.stringify({ confirmFirst: true })); });
     await page.addInitScript(mockScript, { ident: replies.ident, listing: replies.listing, ebay: fx.ebay, dba: fx.dba, mode: opts.mode || '', downloaded: !!opts.downloaded });
     await page.goto('http://localhost:8790/');
     return { ctx, page, errors };
@@ -81,7 +82,7 @@ function mockScript({ ident, listing, ebay, dba, mode, downloaded }) {
   await t.page.screenshot({ path: 'shots/05-result.png', fullPage: true });
   const fetched = await t.page.evaluate(() => window.__fetched);
   ok(fetched.length === 2 && fetched[0].includes('_nkw=Allied%20Telesis%20AT-FS750%2F48') && fetched[1].startsWith('https://www.dba.dk/recommerce/forsale/search?q='), 'søgte på eBay og DBA');
-  ok(await t.page.inputValue('#price-input') === '560', 'pris 560 kr. (midtpris 519 af 4 annoncer +8 %): ' + await t.page.inputValue('#price-input'));
+  ok(await t.page.inputValue('#price-input') === '520', 'pris 520 kr. (normalt salg = midt i prislejet, midtpris 519): ' + await t.page.inputValue('#price-input'));
   const statsTxt = (await t.page.locator('.stats').allTextContents()).join(' | ');
   ok(statsTxt.includes('eBay: 3 af 8 annoncer var samme model') && statsTxt.includes('DBA: 1 af 3'), 'viser hvor mange der var samme model');
   ok(statsTxt.includes('ikke solgte varer'), 'forklarer at priserne er fra aktive annoncer');
@@ -96,12 +97,41 @@ function mockScript({ ident, listing, ebay, dba, mode, downloaded }) {
   await t.page.click('.tabs button:has-text("DBA")');
   const daDesc = await t.page.inputValue('#l-desc');
   ok(daDesc.includes('Stand: Ny, ubrugt.') && daDesc.endsWith('Køber betaler fragt.') && (daDesc.match(/Køber betaler fragt/g) || []).length === 1, 'DBA-tekst har stand og fragt én gang');
-  ok((await t.page.textContent('#panel-price')) === 'Pris: 560 kr.', 'DBA-pris 560 kr.');
+  ok((await t.page.textContent('#panel-price')) === 'Pris: 520 kr.', 'DBA-pris 520 kr.');
   await t.page.click('.tabs button:has-text("eBay")');
-  ok((await t.page.textContent('#panel-price')).startsWith('Pris: 85 USD'), 'eBay-pris i dollars: ' + await t.page.textContent('#panel-price'));
+  ok((await t.page.textContent('#panel-price')).startsWith('Pris: 79 USD'), 'eBay-pris i dollars: ' + await t.page.textContent('#panel-price'));
   ok(t.errors.length === 0, 'ingen JS-fejl' + (t.errors.length ? ': ' + t.errors.join(' | ') : ''));
   await t.page.reload();
   ok(await t.page.locator('.hist-item').count() === 1, 'gemt i historikken');
+  await t.ctx.close();
+
+  console.log('\n[2b] Hurtigt salg / God tid / stop / kladde');
+  t = await mk({ downloaded: true });
+  await runToConfirm(t.page); await t.page.click('#btn-confirm'); await t.page.waitForSelector('#price-input', { timeout: 10000 });
+  await t.page.click('.seg button:has-text("Hurtigt salg")');
+  ok(await t.page.inputValue('#price-input') === '340', 'Hurtigt salg = nederste fjerdedel af prislejet (338 → 340): ' + await t.page.inputValue('#price-input'));
+  await t.page.click('.seg button:has-text("God tid")');
+  ok(await t.page.inputValue('#price-input') === '800', 'God tid = øverste fjerdedel (799 → 800): ' + await t.page.inputValue('#price-input'));
+  const c2b = await t.page.evaluate(() => window.__calls[1]);
+  ok(c2b.prompt.includes('Titles other sellers use') && c2b.prompt.includes('48-Port 10/100 Mbps WebSmart'), 'annonce-AI får specifikationer fra de fundne annoncer');
+  await t.page.click('#btn-fix'); await t.page.waitForSelector('#btn-confirm');
+  ok(await t.page.inputValue('#c-model') === 'AT-FS750/48', '"Forkert vare? Ret og søg igen" åbner rettelsen');
+  await t.ctx.close();
+  t = await mk({ downloaded: true });
+  await addPhoto(t.page);
+  await t.page.reload(); await t.page.waitForSelector('.shot');
+  ok(await t.page.locator('.shot').count() === 1, 'billedet overlever, at appen genstartes (kladde)');
+  await t.page.click('#btn-run'); await t.page.waitForSelector('#btn-stop'); await t.page.click('#btn-stop');
+  await t.page.waitForSelector('#btn-run'); await t.page.waitForTimeout(600);
+  ok(await t.page.locator('#btn-run').count() === 1 && await t.page.locator('#btn-confirm').count() === 0, 'Stop afbryder og bliver på forsiden');
+  await t.ctx.close();
+
+  console.log('\n[2c] Helt automatisk: billede → færdig annonce');
+  t = await mk({ downloaded: true, auto: true });
+  await addPhoto(t.page); await t.page.click('#btn-run');
+  await t.page.waitForSelector('#price-input', { timeout: 10000 });
+  ok(await t.page.inputValue('#price-input') === '520' && (await t.page.inputValue('#l-title')).startsWith('Allied Telesis AT-FS750/48'), 'ét tryk gav vare, pris og annonce uden mellemtrin');
+  ok(t.errors.length === 0, 'ingen JS-fejl');
   await t.ctx.close();
 
   console.log('\n[3] eBay kræver login');

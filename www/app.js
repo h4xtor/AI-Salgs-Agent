@@ -63,9 +63,10 @@ const DEFAULTS = {
   provider: 'local',
   localModel: 'e4b',
   preferGpu: true,
+  confirmFirst: false,
   anthropic: { key: '', model: 'claude-sonnet-5-5', baseUrl: 'https://api.anthropic.com' },
   openai: { key: '', model: '', baseUrl: 'https://openrouter.ai/api/v1' },
-  strategy: 'over',
+  strategy: 'marked',
   shipping: 'koeber',
   platforms: { ebay: true, dba: true, gul: true, tradera: false },
   rates: { USD: 6.6, EUR: 7.46, GBP: 8.7, SEK: 0.67, NOK: 0.63, DKK: 1 },
@@ -92,10 +93,16 @@ const PLATFORMS = {
   tradera: { name: 'Tradera', lang: 'svensk', maxTitle: 80, url: 'https://www.tradera.com/', open: 'Åbn Tradera' },
 };
 const STRATEGIES = {
-  over: { label: 'Lidt over', factor: 1.08 },
-  marked: { label: 'Markedspris', factor: 1.0 },
-  under: { label: 'Lidt under', factor: 0.92 },
+  under: { label: 'Hurtigt salg', q: 0.25, factor: 0.9, hint: 'under prislejet' },
+  marked: { label: 'Normalt salg', q: 0.5, factor: 1.0, hint: 'midt i prislejet' },
+  over: { label: 'God tid', q: 0.75, factor: 1.1, hint: 'over prislejet' },
 };
+// Med 4+ sammenligninger bruges selve prislejet (nederste/øverste fjerdedel). Med færre: midtpris -/+ 10 %.
+function strategyPrice(stats, key) {
+  const st = STRATEGIES[key] || STRATEGIES.marked;
+  if (key === 'marked' || stats.n < 4) return stats.median * st.factor;
+  return key === 'under' ? stats.q1 : stats.q3;
+}
 const SHIPPING = {
   koeber: 'Køber betaler fragt',
   delt: 'Fragten deles',
@@ -110,6 +117,7 @@ const state = {
   notes: '',
   result: null,
   tab: 'ebay',
+  pendingIdent: null,
   steps: {},
 };
 
@@ -153,7 +161,11 @@ async function addFiles(fileList) {
       toast('Billedet kunne ikke læses. Prøv et andet.');
     }
   }
+  saveDraft();
   render();
+}
+function saveDraft() {
+  try { if (state.photos.length) localStorage.setItem('sr.draft', JSON.stringify(state.photos)); else localStorage.removeItem('sr.draft'); } catch (e) { /* pladsmangel: kladden springes over */ }
 }
 
 /* =====================================================================
@@ -165,9 +177,14 @@ class ApiError extends Error {
 
 async function httpJson(url, opts) {
   let res;
-  try { res = await fetch(url, opts); }
-  catch (e) { throw new ApiError('network', 'Der er ingen forbindelse til AI-tjenesten. Tjek netværket og prøv igen.'); }
+  const ctl = new AbortController();
+  const timer = setTimeout(() => ctl.abort(), 120000);
+  try { res = await fetch(url, { ...opts, signal: ctl.signal }); }
+  catch (e) {
+    clearTimeout(timer);
+    if (e && e.name === 'AbortError') throw new ApiError('timeout', 'AI-tjenesten svarede ikke inden for 2 minutter. Prøv igen.'); throw new ApiError('network', 'Der er ingen forbindelse til AI-tjenesten. Tjek netværket og prøv igen.'); }
   const text = await res.text();
+  clearTimeout(timer);
   let data = null;
   try { data = JSON.parse(text); } catch (e) { /* ikke JSON */ }
   if (!res.ok) {
@@ -358,7 +375,7 @@ function computeStats(comps, target) {
   }
   const median = quantile(vals, 0.5);
   const mean = vals.reduce((s, v) => s + v, 0) / vals.length;
-  return { n: vals.length, median, mean, min: vals[0], max: vals[vals.length - 1], usedSold: pool === sold };
+  return { n: vals.length, median, mean, q1: quantile(vals, 0.25), q3: quantile(vals, 0.75), min: vals[0], max: vals[vals.length - 1], usedSold: pool === sold };
 }
 
 function niceDkk(v) {
@@ -448,7 +465,7 @@ function viewHome() {
     const shots = h('div', { class: 'shots' },
       state.photos.map((p, i) => h('div', { class: 'shot' },
         h('img', { src: p.thumb, alt: `Billede ${i + 1}` }),
-        h('button', { 'aria-label': `Fjern billede ${i + 1}`, onclick: () => { state.photos.splice(i, 1); render(); } }, '×'))),
+        h('button', { 'aria-label': `Fjern billede ${i + 1}`, onclick: () => { state.photos.splice(i, 1); saveDraft(); render(); } }, '×'))),
       state.photos.length < 4 ? h('button', { class: 'shot-add', onclick: () => $('#file-camera').click() }, h('span', {}, icon('plus'), h('br'), 'Tag flere')) : null);
     body.append(shots,
       h('div', { class: 'row' },
@@ -508,6 +525,7 @@ function viewWorking() {
     h('ol', { class: 'steps' }, defs.map(([key, title, sub]) =>
       h('li', { class: 'step', 'data-step': key, 'data-state': state.steps[key] || 'wait' },
         h('span', { class: 'dot' }), h('span', {}, h('strong', {}, title), h('small', {}, sub))))),
+    h('button', { class: 'btn quiet', id: 'btn-stop', onclick: stopRun }, 'Stop'),
   ];
 }
 
@@ -522,7 +540,7 @@ function buildResult(ident, rs, ls, extra) {
   const target = targetCondition(ident);
   const stats = computeStats(comps, target);
   const strategy = settings.strategy;
-  const priceDkk = stats ? niceDkk(stats.median * STRATEGIES[strategy].factor) : 0;
+  const priceDkk = stats ? niceDkk(strategyPrice(stats, strategy)) : 0;
   return {
     id: 'r' + Date.now(),
     ts: Date.now(),
@@ -560,10 +578,13 @@ function fail(e) {
 }
 
 let running = false;
+let runId = 0;
+function stopRun() { runId++; running = false; toast('Stoppet'); go('home'); }
 async function runPipeline() {
   if (running || !state.photos.length) return;
   if (isLocal()) return runLocalIdentify();
   running = true;
+  const id = ++runId;
   state.steps = {};
   state.stepSet = 'cloud';
   go('working');
@@ -578,9 +599,10 @@ async function runPipeline() {
     setStep('price', rs.status === 'fulfilled' ? 'done' : 'failed');
     setStep('write', ls.status === 'fulfilled' ? 'done' : 'failed');
     // Hvis begge dele fejler med samme årsag (fx nøgle), vis fejlen i stedet for et tomt resultat
+    if (id !== runId) return;
     if (rs.status === 'rejected' && ls.status === 'rejected') throw rs.reason;
     showResult(buildResult(ident, rs, ls));
-  } catch (e) { fail(e); }
+  } catch (e) { if (id === runId) fail(e); }
 }
 
 /* =====================================================================
@@ -664,7 +686,10 @@ async function ensureLocalLoaded() {
 async function localAsk({ system, images, prompt, maxTokens, temperature }) {
   const ai = localAi();
   try {
-    const r = await ai.generate({ system, prompt, images: images || [], maxTokens: maxTokens || 800, temperature: temperature == null ? 0.2 : temperature });
+    let timer;
+    const slow = new Promise((_, rej) => { timer = setTimeout(() => rej(new Error('den svarede ikke inden for 5 minutter')), 300000); });
+    const r = await Promise.race([ai.generate({ system, prompt, images: images || [], maxTokens: maxTokens || 800, temperature: temperature == null ? 0.2 : temperature }), slow]);
+    clearTimeout(timer);
     return r.text || '';
   } catch (e) {
     throw new ApiError('localgen', 'AI-modellen fejlede: ' + ((e && e.message) || 'ukendt fejl'));
@@ -689,7 +714,9 @@ async function identifyLocal(images) {
     kategori: String(j.category || ''),
     stand_gaet: CONDITION_DA[String(j.condition_guess || '').toLowerCase()] || '',
     data: facts,
-    labelText: String(j.label_text || '').slice(0, 600),
+    labelText: String(j.label_text || '').slice(0, 1500),
+    // Står modelnummeret ordret i den tekst, der blev læst på billedet? Så er det ikke gættet.
+    modelOnLabel: !!j.model && String(j.label_text || '').toLowerCase().replace(/[^a-z0-9]/g, '').includes(String(j.model).toLowerCase().replace(/[^a-z0-9]/g, '')),
     searchQuery: String(j.search_query || [j.brand, j.model].filter(Boolean).join(' ') || product).trim(),
     soegeord: [],
     sikkerhed: Number(j.confidence) || 0,
@@ -731,14 +758,14 @@ function finishListing(raw, lang, stand) {
   return { titel, beskrivelse: lines.join('\n') };
 }
 
-async function writeListingsLocal(ident) {
+async function writeListingsLocal(ident, seen) {
   const P = window.LocalPrompts;
   const langs = platformLangs();
   if (!langs.length) return {};
   const item = { product: ident.product, brand: ident.maerke, model: ident.model, category: ident.kategori, facts: ident.data };
   const text = await localAsk({
     system: P.LISTING_SYSTEM,
-    prompt: P.listingPrompt({ item, notes: state.notes, langs }),
+    prompt: P.listingPrompt({ item, notes: state.notes, langs, seen: seen || [] }),
     maxTokens: 1200, temperature: 0.3,
   });
   const j = extractJson(text);
@@ -763,6 +790,7 @@ async function researchLocal(ident) {
 
 async function runLocalIdentify() {
   running = true;
+  const id = ++runId;
   state.steps = {};
   state.stepSet = 'localSee';
   go('working');
@@ -773,28 +801,36 @@ async function runLocalIdentify() {
     setStep('load', 'done');
     setStep('see', 'active');
     const ident = await identifyLocal(images);
+    if (id !== runId) return;
     setStep('see', 'done');
     state.pendingIdent = ident;
     running = false;
+    // Sikker på varen: kør automatisk videre. Usikker: lad brugeren rette først.
+    if (!settings.confirmFirst && ident.model && (ident.modelOnLabel || ident.sikkerhed >= 0.6)) return runLocalPriceAndWrite();
     go('confirm');
-  } catch (e) { fail(e); }
+  } catch (e) { if (id === runId) fail(e); }
 }
 
 async function runLocalPriceAndWrite() {
   if (running || !state.pendingIdent) return;
   running = true;
+  const id = ++runId;
   const ident = state.pendingIdent;
   state.steps = {};
   state.stepSet = 'localPrice';
   go('working');
   try {
     setStep('price', 'active');
+    const rs = (await Promise.allSettled([researchLocal(ident)]))[0];
+    if (id !== runId) return;
+    setStep('price', rs.status === 'fulfilled' ? 'done' : 'failed');
     setStep('write', 'active');
-    const pr = researchLocal(ident).then((v) => { setStep('price', 'done'); return v; }, (e) => { setStep('price', 'failed'); throw e; });
-    const lw = writeListingsLocal(ident).then((v) => { setStep('write', 'done'); return v; }, (e) => { setStep('write', 'failed'); throw e; });
-    const [rs, ls] = await Promise.allSettled([pr, lw]);
+    const seen = rs.status === 'fulfilled' ? rs.value.comps.slice(0, 6).map((c) => c.titel) : [];
+    const ls = (await Promise.allSettled([writeListingsLocal(ident, seen)]))[0];
+    if (id !== runId) return;
+    setStep('write', ls.status === 'fulfilled' ? 'done' : 'failed');
     showResult(buildResult(ident, rs, ls, { priceKind: 'udbudt' }));
-  } catch (e) { fail(e); }
+  } catch (e) { if (id === runId) fail(e); }
 }
 
 /* ---------- ret varen (lokal) ---------- */
@@ -910,7 +946,7 @@ function viewResult() {
   const r = state.result;
   const out = [
     topBar({
-      left: h('button', { class: 'icon-btn', id: 'btn-home', 'aria-label': 'Tilbage til forsiden', onclick: () => { state.photos = []; state.stand = ''; state.notes = ''; go('home'); } }, icon('back'), 'Ny vare'),
+      left: h('button', { class: 'icon-btn', id: 'btn-home', 'aria-label': 'Tilbage til forsiden', onclick: () => { state.photos = []; state.stand = ''; state.notes = ''; saveDraft(); go('home'); } }, icon('back'), 'Ny vare'),
       right: h('button', { class: 'icon-btn', 'aria-label': 'Indstillinger', onclick: () => go('settings') }, icon('gear')),
     }),
   ];
@@ -918,6 +954,9 @@ function viewResult() {
   out.push(h('h1', { class: 'item-name' }, r.name),
     h('p', { class: 'item-sub' }, [r.ident.kategori, r.stand || (state.stand || r.ident.stand_gaet)].filter(Boolean).join(' · ')));
 
+  if (isLocal() && localAi()) {
+    out.push(h('button', { class: 'btn quiet small', id: 'btn-fix', style: 'margin-top:10px', onclick: () => { state.pendingIdent = r.ident; if (!state.photos.length) state.photos = (r.thumbs || []).map((t) => ({ dataUrl: t, thumb: t })); go('confirm'); } }, 'Forkert vare? Ret og søg igen'));
+  }
   if (r.ident.sikkerhed && r.ident.sikkerhed < 0.6) {
     out.push(h('div', { class: 'notice warn', style: 'margin-top:12px' },
       h('strong', {}, 'Robotten er usikker på varen'),
@@ -941,7 +980,7 @@ function viewResult() {
         'aria-pressed': String(r.strategy === k),
         onclick: () => {
           r.strategy = k;
-          if (r.stats) setPrice(niceDkk(r.stats.median * s.factor));
+          if (r.stats) setPrice(niceDkk(strategyPrice(r.stats, k)));
           for (const b of document.querySelectorAll('.seg button')) b.setAttribute('aria-pressed', String(b.textContent === s.label));
         },
       }, s.label))),
@@ -1036,7 +1075,7 @@ async function regenerateListings() {
   try {
     toast('Skriver annoncerne…');
     state.stand = r.stand || state.stand;
-    r.listings = isLocal() ? (await ensureLocalLoaded(), await writeListingsLocal(r.ident)) : await writeListings(r.ident);
+    r.listings = isLocal() ? (await ensureLocalLoaded(), await writeListingsLocal(r.ident, (r.comps || []).slice(0, 6).map((c) => c.titel))) : await writeListings(r.ident);
     r.errors.listings = '';
     persistResult();
     render();
@@ -1061,6 +1100,7 @@ function viewSettings() {
     const m = currentModel();
     aiFields = [
       h('button', { class: 'btn quiet', id: 'btn-model', onclick: () => openModelScreen('settings') }, modelReady() ? `AI-model: ${m.label} (klar)` : local.downloading ? 'AI-model: hentes…' : `Hent AI-model (${gb(m.size)})`),
+      h('label', { class: 'check' }, h('input', { type: 'checkbox', id: 's-confirm', checked: !!settings.confirmFirst, onchange: (e) => { settings.confirmFirst = e.target.checked; saveSettings(); } }), 'Lad mig tjekke varen, før der søges priser'),
       h('label', { class: 'check' }, h('input', { type: 'checkbox', id: 's-gpu', checked: settings.preferGpu !== false, onchange: async (e) => { settings.preferGpu = e.target.checked; saveSettings(); toast('Træder i kraft næste gang appen åbnes'); } }), 'Brug grafikchippen (hurtigere)'),
     ];
   } else {
@@ -1082,8 +1122,8 @@ function viewSettings() {
 
       h('h2', { class: 'section-title' }, 'Salg'),
       field('Prisstrategi', h('select', { id: 's-strategy', onchange: bind(settings, 'strategy') },
-        Object.entries(STRATEGIES).map(([k, s]) => h('option', { value: k, selected: settings.strategy === k }, `${s.label} (${Math.round((s.factor - 1) * 100) >= 0 ? '+' : ''}${Math.round((s.factor - 1) * 100)} %)`))),
-        'Procent i forhold til midtprisen på nettet.'),
+        Object.entries(STRATEGIES).map(([k, s]) => h('option', { value: k, selected: settings.strategy === k }, `${s.label} (${s.hint})`))),
+        'Hurtigt salg lægger prisen under prislejet, God tid lægger den over.'),
       field('Fragt', h('select', { id: 's-shipping', onchange: bind(settings, 'shipping') },
         Object.entries(SHIPPING).map(([k, s]) => h('option', { value: k, selected: settings.shipping === k }, s)))),
       h('div', { class: 'field' }, h('span', { class: 'field-label' }, 'Lav annoncer til'),
@@ -1111,5 +1151,6 @@ async function testConnection() {
 /* ---------- start ---------- */
 $('#file-camera').addEventListener('change', (e) => { addFiles(e.target.files); e.target.value = ''; });
 $('#file-gallery').addEventListener('change', (e) => { addFiles(e.target.files); e.target.value = ''; });
+state.photos = LS.get('sr.draft', []);
 render();
 refreshLocalStatus().then(() => { if (screen === 'home' || screen === 'settings') render(); });

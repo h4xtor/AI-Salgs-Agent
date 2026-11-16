@@ -32,17 +32,18 @@
     sv: { name: 'Swedish', maxTitle: 80, for: 'Tradera' },
   };
 
-  function listingPrompt({ item, notes, langs }) {
+  function listingPrompt({ item, notes, langs, seen }) {
     const example = {};
     for (const l of langs) example[l] = { title: '', description: '' };
     return [
       'Write a sales listing for this item.',
       `Item: ${JSON.stringify(item)}`,
       `Seller notes (include if relevant, translated): ${notes || 'none'}`,
+      (seen && seen.length) ? `Titles other sellers use for the same model (use them only to learn the product type and technical specs such as port count or speed; ignore their condition, accessories and seller words): ${JSON.stringify(seen)}` : '',
       'Do not write about condition, shipping or price. Those lines are added automatically.',
       ...langs.map((l) => `- "${l}": in ${LANG[l].name} for ${LANG[l].for}. Title at most ${LANG[l].maxTitle - 8} characters, brand and model first, then product type and key spec. Description 3-6 short lines with facts.`),
       `Return only this JSON with exactly these keys: ${JSON.stringify(example)}`,
-    ].join('\n');
+    ].filter(Boolean).join('\n');
   }
 
   const api = { IDENTIFY_SYSTEM, identifyPrompt, LISTING_SYSTEM, listingPrompt, LANG };

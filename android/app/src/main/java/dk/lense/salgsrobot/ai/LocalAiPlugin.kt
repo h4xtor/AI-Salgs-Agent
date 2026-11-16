@@ -176,8 +176,14 @@ class LocalAiPlugin : Plugin() {
                 val f = modelFile(name)
                 if (!f.exists()) throw IllegalStateException("AI-modellen er ikke hentet endnu")
                 val c = core ?: LocalLlmCore(f.path, File(context.cacheDir, "litertlm").apply { mkdirs() }.path).also { core = it }
+                // Nødbremse: hvis appen døde sidst, mens grafikchippen var i brug, bruges processoren fremover.
+                val prefs = context.getSharedPreferences("localai", Context.MODE_PRIVATE)
+                if (prefs.getBoolean("gpu_trying", false)) prefs.edit().putBoolean("gpu_bad", true).putBoolean("gpu_trying", false).commit()
+                val useGpu = preferGpu && !prefs.getBoolean("gpu_bad", false)
+                if (useGpu && !c.isLoaded()) prefs.edit().putBoolean("gpu_trying", true).commit()
                 val t = System.currentTimeMillis()
-                val backend = c.load(preferGpu)
+                val backend = try { c.load(useGpu) } catch (e: Throwable) { prefs.edit().putBoolean("gpu_trying", false).commit(); throw e }
+                if (backend != "gpu") prefs.edit().putBoolean("gpu_trying", false).commit()
                 call.resolve(JSObject().apply { put("backend", backend); put("ms", System.currentTimeMillis() - t) })
             } catch (e: Throwable) {
                 core?.unload(); core = null
@@ -203,6 +209,7 @@ class LocalAiPlugin : Plugin() {
                 }
                 val t = System.currentTimeMillis()
                 val text = c.generate(system, bytes, prompt, maxTokens, temperature)
+                context.getSharedPreferences("localai", Context.MODE_PRIVATE).edit().putBoolean("gpu_trying", false).apply()
                 call.resolve(JSObject().apply { put("text", text); put("ms", System.currentTimeMillis() - t) })
             } catch (e: Throwable) {
                 call.reject(e.message ?: "AI-modellen fejlede", "GENERATE_FAILED")
