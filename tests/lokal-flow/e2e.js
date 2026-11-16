@@ -41,7 +41,7 @@ function mockScript({ ident, listing, ebay, dba, mode, downloaded }) {
     page.on('console', (m) => { if (m.type() === 'error') errors.push(m.text()); });
     page.on('dialog', (d) => d.accept());
     if (!opts.auto) await page.addInitScript(() => { if (!localStorage.getItem('sr.settings')) localStorage.setItem('sr.settings', JSON.stringify({ confirmFirst: true })); });
-    await page.addInitScript(mockScript, { ident: replies.ident, listing: replies.listing, ebay: fx.ebay, dba: fx.dba, mode: opts.mode || '', downloaded: !!opts.downloaded });
+    await page.addInitScript(mockScript, { ident: opts.ident || replies.ident, listing: opts.listing || replies.listing, ebay: opts.ebay || fx.ebay, dba: opts.dba || fx.dba, mode: opts.mode || '', downloaded: !!opts.downloaded });
     await page.goto('http://localhost:8790/');
     return { ctx, page, errors };
   };
@@ -177,6 +177,32 @@ function mockScript({ ident, listing, ebay, dba, mode, downloaded }) {
   ok((await t.page.evaluate(() => navigator.clipboard.readText())).includes('Out of memory'), 'fejlrapport kan kopieres');
   await t.ctx.close();
 
+
+  console.log('\n[2f] Alle slags varer: kontorstol uden mærke og model (rigtige model-svar + rigtige DBA-annoncer)');
+  const chair = JSON.parse(fs.readFileSync('chair-replies.json', 'utf8'));
+  t = await mk({ downloaded: true, ident: chair.ident, listing: chair.listing, dba: fs.readFileSync('fx-dba-kontorstol.html', 'utf8') });
+  await addPhoto(t.page); await t.page.click('#btn-run');
+  await t.page.waitForSelector('#btn-confirm', { timeout: 10000 });
+  await t.page.screenshot({ path: 'shots/04f-confirm-chair.png', fullPage: true });
+  ok(await t.page.inputValue('#c-name') === 'kontorstol', 'varen genkendt som kontorstol');
+  ok(await t.page.inputValue('#c-model') === '' && await t.page.inputValue('#c-brand') === '', 'intet opdigtet mærke eller model');
+  ok(await t.page.locator('text=Robotten mangler').count() === 1 && await t.page.locator('#c-q0').count() === 1, 'viser robottens spørgsmål');
+  await t.page.fill('#c-q0', 'højde og vippefunktion');
+  await t.page.click('#btn-confirm');
+  await t.page.waitForSelector('#price-input', { timeout: 10000 });
+  await t.page.screenshot({ path: 'shots/05f-result-chair.png', fullPage: true });
+  const lp = await t.page.evaluate(() => window.__calls.filter((c) => !c.n).pop().prompt);
+  ok(lp.includes('højde og vippefunktion'), 'svaret på spørgsmålet kommer med i annoncen');
+  ok(!lp.includes('Synligt slid: empty') && !lp.includes('"empty"'), 'ingen "empty"-tekst sendt videre');
+  const pr = Number(await t.page.inputValue('#price-input'));
+  const st = (await t.page.locator('.stats').allTextContents()).join(' | ');
+  ok(pr >= 300 && pr <= 2500, 'prisforslag ud fra rigtige DBA-kontorstole: ' + pr + ' kr');
+  ok(/DBA: \d+ af \d+/.test(st), 'DBA-sammenligninger fundet: ' + (st.match(/DBA: \d+ af \d+/) || [''])[0]);
+  ok(!/eBay: [1-9]/.test(st), 'eBay-switche tælles ikke med som kontorstole: ' + (st.match(/eBay:[^|]*/) || ['(ingen)'])[0].trim());
+  ok(await t.page.locator('text=Priserne svinger meget').count() === 1, 'advarer om bred prisspredning');
+  ok((await t.page.inputValue('#l-title')).length > 0, 'annoncetitel skrevet: ' + await t.page.inputValue('#l-title'));
+  ok(t.errors.length === 0, 'ingen JS-fejl');
+  await t.ctx.close();
   console.log('\n[3] eBay kræver login');
   t = await mk({ downloaded: true, mode: 'ebayblocked' });
   await runToConfirm(t.page); await t.page.click('#btn-confirm'); await t.page.waitForSelector('#price-input', { timeout: 10000 });

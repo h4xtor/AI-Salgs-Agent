@@ -280,24 +280,20 @@ function extractJson(text) {
 
 /* ---------- de tre opgaver ---------- */
 async function identify(images) {
-  const text = await ask({
-    images,
-    maxTokens: 900,
-    system: 'Du er en erfaren dansk brugtvarehandler og kender modelnavne og priser på især elektronik, IT-udstyr, gaming, værktøj og tøj. Svar altid kun med gyldig JSON.',
-    text: `Se på billederne og find ud af, hvad varen er. Læs tekst på typeskilte, labels og emballage. Vær så præcis som muligt med mærke og modelnummer. Gæt aldrig et modelnummer, du ikke kan se eller udlede.
-${state.stand ? 'Sælgeren oplyser, at standen er: ' + state.stand + '.' : ''}
-${state.notes ? 'Sælgerens noter: ' + state.notes : ''}
-Svar med JSON i dette format:
-{"vare":"kort navn, fx 'Allied Telesis AT-FS750/48 switch'","maerke":"","model":"","kategori":"","stand_gaet":"ny|som ny|brugt|slidt|defekt","data":["vigtige fakta, der er set på billederne"],"soegeord":["2-4 søgninger, der finder sammenlignelige annoncer"],"sikkerhed":0.0,"vaegt_kg":0,"usikkerhed":"hvad du er i tvivl om, ellers tom streng"}
-vaegt_kg er dit bedste skøn over forsendelsesvægten i kg med enkel emballage.`,
-  });
-  const j = extractJson(text);
-  if (!j.vare) throw new ApiError('parse', 'AI kunne ikke se, hvad varen er. Prøv et tydeligere billede af typeskiltet.');
-  j.soegeord = Array.isArray(j.soegeord) ? j.soegeord : [];
-  j.data = Array.isArray(j.data) ? j.data : [];
-  j.sikkerhed = Number(j.sikkerhed) || 0;
-  j.weightKg = Number(j.vaegt_kg) || 0;
-  return j;
+  const P = window.LocalPrompts;
+  const text = await ask({ images, maxTokens: 1500, system: P.IDENTIFY_SYSTEM, text: P.identifyPrompt({ stand: state.stand, notes: state.notes }) });
+  let j;
+  try { j = extractJson(text); } catch (e) { j = salvageJson(text); }
+  // Tåler også ældre/danske feltnavne (vare, maerke, kategori, data)
+  j.product = j.product || j.vare; j.product_da = j.product_da || j.vare; j.brand = j.brand || j.maerke; j.category = j.category || j.kategori;
+  if (!j.facts && Array.isArray(j.data)) j.facts = j.data;
+  if (!j.condition_guess && j.stand_gaet) j.condition_guess = ({ ny: 'new', 'som ny': 'like new', brugt: 'used', slidt: 'worn', defekt: 'broken' })[j.stand_gaet] || '';
+  if (j.sikkerhed && !j.confidence) j.confidence = j.sikkerhed;
+  if (Array.isArray(j.soegeord) && !j.search_en) j.search_en = j.soegeord[0];
+  if (!j.model && !j.product) throw new ApiError('parse', 'AI kunne ikke se, hvad varen er. Prøv et skarpere billede i godt lys, gerne med mærke eller etiket.');
+  const ident = normalizeIdent(j, String(j.product || '').trim());
+  ident.soegeord = [ident.searchQuery, ident.searchQueryDa].filter(Boolean);
+  return ident;
 }
 
 function targetCondition(ident) {
@@ -722,7 +718,7 @@ const PRIVATE_FACT = /serial|s\/n|\bsn\b|mac\b|imei|password|adgangskode/i;
 // Redder felterne ud af et svar, der er klippet over eller ikke er gyldig JSON.
 function salvageJson(text) {
   const out = {};
-  for (const k of ['label_text', 'brand', 'model', 'product', 'product_da', 'category', 'condition_guess', 'search_query']) {
+  for (const k of ['label_text', 'item_type', 'brand', 'model', 'product', 'product_da', 'category', 'condition_guess', 'condition_notes', 'search_query', 'search_en', 'search_da']) {
     const m = String(text).match(new RegExp('"' + k + '"\\s*:\\s*"((?:[^"\\\\]|\\\\.)*)"'));
     if (m) { try { out[k] = JSON.parse('"' + m[1] + '"'); } catch (e) { out[k] = m[1]; } }
   }
@@ -754,22 +750,56 @@ async function identifyLocal(images) {
     text = await localAsk({ system: P.IDENTIFY_SYSTEM, images, prompt: P.identifyPrompt({ stand: state.stand, notes: state.notes, short: true }), maxTokens: 700, temperature: 0.1 });
     try { j = extractJson(text); } catch (e) { j = salvageJson(text); }
   }
-  if (!j.model && !j.product) { logError('identify', new Error('Ulæseligt svar: ' + String(text).slice(0, 300))); throw new ApiError('parse', 'AI kunne ikke se, hvad varen er. Prøv et skarpere billede tæt på typeskiltet, eller skriv varen selv under "Ret".'); }
+  if (!j.model && !j.product) { logError('identify', new Error('Ulæseligt svar: ' + String(text).slice(0, 300))); throw new ApiError('parse', 'AI kunne ikke se, hvad varen er. Prøv et skarpere billede i godt lys, gerne med mærke eller etiket.'); }
   const product = String(j.product || '').trim();
-  const facts = (Array.isArray(j.facts) ? j.facts : []).map(String).filter((f) => f && !PRIVATE_FACT.test(f));
+  return normalizeIdent(j, product);
+}
+
+// Samler AI'ens svar til én fast form, uanset varetype.
+const EMPTY_VAL = /^(empty|none|null|n\/?a|unknown|ukendt|ingen|-+|\?+)$/i;
+const SPEC_ONLY = /^[\s\d.,/x×-]*(\d+(?:[.,]\d+)?\s*(v|volt|ah|mah|wh|w|kw|hk|gb|tb|mb|mm|cm|m|kg|g|l|ml|"|tommer|inch|in)\b[\s\d.,/x×-]*)+$/i;
+// Vægt pr. type, når AI ikke giver et brugbart skøn (bruges kun til at foreslå forsendelse).
+const TYPE_WEIGHT = { electronics: 2, clothing: 1, shoes: 1.5, furniture: 20, tool: 3, kitchen: 2, toy: 1, sport: 3, vehicle: 0, vehicle_part: 5, book_media: 0.5, jewelry: 0.2, decor: 2, garden: 5, baby: 3, other: 2 };
+function cleanVal(v) { const t = String(v == null ? '' : v).trim(); return EMPTY_VAL.test(t) ? '' : t; }
+
+function normalizeIdent(j, product) {
+  j = Object.assign({}, j);
+  ['brand', 'model', 'condition_notes', 'search_en', 'search_da', 'product_da', 'category'].forEach((k) => { j[k] = cleanVal(j[k]); });
+  if (j.attributes && typeof j.attributes === 'object') {
+    const a = {}; Object.keys(j.attributes).forEach((k) => { a[k] = cleanVal(j.attributes[k]); }); j.attributes = a;
+  }
+  // En "model" der kun er en specifikation (fx 16V-3.0Ah) er ikke et modelnummer.
+  if (j.model && SPEC_ONLY.test(j.model)) {
+    const spec = j.model;
+    const strip = (t) => String(t || '').split(spec).join(' ').replace(/[:\s]+$/, '').replace(/\s+/g, ' ').trim();
+    j.facts = [...(Array.isArray(j.facts) ? j.facts : []), spec];
+    j.model = '';
+    product = strip(product) || product;
+    j.product_da = strip(j.product_da) || j.product_da;
+  }
+  const attrs = j.attributes && typeof j.attributes === 'object' ? j.attributes : {};
+  const attrFacts = [['colour', 'Farve'], ['material', 'Materiale'], ['size', 'Størrelse'], ['other', '']]
+    .map(([k, label]) => (attrs[k] ? (label ? `${label}: ${attrs[k]}` : String(attrs[k])) : '')).filter(Boolean);
+  const facts = [...attrFacts, ...(Array.isArray(j.facts) ? j.facts : []).map(String), j.condition_notes ? `Synligt slid: ${j.condition_notes}` : '']
+    .filter((f) => f && !PRIVATE_FACT.test(f));
+  const model = String(j.model || '').trim();
+  const searchEn = String(j.search_en || j.search_query || [j.brand, model].filter(Boolean).join(' ') || product).trim();
   return {
-    vare: String(j.product_da || product || j.model).trim(),
-    product: product || String(j.model),
-    maerke: String(j.brand || ''),
-    model: String(j.model || '').trim(),
+    vare: String(j.product_da || product || model).trim(),
+    product: product || model,
+    itemType: String(j.item_type || 'other').toLowerCase(),
+    maerke: String(j.brand || '').trim(),
+    model,
     kategori: String(j.category || ''),
     stand_gaet: CONDITION_DA[String(j.condition_guess || '').toLowerCase()] || '',
-    data: facts,
+    data: [...new Set(facts)].slice(0, 12),
     labelText: String(j.label_text || '').slice(0, 1500),
-    // Står modelnummeret ordret i den tekst, der blev læst på billedet? Så er det ikke gættet.
-    modelOnLabel: !!j.model && String(j.label_text || '').toLowerCase().replace(/[^a-z0-9]/g, '').includes(String(j.model).toLowerCase().replace(/[^a-z0-9]/g, '')),
-    weightKg: Number(j.weight_kg) || 0,
-    searchQuery: String(j.search_query || [j.brand, j.model].filter(Boolean).join(' ') || product).trim(),
+    modelOnLabel: !!model && (!j.label_text || String(j.label_text).toLowerCase().replace(/[^a-z0-9]/g, '').includes(model.toLowerCase().replace(/[^a-z0-9]/g, ''))),
+    weightKg: (Number(j.weight_kg) > 0 && Number(j.weight_kg) < 500) ? Number(j.weight_kg) : (TYPE_WEIGHT[String(j.item_type || 'other').toLowerCase()] ?? 2),
+    searchQuery: searchEn,
+    searchQueryDa: String(j.search_da || j.product_da || searchEn).trim(),
+    missing: (Array.isArray(j.missing) ? j.missing : []).map(String).filter(Boolean).slice(0, 3),
+    answers: {},
     soegeord: [],
     sikkerhed: Number(j.confidence) || 0,
     usikkerhed: '',
@@ -814,7 +844,8 @@ async function writeListingsLocal(ident, seen) {
   const P = window.LocalPrompts;
   const langs = platformLangs();
   if (!langs.length) return {};
-  const item = { product: ident.product, brand: ident.maerke, model: ident.model, category: ident.kategori, facts: ident.data };
+  const answered = Object.entries(ident.answers || {}).filter(([, a]) => String(a).trim()).map(([q, a]) => `${q.replace(/\?$/, '')}: ${a}`);
+  const item = { type: ident.itemType, product: ident.product, brand: ident.maerke, model: ident.model, category: ident.kategori, facts: [...ident.data, ...answered] };
   const text = await localAsk({
     system: P.LISTING_SYSTEM,
     prompt: P.listingPrompt({ item, notes: state.notes, langs, seen: seen || [] }),
@@ -858,7 +889,8 @@ async function runLocalIdentify() {
     state.pendingIdent = ident;
     running = false;
     // Sikker på varen: kør automatisk videre. Usikker: lad brugeren rette først.
-    if (!settings.confirmFirst && ident.model && (ident.modelOnLabel || ident.sikkerhed >= 0.6)) return runLocalPriceAndWrite();
+    const sure = ident.model ? (ident.modelOnLabel || ident.sikkerhed >= 0.6) : ident.sikkerhed >= 0.7;
+    if (!settings.confirmFirst && sure && !ident.missing.length && ident.itemType !== 'vehicle') return runLocalPriceAndWrite();
     go('confirm');
   } catch (e) { if (id === runId) fail(e); }
 }
@@ -891,17 +923,30 @@ function viewConfirm() {
   if (!ident) return viewHome();
   const field = (id, label, value, key, hint) => h('div', { class: 'field' },
     h('label', { for: id }, label),
-    h('input', { type: 'text', id, value, oninput: (e) => { ident[key] = e.target.value; } }),
+    h('input', { type: 'text', id, value: value || '', oninput: (e) => { ident[key] = e.target.value; } }),
     hint ? h('span', { class: 'hint' }, hint) : null);
+  const questions = (ident.missing || []).map((q, i) => h('div', { class: 'field' },
+    h('label', { for: `c-q${i}` }, q),
+    h('input', { type: 'text', id: `c-q${i}`, value: (ident.answers || {})[q] || '', placeholder: 'Skriv svaret, eller lad stå tomt', oninput: (e) => { ident.answers = ident.answers || {}; ident.answers[q] = e.target.value; } })));
   return [
     topBar({ left: h('button', { class: 'icon-btn', 'aria-label': 'Tilbage', onclick: () => go('home') }, icon('back'), 'Tilbage'), right: h('span', { class: 'bar-title' }, 'Er det rigtigt?') }),
     h('div', { class: 'stack' },
       h('div', { class: 'shots' }, state.photos.slice(0, 4).map((p, i) => h('div', { class: 'shot' }, h('img', { src: p.thumb, alt: `Billede ${i + 1}` })))),
+      ident.itemType === 'vehicle' ? h('div', { class: 'notice warn' }, h('strong', {}, 'Køretøjer'), 'Prisen afhænger især af årgang og kilometer. Skriv dem herunder. Appen udfylder ikke DBA Motor og Bilbasen endnu, men du får tekst og prisforslag.') : null,
       field('c-name', 'Varen', ident.vare, 'vare'),
-      field('c-model', 'Modelnummer', ident.model, 'model', 'Tjek det mod typeskiltet. Priserne findes ud fra modelnummeret.'),
-      field('c-query', 'Søgeord', ident.searchQuery, 'searchQuery', 'Det, robotten søger efter på eBay og DBA.'),
+      field('c-brand', 'Mærke', ident.maerke, 'maerke', 'Lad stå tomt, hvis der ikke er noget mærke.'),
+      field('c-model', 'Model', ident.model, 'model', ident.model ? 'Tjek det mod etiketten. Priserne findes ud fra modellen.' : 'Udfyld, hvis du kender den. Ellers bruges mærke og type.'),
+      questions.length ? h('h2', { class: 'section-title' }, 'Robotten mangler') : null,
+      ...questions,
+      field('c-query', 'Søgeord (eBay)', ident.searchQuery, 'searchQuery'),
+      field('c-query-da', 'Søgeord (DBA)', ident.searchQueryDa, 'searchQueryDa'),
       ident.labelText ? h('details', { class: 'comps' }, h('summary', {}, 'Tekst, robotten læste på billedet'), h('p', { class: 'hint', style: 'padding:0 16px 12px;white-space:pre-wrap' }, ident.labelText)) : null,
-      h('button', { class: 'btn go', id: 'btn-confirm', onclick: () => { ident.vare = ident.vare.trim(); ident.model = ident.model.trim(); ident.searchQuery = (ident.searchQuery || ident.model || ident.vare).trim(); runLocalPriceAndWrite(); } }, 'Find pris og skriv annonce')),
+      h('button', { class: 'btn go', id: 'btn-confirm', onclick: () => {
+        ident.vare = String(ident.vare || '').trim(); ident.model = String(ident.model || '').trim(); ident.maerke = String(ident.maerke || '').trim();
+        ident.searchQuery = (ident.searchQuery || [ident.maerke, ident.model].filter(Boolean).join(' ') || ident.vare).trim();
+        ident.searchQueryDa = (ident.searchQueryDa || ident.searchQuery).trim();
+        runLocalPriceAndWrite();
+      } }, 'Find pris og skriv annonce')),
   ];
 }
 
@@ -1017,6 +1062,13 @@ function viewResult() {
       r.ident.usikkerhed || 'Tjek navnet og modelnummeret, før du bruger prisen.'));
   }
 
+  // Varer uden mærke/model (møbler, tøj ...) har ofte en meget bred prisspredning.
+  if (r.stats && r.stats.n >= 4 && r.stats.q1 > 0 && r.stats.q3 / r.stats.q1 >= 4) {
+    out.push(h('div', { class: 'notice', style: 'margin-top:12px' },
+      h('strong', {}, 'Priserne svinger meget'),
+      `Lignende varer sælges fra ${fmt(r.stats.q1)} til ${fmt(r.stats.q3)} kr. Mærke, størrelse og stand betyder meget her, så se på de fundne annoncer og ret prisen, hvis din vare er finere eller mere almindelig.`));
+  }
+
   // prisskiltet
   const priceInput = h('input', {
     id: 'price-input', class: 'tag-input', type: 'text', inputmode: 'numeric', 'aria-label': 'Pris i kroner',
@@ -1055,7 +1107,7 @@ function viewResult() {
   }
   if (r.sources) {
     const names = { ebay: 'eBay', dba: 'DBA' };
-    out.push(h('p', { class: 'stats' }, Object.entries(r.sources).map(([k, v]) => v.ok ? `${names[k] || k}: ${v.matched} af ${v.found} annoncer var samme model` : `${names[k] || k}: ${v.error}`).join(' · ') + '.'));
+    out.push(h('p', { class: 'stats' }, Object.entries(r.sources).map(([k, v]) => v.ok ? `${names[k] || k}: ${v.matched} af ${v.found} annoncer ${r.ident.model ? "var samme model" : "lignede din vare"}` : `${names[k] || k}: ${v.error}`).join(' · ') + '.'));
   }
   if (r.priceKind === 'udbudt' && r.stats) out.push(h('p', { class: 'stats' }, 'Priserne er fra annoncer til salg lige nu, ikke solgte varer. Solgte går typisk lidt billigere.'));
   if (r.nypris) out.push(h('p', { class: 'stats' }, `Ny pris: ca. ${fmt(r.nypris.pris)} ${r.nypris.valuta || ''}${r.nypris.kilde ? ' hos ' + r.nypris.kilde : ''}.`));
@@ -1113,6 +1165,7 @@ function publishData(pf) {
 async function openPublisher(pf) {
   const r = state.result;
   if (!r || !r.listings[pf]) return;
+  if (r.ident.itemType === 'vehicle') { toast('Køretøjer udfyldes ikke automatisk endnu. Teksten er kopieret.'); try { await navigator.clipboard.writeText(`${r.listings[pf].titel}\n\n${r.listings[pf].beskrivelse}`); } catch (e) { /* ignorer */ } return; }
   if (!r.priceDkk) { toast('Skriv en pris på prisskiltet først.'); return; }
   const site = window.Publishers.SITES[pf === 'gul' ? 'gul' : pf];
   const ai = localAi();

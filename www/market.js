@@ -5,7 +5,9 @@
   'use strict';
 
   const norm = (s) => String(s || '').toLowerCase().replace(/[^a-z0-9æøå]/g, '');
-  const GENERIC = new Set(['the', 'and', 'with', 'for', 'new', 'used', 'port', 'ports', 'switch', 'network', 'netværk', 'med', 'til', 'og', 'ny', 'brugt', 'stk', 'inkl', 'incl', 'set', 'kit']);
+  // Farver, materialer og løse beskrivelser: nyttige i søgningen, men skal ikke stå i titlen.
+  const DESCRIPTOR = /^(m[øo]rke|lyse?)?(sort|hvid|gr[åa]|bl[åa]|r[øo]d|gr[øo]n|gul|brun|beige|pink|lilla|orange|black|white|gr[ae]y|blue|red|green|yellow|brown|navy|dark|light|svart|vit|r[öo]d|gr[öo]n)e?$|^(tr[æa]|wood|wooden|metal|metallic|plast|plastic|glas|glass|stof|fabric|l[æa]der|leather|denim|bomuld|cotton|uld|wool|eg|oak|fyr|pine|bambus|tr[äa])$/;
+  const GENERIC = new Set(['the', 'and', 'with', 'for', 'new', 'used', 'med', 'til', 'og', 'ny', 'brugt', 'stk', 'inkl', 'incl', 'set', 'kit', 'sælges', 'sale', 'fin', 'god', 'stand', 'pæn', 'flot', 'good', 'condition']);
 
   /* ---------- pris ---------- */
   function detectCurrency(t) {
@@ -117,18 +119,26 @@
   }
   const modelVariants = (model) => modelPatterns(model).map(String);
 
-  function makeMatcher(ident) {
+  function makeMatcher(ident, lang) {
     const pats = modelPatterns(ident.model);
     if (pats.length) return (title) => pats.some((re) => re.test(String(title)));
-    const words = String(ident.product || ident.vare || '').toLowerCase().split(/[^a-z0-9æøå]+/)
-      .filter((w) => (w.length >= 3 || /\d/.test(w)) && !GENERIC.has(w));
+    const base = lang === 'da' ? (ident.searchQueryDa || ident.vare || ident.product) : (ident.searchQuery || ident.product || ident.vare);
+    const words = String(base || '').toLowerCase().split(/[^a-z0-9æøåäö]+/)
+      .filter((w) => (w.length >= 3 || /\d/.test(w)) && !GENERIC.has(w) && !DESCRIPTOR.test(w));
     if (!words.length) return () => false;
     const digitWords = words.filter((w) => /\d/.test(w));
     return (title) => {
-      const t = ' ' + String(title).toLowerCase().replace(/[^a-z0-9æøå]+/g, ' ') + ' ';
+      const t = ' ' + String(title).toLowerCase().replace(/[^a-z0-9æøåäö]+/g, ' ') + ' ';
       if (!digitWords.every((w) => t.includes(' ' + w + ' '))) return false;
+      // Mærket skal med, hvis vi kender det; ellers skal de fleste ord passe.
+      const brand = String(ident.maerke || ident.brand || '').toLowerCase().split(/[^a-z0-9æøå]+/).filter((w) => w.length >= 2);
+      if (brand.length && !brand.every((w) => t.includes(w))) return false;
       const hits = words.filter((w) => t.includes(w)).length;
-      return hits / words.length >= 0.6;
+      // "Skuffer til Pax garderobe", "cover for iPhone": tilbehør TIL varen, ikke varen selv.
+      const first = Math.min(...words.map((w) => t.indexOf(w)).filter((i) => i >= 0));
+      if (isFinite(first) && / (til|for|fits|passer|compatible|kompatibel) /.test(t.slice(0, first + 1)) && !words.some((w) => / (til|for) /.test(' ' + w + ' '))) return false;
+      // Søgesiden har allerede sorteret efter relevans; her fjernes kun det, der tydeligt er noget andet.
+      return words.length <= 2 ? hits >= 1 : hits / words.length >= 0.5;
     };
   }
 
@@ -153,8 +163,9 @@
    */
   async function research(ident, fetchPage) {
     const query = ident.searchQuery || ident.model || ident.vare;
-    const urls = searchUrls(query);
-    const match = makeMatcher(ident);
+    const queryDa = ident.searchQueryDa || query;
+    const urls = { ebay: searchUrls(query).ebay, dba: searchUrls(queryDa).dba };
+    const matchers = { ebay: makeMatcher(ident, 'en'), dba: makeMatcher(ident, 'da') };
     const sources = {};
     const all = [];
     const jobs = [
@@ -166,7 +177,7 @@
         const res = await fetchPage(url);
         if (looksBlocked(res)) { sources[key] = { ok: false, url, error: 'Siden bad om login eller robot-tjek' }; return; }
         const found = parse(res.html);
-        const matched = found.filter((c) => match(c.titel) && c.stand !== 'defekt');
+        const matched = found.filter((c) => matchers[key](c.titel) && c.stand !== 'defekt');
         sources[key] = { ok: true, url, found: found.length, matched: matched.length };
         all.push(...matched);
       } catch (e) {

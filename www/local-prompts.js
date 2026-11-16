@@ -5,22 +5,25 @@
   'use strict';
 
   const IDENTIFY_SYSTEM =
-    'You identify second-hand items from photos so they can be sold online. ' +
-    'You read labels and nameplates exactly, character by character, and copy model numbers without changing them. ' +
-    'Never guess a model number you cannot read. Answer with one JSON object and nothing else.';
+    'You help private people sell second-hand items of every kind. You look carefully at photos and describe only what you can see. ' +
+    'You copy brand names and model numbers exactly and never invent them. Answer with one JSON object and nothing else.';
 
+  // Fælles for alle slags varer: elektronik, tøj, møbler, værktøj, legetøj, køretøjer osv.
+  const TYPES = 'electronics|clothing|shoes|furniture|tool|kitchen|toy|sport|vehicle|vehicle_part|book_media|jewelry|decor|garden|baby|other';
   function identifyPrompt({ stand, notes, short }) {
     return [
-      'Look at the photo(s) of an item for sale.',
-      'Step 1: Find the brand name and the model number on labels, nameplates, stickers and packaging and copy them exactly as written. Keep dashes, slashes, letters and digits. Skip legal text, warnings, certification text, serial numbers and MAC addresses.',
-      'Step 2: From that text and the photo, decide the brand, the exact model number and what kind of product it is.',
+      'Look at the photo(s) of an item that a private person wants to sell second-hand. It can be anything: electronics, clothing, shoes, furniture, tools, kitchenware, toys, sports gear, cars and other vehicles, decor and so on.',
+      'Step 1: Decide what the item is and its type.',
+      'Step 2: Read the brand and model if they are visible on a label, tag, logo, nameplate or packaging. Copy model numbers exactly (keep dashes, slashes, letters and digits). If no brand or model is visible, leave them empty. Never guess a brand or model you cannot see. The model is the manufacturer\'s product code or name, NOT a specification such as voltage, battery capacity, wattage, storage size or dimensions (put those in facts).',
+      'Step 3: Note the facts a buyer cares about that you can SEE: colour, material, style, size printed on a tag, number of pieces, visible wear or damage. Skip legal text, warnings, serial numbers, MAC addresses, licence plates and personal information.',
+      'Step 4: List up to 3 short questions (in Danish) for important facts a buyer needs that the photo does not show, for example clothing size, measurements of furniture, year and mileage of a vehicle, whether a tool includes battery and charger. Empty list if nothing important is missing.',
       stand ? `The seller says the condition is: ${stand}.` : '',
       notes ? `Seller notes: ${notes}` : '',
-      'weight_kg = your best estimate of the shipping weight in kg including simple packaging.',
-      short ? 'Answer briefly. Do not copy any label text.' : '',
+      'weight_kg = your best estimate of the shipping weight in kg including simple packaging (0 for vehicles and items too big to ship).',
+      'search_en = 2-5 English words that find the same kind of item for sale on eBay (brand + model if known, otherwise brand + product type + key feature). search_da = the same in Danish for DBA.',
+      short ? 'Answer briefly.' : '',
       'Return only this JSON:',
-      short ? '{"brand":"","model":"exact model number","product":"short English name: brand + model + product type","product_da":"kort dansk navn","category":"","condition_guess":"new|like new|used|worn|broken","search_query":"brand + model","weight_kg":0,"confidence":0.0}' :
-      '{"label_text":"only the short lines with brand, model and product type, max 200 characters","brand":"","model":"exact model number from the label","product":"short English name: brand + model + product type","product_da":"kort dansk navn: mærke + model + type","category":"","condition_guess":"new|like new|used|worn|broken","facts":["short facts that are visible, e.g. number of ports"],"search_query":"search words that find the exact same item on eBay, usually brand + model","weight_kg":0,"confidence":0.0}',
+      `{"item_type":"${TYPES}","brand":"","model":"","product":"short English name: brand + model or product type","product_da":"kort dansk navn: mærke + model eller type","category":"","attributes":{"colour":"","material":"","size":"","other":""},"condition_guess":"new|like new|used|worn|broken","condition_notes":"visible wear or damage, or \"\"","facts":["short visible facts"],"missing":["spørgsmål på dansk"],"search_en":"","search_da":"","weight_kg":0,"confidence":0.0}`,
     ].filter(Boolean).join('\n');
   }
 
@@ -42,14 +45,16 @@
       'Write a sales listing for this item.',
       `Item: ${JSON.stringify(item)}`,
       `Seller notes (include if relevant, translated): ${notes || 'none'}`,
-      (seen && seen.length) ? `Titles other sellers use for the same model (use them only to learn the product type and technical specs such as port count or speed; ignore their condition, accessories and seller words): ${JSON.stringify(seen)}` : '',
+      (seen && seen.length) ? `Titles other sellers use for similar items (use them only to learn typical words and specifications for this kind of item; never copy their condition, size, accessories or claims): ${JSON.stringify(seen)}` : '',
+      'Write it so it suits the kind of item: for clothing mention type, brand, size, colour and material; for furniture style, material, colour and measurements; for tools brand, type, power source and what is included; for electronics brand, model and key specifications; for vehicles make, model, year and mileage.',
+      'Only state a size, measurement, year or mileage if it is in the item facts or seller notes.',
       'Do not write about condition, shipping or price. Those lines are added automatically.',
-      ...langs.map((l) => `- "${l}": in ${LANG[l].name} for ${LANG[l].for}. Title at most ${LANG[l].maxTitle - 8} characters, brand and model first, then product type and key spec. Description 3-6 short lines with facts.`),
+      ...langs.map((l) => `- "${l}": in ${LANG[l].name} for ${LANG[l].for}. Title at most ${LANG[l].maxTitle - 8} characters: brand and model (if known) or product type first, then the most important feature. Description 3-6 short lines with facts.`),
       `Return only this JSON with exactly these keys: ${JSON.stringify(example)}`,
     ].filter(Boolean).join('\n');
   }
 
-  const api = { IDENTIFY_SYSTEM, identifyPrompt, LISTING_SYSTEM, listingPrompt, LANG };
+  const api = { TYPES, IDENTIFY_SYSTEM, identifyPrompt, LISTING_SYSTEM, listingPrompt, LANG };
   if (typeof module !== 'undefined' && module.exports) module.exports = api;
   else root.LocalPrompts = api;
 })(typeof window !== 'undefined' ? window : globalThis);
