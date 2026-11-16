@@ -64,6 +64,7 @@ class LocalAiPlugin : Plugin() {
             put("partialBytes", if (part.exists()) part.length() else 0L)
             put("loaded", core?.isLoaded() == true)
             put("backend", core?.backendName ?: "ingen")
+            put("gpuBad", context.getSharedPreferences("localai", Context.MODE_PRIVATE).getBoolean("gpu_bad", false))
             put("freeBytes", stat.availableBytes)
             put("totalRam", mem.totalMem)
             put("availRam", mem.availMem)
@@ -151,6 +152,15 @@ class LocalAiPlugin : Plugin() {
     }
 
     @PluginMethod
+    fun resetEngine(call: PluginCall) {
+        aiThread.execute {
+            core?.unload(); core = null
+            context.getSharedPreferences("localai", Context.MODE_PRIVATE).edit().clear().apply()
+            call.resolve()
+        }
+    }
+
+    @PluginMethod
     fun cancelDownload(call: PluginCall) {
         cancelDownload.set(true)
         call.resolve()
@@ -187,7 +197,8 @@ class LocalAiPlugin : Plugin() {
                 call.resolve(JSObject().apply { put("backend", backend); put("ms", System.currentTimeMillis() - t) })
             } catch (e: Throwable) {
                 core?.unload(); core = null
-                call.reject(e.message ?: "Modellen kunne ikke starte", "LOAD_FAILED")
+                android.util.Log.e("Salgsrobot", "load fejlede", e)
+                call.reject((e.javaClass.simpleName + ": " + (e.message ?: "ukendt")).take(400), "LOAD_FAILED")
             }
         }
     }
@@ -209,10 +220,13 @@ class LocalAiPlugin : Plugin() {
                 }
                 val t = System.currentTimeMillis()
                 val text = c.generate(system, bytes, prompt, maxTokens, temperature)
-                context.getSharedPreferences("localai", Context.MODE_PRIVATE).edit().putBoolean("gpu_trying", false).apply()
-                call.resolve(JSObject().apply { put("text", text); put("ms", System.currentTimeMillis() - t) })
+                val prefs = context.getSharedPreferences("localai", Context.MODE_PRIVATE)
+                prefs.edit().putBoolean("gpu_trying", false).apply()
+                if (c.lastFallback.isNotEmpty()) prefs.edit().putBoolean("gpu_bad", true).apply()
+                call.resolve(JSObject().apply { put("text", text); put("ms", System.currentTimeMillis() - t); put("backend", c.backendName); put("fallback", c.lastFallback) })
             } catch (e: Throwable) {
-                call.reject(e.message ?: "AI-modellen fejlede", "GENERATE_FAILED")
+                android.util.Log.e("Salgsrobot", "generate fejlede", e)
+                call.reject((e.javaClass.simpleName + ": " + (e.message ?: "ukendt")).take(400), "GENERATE_FAILED")
             }
         }
     }

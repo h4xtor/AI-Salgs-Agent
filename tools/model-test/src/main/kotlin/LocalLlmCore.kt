@@ -25,11 +25,13 @@ class LocalLlmCore(private val modelPath: String, private val cacheDir: String) 
         for (name in attempts) {
             try {
                 val backend: Backend = if (name == "gpu") Backend.GPU() else Backend.CPU()
+                // Billeddelen kører altid på processoren: den er kun i gang et par sekunder pr. billede,
+                // og grafikchippens billedmotor er den del, der oftest fejler på Samsung/Adreno.
                 val e = Engine(
                     EngineConfig(
                         modelPath = modelPath,
                         backend = backend,
-                        visionBackend = backend,
+                        visionBackend = Backend.CPU(),
                         audioBackend = null,
                         maxNumTokens = 4096,
                         maxNumImages = 4,
@@ -56,8 +58,25 @@ class LocalLlmCore(private val modelPath: String, private val cacheDir: String) 
         backendName = "ingen"
     }
 
+    var lastFallback: String = ""
+        private set
+
+    /** Kører opgaven. Fejler grafikchippen, genstartes modellen på processoren, og opgaven prøves igen. */
     @Synchronized
     fun generate(system: String, images: List<ByteArray>, prompt: String, maxTokens: Int, temperature: Double): String {
+        lastFallback = ""
+        try {
+            return generateOnce(system, images, prompt, maxTokens, temperature)
+        } catch (first: Throwable) {
+            if (backendName != "gpu") throw first
+            lastFallback = "Grafikchippen fejlede (${first.message}). Skiftede til processoren."
+            unload()
+            load(preferGpu = false)
+            return generateOnce(system, images, prompt, maxTokens, temperature)
+        }
+    }
+
+    private fun generateOnce(system: String, images: List<ByteArray>, prompt: String, maxTokens: Int, temperature: Double): String {
         val e = engine ?: throw IllegalStateException("Modellen er ikke indlæst")
         val config = ConversationConfig(
             systemInstruction = Contents.of(system),

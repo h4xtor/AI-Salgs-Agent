@@ -12,7 +12,7 @@ const getLog = async (page) => (await (await fetch(API + '/__log')).json());
     const page = await ctx.newPage();
     const errors = [];
     page.on('pageerror', (e) => errors.push(e.message));
-    page.on('console', (m) => { if (m.type() === 'error') errors.push(m.text()); });
+    page.on('console', (m) => { if (m.type() === 'error') errors.push(m.text() + ' @ ' + JSON.stringify(m.location())); });
     seed = seed || { provider: 'anthropic' };
     if (seed) await page.addInitScript((s) => { if (!localStorage.getItem('sr.settings')) localStorage.setItem('sr.settings', JSON.stringify(s)); }, seed);
     await page.goto(WEB);

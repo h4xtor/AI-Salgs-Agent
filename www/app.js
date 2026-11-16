@@ -171,6 +171,19 @@ function saveDraft() {
 /* =====================================================================
    AI-kald (Anthropic eller OpenAI-kompatibel, fx OpenRouter)
    ===================================================================== */
+/* ---------- fejllog (vises under Indstillinger, kan kopieres) ---------- */
+function logError(step, err) {
+  try {
+    const list = LS.get('sr.errors', []);
+    list.unshift({ t: new Date().toISOString(), step, kind: (err && err.kind) || '', msg: String((err && (err.detail || err.message)) || err).slice(0, 600), provider: settings.provider, backend: (typeof local !== 'undefined' && local.backend) || '' });
+    LS.set('sr.errors', list.slice(0, 30));
+  } catch (e) { /* fejllog må aldrig selv give fejl */ }
+}
+function errorReport() {
+  const list = LS.get('sr.errors', []);
+  return ['AI Salgs Agent fejlrapport', navigator.userAgent, ...list.map((e) => `${e.t} | ${e.step} | ${e.provider}/${e.backend} | ${e.kind} | ${e.msg}`)].join('\n');
+}
+
 class ApiError extends Error {
   constructor(kind, message) { super(message); this.kind = kind; }
 }
@@ -575,6 +588,7 @@ function showResult(result) {
 }
 
 function fail(e) {
+  logError(state.stepSet || 'ukendt', e);
   running = false;
   state.error = e instanceof ApiError ? e : new ApiError('unknown', 'Noget gik galt: ' + ((e && e.message) || e));
   go('error');
@@ -693,21 +707,55 @@ async function localAsk({ system, images, prompt, maxTokens, temperature }) {
     const slow = new Promise((_, rej) => { timer = setTimeout(() => rej(new Error('den svarede ikke inden for 5 minutter')), 300000); });
     const r = await Promise.race([ai.generate({ system, prompt, images: images || [], maxTokens: maxTokens || 800, temperature: temperature == null ? 0.2 : temperature }), slow]);
     clearTimeout(timer);
+    if (r.fallback) { logError('gpu-fallback', new Error(r.fallback)); local.backend = r.backend || 'cpu'; }
     return r.text || '';
   } catch (e) {
-    throw new ApiError('localgen', 'AI-modellen fejlede: ' + ((e && e.message) || 'ukendt fejl'));
+    const err = new ApiError('localgen', 'AI-modellen på telefonen fejlede. Prøv igen. Bliver det ved, så slå "Brug grafikchippen" fra under Indstillinger.');
+    err.detail = (e && e.message) || String(e);
+    throw err;
   }
 }
 
 const CONDITION_DA = { new: 'ny', 'like new': 'som ny', used: 'brugt', worn: 'slidt', broken: 'defekt' };
 const PRIVATE_FACT = /serial|s\/n|\bsn\b|mac\b|imei|password|adgangskode/i;
 
+// Redder felterne ud af et svar, der er klippet over eller ikke er gyldig JSON.
+function salvageJson(text) {
+  const out = {};
+  for (const k of ['label_text', 'brand', 'model', 'product', 'product_da', 'category', 'condition_guess', 'search_query']) {
+    const m = String(text).match(new RegExp('"' + k + '"\\s*:\\s*"((?:[^"\\\\]|\\\\.)*)"'));
+    if (m) { try { out[k] = JSON.parse('"' + m[1] + '"'); } catch (e) { out[k] = m[1]; } }
+  }
+  // Svaret blev klippet over inde i den aflæste tekst: find "Model: XYZ" direkte i teksten.
+  if (!out.model) {
+    const m = String(text).match(/\bMod(?:el|el\s*No\.?|el\s*nr\.?)?\s*[:.]?\s*([A-Z0-9][A-Z0-9\-\/\.]{2,30})/i);
+    if (m && /\d/.test(m[1])) out.model = m[1];
+  }
+  if (!out.brand) {
+    const b = String(text).match(/"label_text"\s*:\s*"([A-Za-z][A-Za-z&\- ]{1,30})(?:\\n|\n)/);
+    if (b) out.brand = b[1].trim();
+  }
+  if (out.model && !out.product) out.product = [out.brand, out.model].filter(Boolean).join(' ');
+  for (const k of ['weight_kg', 'confidence']) {
+    const m = String(text).match(new RegExp('"' + k + '"\\s*:\\s*([0-9.]+)'));
+    if (m) out[k] = Number(m[1]);
+  }
+  return out;
+}
+
 async function identifyLocal(images) {
   const P = window.LocalPrompts;
-  const text = await localAsk({ system: P.IDENTIFY_SYSTEM, images, prompt: P.identifyPrompt({ stand: state.stand, notes: state.notes }), maxTokens: 900, temperature: 0.1 });
-  const j = extractJson(text);
+  const ask1 = () => localAsk({ system: P.IDENTIFY_SYSTEM, images, prompt: P.identifyPrompt({ stand: state.stand, notes: state.notes }), maxTokens: 1500, temperature: 0.1 });
+  let text = await ask1();
+  let j;
+  try { j = extractJson(text); } catch (e) { j = salvageJson(text); }
+  if (!j.model && !j.product) {
+    logError('identify-retry', new Error('Ulæseligt svar: ' + String(text).slice(0, 300)));
+    text = await localAsk({ system: P.IDENTIFY_SYSTEM, images, prompt: P.identifyPrompt({ stand: state.stand, notes: state.notes, short: true }), maxTokens: 700, temperature: 0.1 });
+    try { j = extractJson(text); } catch (e) { j = salvageJson(text); }
+  }
+  if (!j.model && !j.product) { logError('identify', new Error('Ulæseligt svar: ' + String(text).slice(0, 300))); throw new ApiError('parse', 'AI kunne ikke se, hvad varen er. Prøv et skarpere billede tæt på typeskiltet, eller skriv varen selv under "Ret".'); }
   const product = String(j.product || '').trim();
-  if (!product && !j.model) throw new ApiError('parse', 'AI kunne ikke se, hvad varen er. Prøv et tydeligere billede af typeskiltet.');
   const facts = (Array.isArray(j.facts) ? j.facts : []).map(String).filter((f) => f && !PRIVATE_FACT.test(f));
   return {
     vare: String(j.product_da || product || j.model).trim(),
@@ -910,6 +958,8 @@ function viewError() {
         : needsSettings
           ? h('button', { class: 'btn go', onclick: () => go('settings') }, 'Åbn indstillinger')
           : h('button', { class: 'btn go', onclick: () => (state.stepSet === 'localPrice' ? (running = false, runLocalPriceAndWrite()) : runPipeline()) }, 'Prøv igen'),
+      e.detail ? h('p', { class: 'hint' }, 'Teknisk: ' + e.detail) : null,
+      h('button', { class: 'btn quiet', onclick: async () => { try { await navigator.clipboard.writeText(errorReport()); toast('Fejlrapporten er kopieret'); } catch (x) { toast('Kunne ikke kopiere'); } } }, icon('copy'), 'Kopiér fejlrapport'),
       h('button', { class: 'btn quiet', onclick: () => go('home') }, 'Tilbage til billederne')),
   ];
 }
@@ -1190,6 +1240,10 @@ function viewSettings() {
         h('p', { class: 'hint' }, 'Ca.-kurser til kroner. Ret dem, hvis de er forkerte.'),
         h('div', { class: 'rates' }, ['USD', 'EUR', 'GBP', 'SEK', 'NOK'].map((cur) => h('div', { class: 'field' }, h('label', {}, `1 ${cur} i kr.`),
           h('input', { type: 'number', step: '0.01', inputmode: 'decimal', value: settings.rates[cur], oninput: (e) => { const n = Number(e.target.value.replace(',', '.')); if (n > 0) { settings.rates[cur] = n; saveSettings(); } } }))))),
+      h('details', {}, h('summary', { class: 'field-label', style: 'min-height:44px;display:flex;align-items:center' }, `Fejllog (${LS.get('sr.errors', []).length})`),
+        h('pre', { class: 'hint', style: 'white-space:pre-wrap;font-size:12px;max-height:240px;overflow:auto' }, errorReport()),
+        h('button', { class: 'btn quiet small', onclick: async () => { try { await navigator.clipboard.writeText(errorReport()); toast('Fejlloggen er kopieret'); } catch (x) { toast('Kunne ikke kopiere'); } } }, 'Kopiér fejllog')),
+      localAi() && localAi().resetEngine ? h('button', { class: 'btn quiet', onclick: async () => { await localAi().resetEngine(); local.loaded = false; toast('AI-motoren er nulstillet'); } }, 'Nulstil AI-motoren') : null,
       h('button', { class: 'btn quiet', id: 'btn-clear', onclick: () => { if (confirm('Slette alle gemte varer på telefonen?')) { history = []; saveHistory(); toast('Historikken er ryddet'); } } }, 'Ryd historik')),
   ];
 }

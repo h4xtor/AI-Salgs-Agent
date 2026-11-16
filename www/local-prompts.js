@@ -9,16 +9,18 @@
     'You read labels and nameplates exactly, character by character, and copy model numbers without changing them. ' +
     'Never guess a model number you cannot read. Answer with one JSON object and nothing else.';
 
-  function identifyPrompt({ stand, notes }) {
+  function identifyPrompt({ stand, notes, short }) {
     return [
       'Look at the photo(s) of an item for sale.',
-      'Step 1: Copy every text you can read on labels, nameplates, stickers and packaging, exactly as written. Keep dashes, slashes, letters and digits.',
+      'Step 1: Find the brand name and the model number on labels, nameplates, stickers and packaging and copy them exactly as written. Keep dashes, slashes, letters and digits. Skip legal text, warnings, certification text, serial numbers and MAC addresses.',
       'Step 2: From that text and the photo, decide the brand, the exact model number and what kind of product it is.',
       stand ? `The seller says the condition is: ${stand}.` : '',
       notes ? `Seller notes: ${notes}` : '',
       'weight_kg = your best estimate of the shipping weight in kg including simple packaging.',
+      short ? 'Answer briefly. Do not copy any label text.' : '',
       'Return only this JSON:',
-      '{"label_text":"all text read on labels","brand":"","model":"exact model number from the label","product":"short English name: brand + model + product type","product_da":"kort dansk navn: mærke + model + type","category":"","condition_guess":"new|like new|used|worn|broken","facts":["short facts that are visible, e.g. number of ports"],"search_query":"search words that find the exact same item on eBay, usually brand + model","weight_kg":0,"confidence":0.0}',
+      short ? '{"brand":"","model":"exact model number","product":"short English name: brand + model + product type","product_da":"kort dansk navn","category":"","condition_guess":"new|like new|used|worn|broken","search_query":"brand + model","weight_kg":0,"confidence":0.0}' :
+      '{"label_text":"only the short lines with brand, model and product type, max 200 characters","brand":"","model":"exact model number from the label","product":"short English name: brand + model + product type","product_da":"kort dansk navn: mærke + model + type","category":"","condition_guess":"new|like new|used|worn|broken","facts":["short facts that are visible, e.g. number of ports"],"search_query":"search words that find the exact same item on eBay, usually brand + model","weight_kg":0,"confidence":0.0}',
     ].filter(Boolean).join('\n');
   }
 

@@ -20,7 +20,7 @@ function mockScript({ ident, listing, ebay, dba, mode, downloaded }) {
     openPublisher: async (o) => { (window.__pub = window.__pub || []).push(o); await sleep(30); return { closed: true }; },
     deleteModel: async () => { st.downloaded = false; st.loaded = false; },
     load: async () => { await sleep(50); st.loaded = true; return { backend: 'gpu', ms: 50 }; },
-    generate: async ({ images, prompt, system }) => { window.__calls.push({ n: images.length, prompt, system }); await sleep(60); if (mode === 'genfail') throw new Error('Out of memory'); return { text: images.length ? ident : listing, ms: 60 }; },
+    generate: async ({ images, prompt, system }) => { window.__calls.push({ n: images.length, prompt, system }); await sleep(60); if (mode === 'genfail') throw new Error('Out of memory'); if (mode === 'truncated' && images.length && !window.__t1 && (window.__t1 = true)) return { text: ident.slice(0, Math.floor(ident.length * 0.55)), ms: 60 }; if (mode === 'garbage1' && images.length && !window.__g1) { window.__g1 = true; return { text: 'Beklager, jeg kan ikke', ms: 60 }; } if (mode === 'gpufallback' && images.length) return { text: ident, ms: 60, backend: 'cpu', fallback: 'Grafikchippen fejlede (OpenCL). Skiftede til processoren.' }; return { text: images.length ? ident : listing, ms: 60 }; },
     fetchPage: async ({ url }) => {
       window.__fetched.push(url); await sleep(40);
       const isEbay = url.includes('ebay');
@@ -154,6 +154,29 @@ function mockScript({ ident, listing, ebay, dba, mode, downloaded }) {
   ok(t.errors.length === 0, 'ingen JS-fejl' + (t.errors.length ? ': ' + t.errors.join(' | ') : ''));
   await t.ctx.close();
 
+  console.log('\n[2e] Robusthed: afbrudt svar, ulæseligt svar, GPU-skift, fejlrapport');
+  t = await mk({ downloaded: true, auto: true, mode: 'truncated' });
+  await addPhoto(t.page); await t.page.click('#btn-run');
+  await t.page.waitForSelector('#price-input', { timeout: 10000 });
+  ok((await t.page.textContent('.item-name')).length > 0, 'svar klippet over midt i: varen reddes alligevel → ' + (await t.page.textContent('.item-name')));
+  await t.ctx.close();
+  t = await mk({ downloaded: true, auto: true, mode: 'garbage1' });
+  await addPhoto(t.page); await t.page.click('#btn-run');
+  await t.page.waitForSelector('#price-input', { timeout: 10000 });
+  ok(await t.page.evaluate(() => window.__calls.filter((c) => c.n > 0).length) === 2, 'ulæseligt første svar: prøver automatisk igen og lykkes');
+  await t.ctx.close();
+  t = await mk({ downloaded: true, auto: true, mode: 'gpufallback' });
+  await addPhoto(t.page); await t.page.click('#btn-run');
+  await t.page.waitForSelector('#price-input', { timeout: 10000 });
+  ok(await t.page.evaluate(() => JSON.parse(localStorage.getItem('sr.errors') || '[]').some((e) => e.step === 'gpu-fallback')), 'GPU-skift skrives i fejlloggen, men brugeren får sit resultat');
+  await t.ctx.close();
+  t = await mk({ downloaded: true, mode: 'genfail' });
+  await addPhoto(t.page); await t.page.click('#btn-run'); await t.page.waitForSelector('text=Robotten stoppede', { timeout: 10000 });
+  ok((await t.page.content()).includes('Teknisk: Out of memory'), 'fejlskærmen viser den tekniske årsag');
+  await t.page.click('button:has-text("Kopiér fejlrapport")');
+  ok((await t.page.evaluate(() => navigator.clipboard.readText())).includes('Out of memory'), 'fejlrapport kan kopieres');
+  await t.ctx.close();
+
   console.log('\n[3] eBay kræver login');
   t = await mk({ downloaded: true, mode: 'ebayblocked' });
   await runToConfirm(t.page); await t.page.click('#btn-confirm'); await t.page.waitForSelector('#price-input', { timeout: 10000 });
@@ -174,7 +197,7 @@ function mockScript({ ident, listing, ebay, dba, mode, downloaded }) {
   console.log('\n[5] AI-fejl');
   t = await mk({ downloaded: true, mode: 'genfail' });
   await addPhoto(t.page); await t.page.click('#btn-run'); await t.page.waitForSelector('text=Robotten stoppede', { timeout: 10000 });
-  ok((await t.page.textContent('.notice.warn')).includes('Out of memory'), 'fejlen vises: ' + (await t.page.textContent('.notice.warn')).slice(0, 80));
+  ok((await t.page.textContent('.notice.warn')).includes('fejlede'), 'fejlen vises i almindeligt sprog');
   await t.page.screenshot({ path: 'shots/06-error.png' });
   await t.ctx.close();
 
