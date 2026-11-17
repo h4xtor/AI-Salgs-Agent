@@ -32,3 +32,27 @@ Lokalt på Windows bestod seks tests med Postgres 18.6, herunder rollegrænser, 
 - In-process rate limit er en lokal grænse på sockets/IP og maks. fire samtidige uploadrequests fra før body parsing til afsluttet request. Skaleret produktion kræver ingress-grænser, fælles per-bruger kvoter, monitorering, malware-scanning og test af lager. Jobflowet og upload kan afprøves i backend; live provider, fuld slette-/eksportflow og native klientintegration er senere milepæle.
 
 Brugeroplevelsen i nuværende mobilapp ændres først ved klientintegration. Rollback før deployment er at stoppe tjenesten og revert PR'en. Efter datatagning bruges migration eller restore med bevarelse af metadata og objektlager.
+
+## Owner-only admin · PR3
+
+Admin tilbyder en driftsoversigt med samlede upload- og jobtal og samme begrænsede data på GET /v1/admin/overview. Brugeridentiteter, objektstier og billeder er uden for adminrollens SELECT-grants. API- og adminrollen kan ikke bruges ombytteligt.
+
+Brug samme, betroede migrationsrolle til 001 og 002. Efter PR2 køres den opdaterede 000-roles.sql igen som DB-administrator, derefter 002-owner-admin.sql som migrationsrollen. Giv salgs_admin USAGE på applikationens betroede skema og en separat loginrolle medlemskab alene i salgs_admin. Runtime-logins må ikke være medlem af migrationsrollen.
+
+Konfigurér et separat, fortroligt OIDC-client hos en HTTPS-broker. Registrér den præcise callback og client_secret_basic. Metadata skal annoncere S256. Konfigurér brokerens ACR, så den kun kan udstedes efter frisk MFA, helst WebAuthn. Verificér med den konkrete broker, at almindelige brugere og login uden MFA afvises, og at en ejer med den forventede stabile subject kan logge ind. Administratorens e-mail, almindelige app-token og rolleclaims fra klienten giver ingen adminadgang.
+
+| Variabel | Betydning |
+| --- | --- |
+| ADMIN_ISSUER, ADMIN_CLIENT_ID, ADMIN_CLIENT_SECRET | Eksakt broker-issuer som i discovery, plus serverens fortrolige client. |
+| ADMIN_REDIRECT_URI | HTTPS med præcis sti /admin/callback. Origin bruges til CSRF-kontrol ved login/logud. |
+| ADMIN_REQUIRED_ACR | Eksakt værdi for brokerens dokumenterede stærke MFA-politik. |
+| ADMIN_OWNER_SUBJECT | Stabil subject for den ene eksplicit godkendte ejer i admin-clienten. |
+| ADMIN_DATABASE_URL | URL til den selvstændige adminrolle med TLS uden for lokal udvikling. |
+
+Adminruter registreres, når ADMIN-konfigurationen er sat. Delvis opsætning fejler lukket ved startup. Sessionscookies er Secure, HttpOnly og SameSite=Lax med serverstyret absolut levetid på 30 minutter. OAuth-forsøg er bundet til browsercookie, state, nonce og PKCE, kan bruges én gang og udløber efter fem minutter. Ved logout slettes sessionen i samme transaktion som auditposten. Gem kun auditbegivenhed, tidspunkt og ejerens pseudonyme nøgle. Slå query- og cookie-logging fra i ingress på de berørte ruter, særligt callback. Brug krypteret Postgres-lagring og begræns backupadgang. Indfør broker- og audit-retention efter den valgte deploymentpolitik.
+
+### Verificering
+
+- npm test i backend med lokal Postgres 18.6 gav 23 beståede checks. Gruppen dækker OAuth-signaturer og claims mod mockbroker, denial, session, job, upload og migrationsrolle uden superbruger. S3 er en signeret wire-test mod lokal fixture.
+- Fra repoets rod køres npm ci, npx playwright install chromium og node --test backend/test-browser/admin.mjs. OpenSSL skal være på PATH eller angives i OPENSSL_BIN. Chrome-testen klikker login og logout via to lokale HTTPS-origins med testdata. SALGS_ADMIN_SCREENSHOT_DIR kan angives til desktop- og mobilbillede af den samme fixture.
+- Live broker, Google/Apple/Microsoft brugeronboarding, kontosuspension, annonce-/moderationsstyring og deployment er åbne. Fjern ADMIN-konfiguration for at deaktivere portalens ruter. Bevar auditdata ved rollback.

@@ -24,11 +24,17 @@ jobs:
       - run: npx --no-install playwright install --with-deps chromium
       - run: npm test
       - run: node --test tests/eval/score.test.js
+      - run: npm ci --prefix backend
+      - run: node --test backend/test-browser/admin.mjs
+        env:
+          SALGS_ADMIN_SCREENSHOT_DIR: ${{ runner.temp }}/salgs-admin
       - uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f # v6
         if: always()
         with:
           name: browser-screenshots
-          path: tests/*/shots/*.png
+          path: |
+            tests/*/shots/*.png
+            ${{ runner.temp }}/salgs-admin/*.png
           retention-days: 7
   android:
     runs-on: ubuntu-24.04

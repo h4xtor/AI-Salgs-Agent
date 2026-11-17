@@ -27,7 +27,7 @@ export function createStore(pool, workerPool) {
 
   return {
     async assertRuntime() {
-      const result = await pool.query("SELECT row_security_active('uploads') AND row_security_active('jobs') AND row_security_active('job_uploads') AND pg_has_role('salgs_api', 'USAGE') AND NOT pg_has_role('salgs_worker', 'MEMBER') AS enabled");
+      const result = await pool.query("SELECT row_security_active('uploads') AND row_security_active('jobs') AND row_security_active('job_uploads') AND pg_has_role('salgs_api', 'USAGE') AND NOT pg_has_role('salgs_worker', 'MEMBER') AND NOT pg_has_role('salgs_cleanup', 'MEMBER') AND NOT COALESCE(pg_has_role(to_regrole('salgs_admin'), 'MEMBER'), false) AS enabled");
       if (!result.rows[0].enabled) throw new Error('database role must enforce row-level security');
     },
     reserveUpload(actor, objectKey) {
