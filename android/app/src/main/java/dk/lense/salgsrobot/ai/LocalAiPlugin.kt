@@ -233,6 +233,51 @@ class LocalAiPlugin : Plugin() {
 
     private fun JSArrayEmpty() = com.getcapacitor.JSArray()
 
+    // ---------------- tekstlæser (OCR) ----------------
+    // Læser al tekst på billederne (mærkater, typeskilte, vaskemærker) uafhængigt af AI-modellen,
+    // så appen kan tjekke, at et modelnummer faktisk står på varen. Kører offline.
+    private val ocrThread = Executors.newSingleThreadExecutor()
+    private val recognizer by lazy {
+        com.google.mlkit.vision.text.TextRecognition.getClient(com.google.mlkit.vision.text.latin.TextRecognizerOptions.DEFAULT_OPTIONS)
+    }
+
+    @PluginMethod
+    fun ocr(call: PluginCall) {
+        val imgs = call.getArray("images") ?: JSArrayEmpty()
+        ocrThread.execute {
+            val t = System.currentTimeMillis()
+            val out = JSONArray()
+            for (i in 0 until imgs.length()) {
+                val one = JSObject()
+                try {
+                    val b = Base64.decode(imgs.getString(i).substringAfter(","), Base64.DEFAULT)
+                    val bmp = android.graphics.BitmapFactory.decodeByteArray(b, 0, b.size)
+                        ?: throw IllegalArgumentException("Billedet kunne ikke læses")
+                    val res = com.google.android.gms.tasks.Tasks.await(
+                        recognizer.process(com.google.mlkit.vision.common.InputImage.fromBitmap(bmp, 0)),
+                        30, java.util.concurrent.TimeUnit.SECONDS)
+                    val lines = JSONArray()
+                    for (block in res.textBlocks) for (line in block.lines) {
+                        val r = line.boundingBox
+                        lines.put(JSObject().apply {
+                            put("text", line.text)
+                            put("conf", line.confidence.toDouble())
+                            if (r != null) put("box", JSONArray(listOf(r.left, r.top, r.width(), r.height())))
+                        })
+                    }
+                    one.put("w", bmp.width); one.put("h", bmp.height); one.put("lines", lines)
+                    bmp.recycle()
+                } catch (e: Throwable) {
+                    android.util.Log.w("Salgsrobot", "ocr fejlede for billede $i", e)
+                    one.put("error", (e.javaClass.simpleName + ": " + (e.message ?: "ukendt")).take(200))
+                    one.put("lines", JSONArray())
+                }
+                out.put(one)
+            }
+            call.resolve(JSObject().apply { put("images", out); put("ms", System.currentTimeMillis() - t); put("engine", "mlkit-latin-16.0.1") })
+        }
+    }
+
     // ---------------- usynlig browser ----------------
     @SuppressLint("SetJavaScriptEnabled")
     @PluginMethod

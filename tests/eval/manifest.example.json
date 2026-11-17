@@ -1,0 +1,37 @@
+{
+  "version": 1,
+  "note": "Eksempel på testsæt til blind sammenligning af AI-modeller. Billederne ligger IKKE i repoet (privatliv). 'expected' udfyldes af et menneske, før nogen model har set billedet.",
+  "items": [
+    {
+      "id": "elec-0001",
+      "photos": ["elec-0001-a.jpg", "elec-0001-b.jpg"],
+      "split": "holdout",
+      "expected": {
+        "product_type": "electronics",
+        "brand": "Allied Telesis",
+        "model_code": "AT-FS750/48",
+        "size": "",
+        "must_ask": [],
+        "must_not_claim": ["PoE", "Gigabit"]
+      },
+      "tags": ["label", "small-text", "indoor-light"]
+    },
+    {
+      "id": "furn-0001",
+      "photos": ["furn-0001-a.jpg"],
+      "split": "dev",
+      "expected": {
+        "product_type": "furniture",
+        "brand": "",
+        "model_code": "",
+        "must_ask": ["mål"],
+        "must_not_claim": ["IKEA", "HÅG"]
+      },
+      "tags": ["no-label", "negative-brand"]
+    }
+  ],
+  "metrics": [
+    "brand_exact", "model_code_exact", "model_code_hallucination (påstået kode der ikke er rigtig)",
+    "abstention_correct (tom kode når ingen kode er synlig)", "needs_user_check_rate", "p50/p95 latency", "cost_per_item"
+  ]
+}

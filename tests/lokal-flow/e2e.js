@@ -7,7 +7,7 @@ const ok = (c, m) => { if (c) { pass++; console.log('  ✓', m); } else { fail++
 const mime = { '.html': 'text/html', '.js': 'text/javascript', '.css': 'text/css', '.woff2': 'font/woff2' };
 const srv = http.createServer((req, res) => { const p = path.join('/home/claude/salgsrobot/www', req.url === '/' ? 'index.html' : req.url.split('?')[0]); fs.readFile(p, (e, d) => { if (e) { res.writeHead(404); return res.end(); } res.writeHead(200, { 'content-type': mime[path.extname(p)] || 'application/octet-stream' }); res.end(d); }); }).listen(8790);
 
-function mockScript({ ident, listing, ebay, dba, mode, downloaded }) {
+function mockScript({ ident, listing, ebay, dba, mode, downloaded, ocr }) {
   const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
   const st = { downloaded, loaded: false };
   const L = {};
@@ -21,6 +21,7 @@ function mockScript({ ident, listing, ebay, dba, mode, downloaded }) {
     deleteModel: async () => { st.downloaded = false; st.loaded = false; },
     load: async () => { await sleep(50); st.loaded = true; return { backend: 'gpu', ms: 50 }; },
     generate: async ({ images, prompt, system }) => { window.__calls.push({ n: images.length, prompt, system }); await sleep(60); if (mode === 'genfail') throw new Error('Out of memory'); if (mode === 'truncated' && images.length && !window.__t1 && (window.__t1 = true)) return { text: ident.slice(0, Math.floor(ident.length * 0.55)), ms: 60 }; if (mode === 'garbage1' && images.length && !window.__g1) { window.__g1 = true; return { text: 'Beklager, jeg kan ikke', ms: 60 }; } if (mode === 'gpufallback' && images.length) return { text: ident, ms: 60, backend: 'cpu', fallback: 'Grafikchippen fejlede (OpenCL). Skiftede til processoren.' }; return { text: images.length ? ident : listing, ms: 60 }; },
+    ...(ocr ? { ocr: async ({ images }) => { window.__ocrIn = images.map((x) => x.length); await sleep(30); if (ocr === 'throw') throw new Error('MlKitException: model not ready'); return { images: images.map((_, i) => (i === 0 ? ocr : { w: 100, h: 100, lines: [] })), ms: 30, engine: 'mock-mlkit' }; } } : {}),
     fetchPage: async ({ url }) => {
       window.__fetched.push(url); await sleep(40);
       const isEbay = url.includes('ebay');
@@ -41,7 +42,7 @@ function mockScript({ ident, listing, ebay, dba, mode, downloaded }) {
     page.on('console', (m) => { if (m.type() === 'error') errors.push(m.text()); });
     page.on('dialog', (d) => d.accept());
     if (!opts.auto) await page.addInitScript(() => { if (!localStorage.getItem('sr.settings')) localStorage.setItem('sr.settings', JSON.stringify({ confirmFirst: true })); });
-    await page.addInitScript(mockScript, { ident: opts.ident || replies.ident, listing: opts.listing || replies.listing, ebay: opts.ebay || fx.ebay, dba: opts.dba || fx.dba, mode: opts.mode || '', downloaded: !!opts.downloaded });
+    await page.addInitScript(mockScript, { ident: opts.ident || replies.ident, listing: opts.listing || replies.listing, ebay: opts.ebay || fx.ebay, dba: opts.dba || fx.dba, mode: opts.mode || '', downloaded: !!opts.downloaded, ocr: opts.ocr || null });
     await page.goto('http://localhost:8790/');
     return { ctx, page, errors };
   };
@@ -201,6 +202,70 @@ function mockScript({ ident, listing, ebay, dba, mode, downloaded }) {
   ok(!/eBay: [1-9]/.test(st), 'eBay-switche tælles ikke med som kontorstole: ' + (st.match(/eBay:[^|]*/) || ['(ingen)'])[0].trim());
   ok(await t.page.locator('text=Priserne svinger meget').count() === 1, 'advarer om bred prisspredning');
   ok((await t.page.inputValue('#l-title')).length > 0, 'annoncetitel skrevet: ' + await t.page.inputValue('#l-title'));
+  ok(t.errors.length === 0, 'ingen JS-fejl');
+  await t.ctx.close();
+
+  console.log('\n[2g] Tekstlæser: modelnummer bekræftet på mærkaten');
+  const LABEL = { w: 1659, h: 2212, lines: [{ text: 'Allied Telesis', conf: 0.9, box: [300, 400, 500, 80] }, { text: 'Model AT-FS750/48', conf: 0.95, box: [320, 1500, 520, 60] }, { text: 'Power 100-240VAC~, 50-60Hz, 1.5A', conf: 0.9, box: [320, 1580, 700, 60] }, { text: 'Serial SN: A04272R101300028', conf: 0.9, box: [320, 1660, 640, 60] }] };
+  t = await mk({ downloaded: true, auto: true, ocr: LABEL });
+  await addPhoto(t.page); await t.page.click('#btn-run');
+  await t.page.waitForSelector('#price-input', { timeout: 10000 });
+  const c0 = await t.page.evaluate(() => ({ calls: window.__calls, ocrIn: window.__ocrIn }));
+  const idc = c0.calls.find((c) => c.n > 0);
+  ok(c0.ocrIn && c0.ocrIn[0] > 0, 'tekstlæseren fik billedet i høj opløsning');
+  ok(idc.prompt.includes('Model AT-FS750/48') && idc.prompt.includes('text scanner'), 'AI-modellen fik den læste tekst som bevis');
+  ok(idc.n === 1 && !idc.prompt.includes('LAST image'), 'lokal model får kun ét billede (ekstra udsnit gør den for langsom)');
+  ok(!(await t.page.inputValue('#l-desc').catch(() => '')).includes('A04272R101300028'), 'serienummer kommer ikke med i annoncen');
+  ok(t.errors.length === 0, 'ingen JS-fejl');
+  await t.ctx.close();
+
+  console.log('\n[2g2] Fire billeder → lokal model får højst 2');
+  t = await mk({ downloaded: true, auto: true, ocr: LABEL });
+  for (const f of ['img1', 'img2', 'img0', 'img1']) { await t.page.setInputFiles('#file-camera', '/home/claude/lt/run/' + f + '.jpg'); }
+  await t.page.waitForFunction(() => document.querySelectorAll('.shot img').length === 4);
+  await t.page.click('#btn-run');
+  await t.page.waitForSelector('#price-input', { timeout: 10000 });
+  const n4 = await t.page.evaluate(() => window.__calls.find((c) => c.n > 0).n);
+  ok(n4 === 2, 'lokal model fik ' + n4 + ' af 4 billeder (det første + det med mærkaten)');
+  await t.ctx.close();
+
+  console.log('\n[2h] Tekstlæser: AI-ens modelnummer står IKKE på mærkaten → stop og spørg');
+  const wrong = replies.ident.replace(/AT-FS750\/48/g, 'AT-FS750/24');
+  t = await mk({ downloaded: true, auto: true, ident: wrong, ocr: LABEL });
+  await addPhoto(t.page); await t.page.click('#btn-run');
+  await t.page.waitForSelector('#btn-confirm', { timeout: 10000 });
+  await t.page.screenshot({ path: 'shots/04h-confirm-unverified.png', fullPage: true });
+  ok(await t.page.locator('#model-warn').count() === 1, 'viser "Tjek modelnummeret"-advarsel i stedet for at køre videre');
+  ok(await t.page.inputValue('#c-model') === 'AT-FS750/24', 'sletter ikke AI-ens bud, brugeren retter selv');
+  const nCalls = await t.page.evaluate(() => window.__calls.length);
+  await t.page.click('#btn-closeup');
+  await t.page.setInputFiles('#file-camera', '/home/claude/lt/run/img1.jpg');
+  await t.page.waitForFunction((n) => window.__calls.length > n, nCalls, { timeout: 10000 });
+  await t.page.waitForSelector('#btn-confirm', { timeout: 10000 });
+  ok(await t.page.locator('.shot').count() === 2, '"Tag nærbillede og læs igen" tilføjer billedet og læser varen igen');
+  await t.page.fill('#c-model', 'AT-FS750/48');
+  ok(await t.page.inputValue('#c-name') === 'Allied Telesis AT-FS750/48 switch' && await t.page.inputValue('#c-query') === 'Allied Telesis AT-FS750/48', 'rettet model følger med i varenavn og søgeord');
+  await t.page.click('#btn-confirm');
+  await t.page.waitForSelector('#price-input', { timeout: 10000 });
+  ok(true, 'efter rettelse kører appen videre til pris og annonce');
+  ok(t.errors.length === 0, 'ingen JS-fejl');
+  await t.ctx.close();
+
+  console.log('\n[2i] Tekstlæser retter en enkelt stavefejl fra AI-modellen');
+  t = await mk({ downloaded: true, auto: true, ident: replies.ident.replace(/AT-FS750\/48/g, 'AT-FS760/48'), ocr: LABEL });
+  await addPhoto(t.page); await t.page.click('#btn-run');
+  await t.page.waitForSelector('#price-input', { timeout: 10000 });
+  const fetched2 = await t.page.evaluate(() => window.__fetched.join(' '));
+  ok(/AT-FS750/.test(decodeURIComponent(fetched2)) && !/AT-FS760/.test(decodeURIComponent(fetched2)), 'prissøgningen bruger mærkatens nummer AT-FS750/48');
+  ok(t.errors.length === 0, 'ingen JS-fejl');
+  await t.ctx.close();
+
+  console.log('\n[2j] Tekstlæseren fejler → appen fortsætter alligevel');
+  t = await mk({ downloaded: true, auto: true, ocr: 'throw' });
+  await addPhoto(t.page); await t.page.click('#btn-run');
+  await t.page.waitForSelector('#price-input', { timeout: 10000 });
+  const errs = await t.page.evaluate(() => JSON.parse(localStorage.getItem('sr.errors') || '[]').map((e) => e.where || e.ctx || JSON.stringify(e)).join(' '));
+  ok(/ocr/.test(errs), 'fejlen er skrevet i fejlloggen');
   ok(t.errors.length === 0, 'ingen JS-fejl');
   await t.ctx.close();
   console.log('\n[3] eBay kræver login');

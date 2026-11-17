@@ -156,16 +156,18 @@ async function addFiles(fileList) {
     if (state.photos.length >= 4) { toast('Højst 4 billeder pr. vare.'); break; }
     try {
       const bmp = await loadBitmap(f);
-      state.photos.push({ dataUrl: drawScaled(bmp, 1024, 0.85), thumb: drawScaled(bmp, 160, 0.6) });
+      state.photos.push({ dataUrl: drawScaled(bmp, 1024, 0.85), ocrUrl: drawScaled(bmp, 2560, 0.92), thumb: drawScaled(bmp, 160, 0.6) });
     } catch (e) {
       toast('Billedet kunne ikke læses. Prøv et andet.');
     }
   }
   saveDraft();
+  // Nærbillede taget fra "Tjek modelnummeret": læs varen igen med det nye billede.
+  if (state.rerunAfterPhoto && files.length) { state.rerunAfterPhoto = false; state.pendingIdent = null; running = false; return runPipeline(); }
   render();
 }
 function saveDraft() {
-  try { if (state.photos.length) localStorage.setItem('sr.draft', JSON.stringify(state.photos)); else localStorage.removeItem('sr.draft'); } catch (e) { /* pladsmangel: kladden springes over */ }
+  try { if (state.photos.length) localStorage.setItem('sr.draft', JSON.stringify(state.photos.map((p) => ({ dataUrl: p.dataUrl, thumb: p.thumb })))); else localStorage.removeItem('sr.draft'); } catch (e) { /* pladsmangel: kladden springes over */ }
 }
 
 /* =====================================================================
@@ -279,9 +281,9 @@ function extractJson(text) {
 }
 
 /* ---------- de tre opgaver ---------- */
-async function identify(images) {
+async function identify(images, ocr) {
   const P = window.LocalPrompts;
-  const text = await ask({ images, maxTokens: 1500, system: P.IDENTIFY_SYSTEM, text: P.identifyPrompt({ stand: state.stand, notes: state.notes }) });
+  const text = await ask({ images: withCrop(images, ocr), maxTokens: 1500, system: P.IDENTIFY_SYSTEM, text: P.identifyPrompt({ stand: state.stand, notes: state.notes, ...ocrPromptParts(ocr) }) });
   let j;
   try { j = extractJson(text); } catch (e) { j = salvageJson(text); }
   // Tåler også ældre/danske feltnavne (vare, maerke, kategori, data)
@@ -291,7 +293,7 @@ async function identify(images) {
   if (j.sikkerhed && !j.confidence) j.confidence = j.sikkerhed;
   if (Array.isArray(j.soegeord) && !j.search_en) j.search_en = j.soegeord[0];
   if (!j.model && !j.product) throw new ApiError('parse', 'AI kunne ikke se, hvad varen er. Prøv et skarpere billede i godt lys, gerne med mærke eller etiket.');
-  const ident = normalizeIdent(j, String(j.product || '').trim());
+  const ident = Ocr.verify(normalizeIdent(j, String(j.product || '').trim()), ocr);
   ident.soegeord = [ident.searchQuery, ident.searchQueryDa].filter(Boolean);
   return ident;
 }
@@ -514,11 +516,13 @@ function openHistory(id) {
 /* ---------- arbejder ---------- */
 const STEP_DEFS = {
   cloud: [
+    ['ocr', 'Læser tekst på mærkater', 'Modelnumre, størrelser og typeskilte'],
     ['see', 'Kigger på billederne', 'Finder mærke og model'],
     ['price', 'Søger priser på nettet', 'Sammenligner solgte og udbudte'],
     ['write', 'Skriver annoncerne', 'Overskrift og tekst til hver side'],
   ],
   localSee: [
+    ['ocr', 'Læser tekst på mærkater', 'Modelnumre, størrelser og typeskilte'],
     ['load', 'Starter AI-modellen', 'Kun første gang efter appen er åbnet'],
     ['see', 'Kigger på billederne', 'Læser typeskilt, mærke og model'],
   ],
@@ -603,9 +607,23 @@ async function runPipeline() {
   go('working');
   const images = state.photos.map((p) => p.dataUrl);
   try {
+    setStep('ocr', 'active');
+    const ocr = await runOcr();
+    if (id !== runId) return;
+    setStep('ocr', ocr ? 'done' : 'skipped');
     setStep('see', 'active');
-    const ident = await identify(images);
+    const ident = await identify(images, ocr);
+    if (id !== runId) return;
     setStep('see', 'done');
+    if (needsCheck(ident)) { state.pendingIdent = ident; running = false; return go('confirm'); }
+    return runCloudContinue(ident, id);
+  } catch (e) { if (id === runId) fail(e); }
+}
+
+async function runCloudContinue(ident, id) {
+  running = true;
+  if (id == null) { id = ++runId; state.steps = {}; state.stepSet = 'cloud'; go('working'); setStep('ocr', 'done'); setStep('see', 'done'); }
+  try {
     setStep('price', 'active');
     setStep('write', 'active');
     const [rs, ls] = await Promise.allSettled([research(ident), writeListings(ident)]);
@@ -739,20 +757,70 @@ function salvageJson(text) {
   return out;
 }
 
-async function identifyLocal(images) {
+/* ---------- tekstlæser (OCR) ---------- */
+// Kører Googles tekstlæser på telefonen. Fejler den, fortsætter appen uden (og er så mere forsigtig med modelnumre).
+async function runOcr() {
+  const ai = localAi();
+  if (!ai || typeof ai.ocr !== 'function') return null;
+  const hi = state.photos.map((p) => p.ocrUrl || p.dataUrl);
+  try {
+    const res = await Promise.race([ai.ocr({ images: hi }), new Promise((_, rej) => setTimeout(() => rej(new Error('Tekstlæseren svarede ikke inden 60 sekunder')), 60000))]);
+    const lines = Ocr.flatten(res);
+    const pack = { lines, engine: res.engine || '', ms: res.ms || 0, crop: null };
+    const region = Ocr.labelRegion(res);
+    if (region) { try { pack.crop = await cropImage(hi[region.img], region); } catch (e) { logError('ocr-crop', e); } }
+    return pack;
+  } catch (e) { logError('ocr', e); return null; }
+}
+
+function cropImage(dataUrl, r) {
+  return new Promise((resolve, reject) => {
+    const img = new Image();
+    img.onload = () => {
+      // Boksene er målt på det billede, tekstlæseren fik. Skaler, hvis browseren ser en anden størrelse.
+      const sx = img.naturalWidth / (r.w0 || img.naturalWidth), sy = img.naturalHeight / (r.h0 || img.naturalHeight);
+      const x = r.x * sx, y = r.y * sy, w = r.w * sx, hgt = r.h * sy;
+      const scale = Math.min(1, 1024 / Math.max(w, hgt));
+      const c = document.createElement('canvas');
+      c.width = Math.max(1, Math.round(w * scale)); c.height = Math.max(1, Math.round(hgt * scale));
+      c.getContext('2d').drawImage(img, x, y, w, hgt, 0, 0, c.width, c.height);
+      resolve(c.toDataURL('image/jpeg', 0.9));
+    };
+    img.onerror = () => reject(new Error('Udsnit af mærkat kunne ikke laves'));
+    img.src = dataUrl;
+  });
+}
+
+function ocrPromptParts(ocr) {
+  return { ocrText: ocr && ocr.lines.length ? Ocr.evidence(ocr.lines, 1200) : '', labelCrop: !!(ocr && ocr.crop) };
+}
+const withCrop = (images, ocr) => (ocr && ocr.crop ? [...images, ocr.crop] : images);
+function pickLocalImages(images, ocr) {
+  if (images.length <= 2) return images;
+  const chars = images.map((_, i) => (ocr ? ocr.lines.filter((l) => l.img === i).reduce((n, l) => n + l.text.length, 0) : 0));
+  let best = 1;
+  for (let i = 2; i < images.length; i++) if (chars[i] > chars[best]) best = i;
+  return [images[0], images[best]];
+}
+
+async function identifyLocal(images, ocr) {
   const P = window.LocalPrompts;
-  const ask1 = () => localAsk({ system: P.IDENTIFY_SYSTEM, images, prompt: P.identifyPrompt({ stand: state.stand, notes: state.notes }), maxTokens: 1500, temperature: 0.1 });
+  // Den lokale model bliver meget langsom med mange billeder (målt: 1 billede ≈ 1–5 min på en svag CPU, 2+ billeder > 10 min).
+  // Derfor: højst 2 billeder (det første + det med mest tekst), og intet ekstra udsnit. Den læste tekst dækker mærkaten.
+  const extra = { ...ocrPromptParts(ocr), labelCrop: false };
+  images = pickLocalImages(images, ocr);
+  const ask1 = () => localAsk({ system: P.IDENTIFY_SYSTEM, images, prompt: P.identifyPrompt({ stand: state.stand, notes: state.notes, ...extra }), maxTokens: 1500, temperature: 0.1 });
   let text = await ask1();
   let j;
   try { j = extractJson(text); } catch (e) { j = salvageJson(text); }
   if (!j.model && !j.product) {
     logError('identify-retry', new Error('Ulæseligt svar: ' + String(text).slice(0, 300)));
-    text = await localAsk({ system: P.IDENTIFY_SYSTEM, images, prompt: P.identifyPrompt({ stand: state.stand, notes: state.notes, short: true }), maxTokens: 700, temperature: 0.1 });
+    text = await localAsk({ system: P.IDENTIFY_SYSTEM, images, prompt: P.identifyPrompt({ stand: state.stand, notes: state.notes, short: true, ocrText: extra.ocrText.slice(0, 500) }), maxTokens: 700, temperature: 0.1 });
     try { j = extractJson(text); } catch (e) { j = salvageJson(text); }
   }
   if (!j.model && !j.product) { logError('identify', new Error('Ulæseligt svar: ' + String(text).slice(0, 300))); throw new ApiError('parse', 'AI kunne ikke se, hvad varen er. Prøv et skarpere billede i godt lys, gerne med mærke eller etiket.'); }
   const product = String(j.product || '').trim();
-  return normalizeIdent(j, product);
+  return Ocr.verify(normalizeIdent(j, product), ocr);
 }
 
 // Samler AI'ens svar til én fast form, uanset varetype.
@@ -879,18 +947,21 @@ async function runLocalIdentify() {
   go('working');
   const images = state.photos.map((p) => p.dataUrl);
   try {
+    setStep('ocr', 'active');
+    const ocr = await runOcr();
+    if (id !== runId) return;
+    setStep('ocr', ocr ? 'done' : 'skipped');
     setStep('load', 'active');
     await ensureLocalLoaded();
     setStep('load', 'done');
     setStep('see', 'active');
-    const ident = await identifyLocal(images);
+    const ident = await identifyLocal(images, ocr);
     if (id !== runId) return;
     setStep('see', 'done');
     state.pendingIdent = ident;
     running = false;
     // Sikker på varen: kør automatisk videre. Usikker: lad brugeren rette først.
-    const sure = ident.model ? (ident.modelOnLabel || ident.sikkerhed >= 0.6) : ident.sikkerhed >= 0.7;
-    if (!settings.confirmFirst && sure && !ident.missing.length && ident.itemType !== 'vehicle') return runLocalPriceAndWrite();
+    if (!needsCheck(ident)) return runLocalPriceAndWrite();
     go('confirm');
   } catch (e) { if (id === runId) fail(e); }
 }
@@ -917,6 +988,32 @@ async function runLocalPriceAndWrite() {
   } catch (e) { if (id === runId) fail(e); }
 }
 
+// Skal brugeren se varen, før appen går videre? Aldrig et modelnummer, der ikke står på mærkaten, uden at spørge.
+function needsCheck(ident) {
+  if (settings.confirmFirst) return true;
+  if (ident.modelUnverified) return true;
+  if (ident.itemType === 'vehicle') return true;
+  if ((ident.missing || []).length) return true;
+  const sure = ident.model ? ident.sikkerhed >= 0.6 || ident.fieldSource?.model === 'label' || (!ident.ocr && ident.modelOnLabel) : ident.sikkerhed >= 0.7;
+  return !sure;
+}
+
+// Modelfeltet: retter brugeren modellen, rettes den også i varenavn og søgeord (hvis den stod der).
+function modelField(ident, hint) {
+  let prev = ident.model || '';
+  return h('div', { class: 'field' },
+    h('label', { for: 'c-model' }, 'Model'),
+    h('input', { type: 'text', id: 'c-model', value: prev, oninput: (e) => {
+      const next = e.target.value;
+      [['vare', 'c-name'], ['searchQuery', 'c-query'], ['searchQueryDa', 'c-query-da']].forEach(([key, id]) => {
+        const cur = String(ident[key] || '');
+        if (prev && cur.includes(prev)) { ident[key] = cur.split(prev).join(next); const el = $('#' + id); if (el) el.value = ident[key]; }
+      });
+      ident.model = next; prev = next;
+    } }),
+    hint ? h('span', { class: 'hint' }, hint) : null);
+}
+
 /* ---------- ret varen (lokal) ---------- */
 function viewConfirm() {
   const ident = state.pendingIdent;
@@ -935,17 +1032,23 @@ function viewConfirm() {
       ident.itemType === 'vehicle' ? h('div', { class: 'notice warn' }, h('strong', {}, 'Køretøjer'), 'Prisen afhænger især af årgang og kilometer. Skriv dem herunder. Appen udfylder ikke DBA Motor og Bilbasen endnu, men du får tekst og prisforslag.') : null,
       field('c-name', 'Varen', ident.vare, 'vare'),
       field('c-brand', 'Mærke', ident.maerke, 'maerke', 'Lad stå tomt, hvis der ikke er noget mærke.'),
-      field('c-model', 'Model', ident.model, 'model', ident.model ? 'Tjek det mod etiketten. Priserne findes ud fra modellen.' : 'Udfyld, hvis du kender den. Ellers bruges mærke og type.'),
+      ident.modelUnverified ? h('div', { class: 'notice warn', id: 'model-warn' }, h('strong', {}, 'Tjek modelnummeret'),
+        'Robotten mener, det er ' + ident.model + ', men kunne ikke finde det i teksten på billederne. Tag et nærbillede af typeskiltet eller mærkaten, eller ret modellen herunder.',
+        state.photos.length < 4 ? h('button', { class: 'btn quiet small', id: 'btn-closeup', style: 'margin-top:10px', onclick: () => { state.rerunAfterPhoto = true; $('#file-camera').click(); } }, icon('plus'), 'Tag nærbillede og læs igen') : null) : null,
+      modelField(ident, ident.fieldSource?.model === 'label'
+        ? (ident.modelCorrectedFrom ? `Læst på mærkaten (AI'en skrev ${ident.modelCorrectedFrom}).` : 'Læst på mærkaten.')
+        : ident.model ? 'Tjek det mod etiketten. Priserne findes ud fra modellen.' : 'Udfyld, hvis du kender den. Ellers bruges mærke og type.'),
       questions.length ? h('h2', { class: 'section-title' }, 'Robotten mangler') : null,
       ...questions,
       field('c-query', 'Søgeord (eBay)', ident.searchQuery, 'searchQuery'),
       field('c-query-da', 'Søgeord (DBA)', ident.searchQueryDa, 'searchQueryDa'),
-      ident.labelText ? h('details', { class: 'comps' }, h('summary', {}, 'Tekst, robotten læste på billedet'), h('p', { class: 'hint', style: 'padding:0 16px 12px;white-space:pre-wrap' }, ident.labelText)) : null,
+      (ident.ocr && ident.ocr.text) || ident.labelText ? h('details', { class: 'comps' }, h('summary', {}, 'Tekst, robotten læste på billedet'), h('p', { class: 'hint', style: 'padding:0 16px 12px;white-space:pre-wrap' }, (ident.ocr && ident.ocr.text) || ident.labelText)) : null,
       h('button', { class: 'btn go', id: 'btn-confirm', onclick: () => {
         ident.vare = String(ident.vare || '').trim(); ident.model = String(ident.model || '').trim(); ident.maerke = String(ident.maerke || '').trim();
         ident.searchQuery = (ident.searchQuery || [ident.maerke, ident.model].filter(Boolean).join(' ') || ident.vare).trim();
         ident.searchQueryDa = (ident.searchQueryDa || ident.searchQuery).trim();
-        runLocalPriceAndWrite();
+        ident.modelUnverified = false; // brugeren har set og godkendt modellen
+        if (isLocal()) runLocalPriceAndWrite(); else { state.pendingIdent = null; runCloudContinue(ident); }
       } }, 'Find pris og skriv annonce')),
   ];
 }
@@ -1267,7 +1370,8 @@ function viewSettings() {
     const c = settings[p];
     aiFields = [
       field('API-nøgle', h('input', { type: 'password', id: 's-key', value: c.key, autocomplete: 'off', placeholder: p === 'anthropic' ? 'sk-ant-…' : 'sk-…', oninput: bind(c, 'key') }), 'Nøglen gemmes kun på denne telefon.'),
-      field('Model', h('input', { type: 'text', id: 's-model', value: c.model, placeholder: 'Modelnavn', oninput: bind(c, 'model') })),
+      field('Model', h('input', { type: 'text', id: 's-model', value: c.model, placeholder: p === 'anthropic' ? 'claude-sonnet-5-5' : 'google/gemini-4-carbon:online', oninput: bind(c, 'model') }),
+        p === 'anthropic' ? '' : 'Bedst til at læse mærkater i november 2026 (offentlige målinger): google/gemini-4-carbon. Tilføj :online for prissøgning.'),
       h('details', {}, h('summary', { class: 'field-label', style: 'min-height:44px;display:flex;align-items:center' }, 'Avanceret: API-adresse'),
         field('Adresse', h('input', { type: 'url', id: 's-base', value: c.baseUrl, oninput: bind(c, 'baseUrl') }))),
       h('button', { class: 'btn quiet', id: 'btn-test', onclick: testConnection }, 'Test forbindelsen'),
