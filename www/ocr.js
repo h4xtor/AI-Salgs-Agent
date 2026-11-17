@@ -33,13 +33,14 @@
 
   // Hele koden skal stå som et selvstændigt stykke på linjen: "AT-FS750/4" må ikke tælle som fundet i "AT-FS750/48",
   // og "A1" ikke i "XA123456". Grænser = start/slut af linjen eller et tegn, der hverken er bogstav eller tal.
-  function exactBounded(code, raw) {
-    const c = canon(code);
+  function exactBounded(code, raw, strict) {
+    const k = strict ? norm : canon;
+    const c = k(code);
     const chars = [], starts = [], ends = [];
     const r = String(raw);
     for (let i = 0; i < r.length; i++) {
       if (!/[A-Za-z0-9]/.test(r[i])) continue;
-      chars.push(canon(r[i]));
+      chars.push(k(r[i]));
       starts.push(i === 0 || !/[A-Za-z0-9]/.test(r[i - 1]));
       ends.push(i === r.length - 1 || !/[A-Za-z0-9]/.test(r[i + 1]));
     }
@@ -48,6 +49,18 @@
       if (starts[p] && ends[p + c.length - 1]) return true;
     }
     return false;
+  }
+
+  // Den rå tekst fra mærkaten, der svarer til koden (til at vise brugeren).
+  function boundedSlice(code, raw) {
+    const c = canon(code), r = String(raw);
+    for (let a = 0; a < r.length; a++) {
+      if (!/[A-Za-z0-9]/.test(r[a]) || (a > 0 && /[A-Za-z0-9]/.test(r[a - 1]))) continue;
+      let got = '', b = a;
+      for (; b < r.length && got.length < c.length; b++) if (/[A-Za-z0-9]/.test(r[b])) got += canon(r[b]);
+      if (got === c && (b >= r.length || !/[A-Za-z0-9]/.test(r[b]))) return r.slice(a, b);
+    }
+    return code;
   }
 
   /** Find et modelnummer i tekstlinjerne. Returnerer { status: 'exact'|'close'|'none', match } */
@@ -59,7 +72,13 @@
       const raw = String(ln.text || ln);
       const lc = canon(raw);
       if (!lc) continue;
-      if (exactBounded(code, raw)) return { status: 'exact', match: code };
+      if (exactBounded(code, raw, true)) return { status: 'exact', match: code };
+      if (exactBounded(code, raw, false)) {
+        // Kun ens, hvis man ser bort fra O/0, I/1, S/5 osv. Hvilken er rigtig, kan hverken AI eller tekstlæser afgøre sikkert.
+        const label = boundedSlice(code, raw);
+        if (!best.d || best.status !== 'confusable') best = { status: 'confusable', match: label, d: 0 };
+        continue;
+      }
       const max = allowed(c.length);
       if (!max) continue;
       // Glid et vindue hen over linjen (tegn uden mellemrum) og find den tætteste stump.
@@ -71,7 +90,7 @@
           const jc = canon(joined);
           if (Math.abs(jc.length - c.length) > max) { if (jc.length > c.length + max) break; continue; }
           const d = lev(jc, c, max);
-          if (d <= max && d < best.d) best = { status: 'close', match: joined.replace(/^[^A-Za-z0-9]+|[^A-Za-z0-9]+$/g, ''), d };
+          if (d <= max && d < best.d && best.status !== 'confusable') best = { status: 'close', match: joined.replace(/^[^A-Za-z0-9]+|[^A-Za-z0-9]+$/g, ''), d };
         }
       }
     }
@@ -148,12 +167,14 @@
       return ident;
     }
     const lines = ocr.lines || [];
-    ident.ocr = { engine: ocr.engine || '', ms: ocr.ms || 0, lineCount: lines.length, text: evidence(lines, 600) };
+    const byImage = {};
+    lines.forEach((l) => { byImage[l.img] = (byImage[l.img] ? byImage[l.img] + '\n' : '') + l.text; });
+    ident.ocr = { engine: ocr.engine || '', ms: ocr.ms || 0, lineCount: lines.length, text: evidence(lines, 600), byImage, imageCount: ocr.imageCount || 0 };
     if (ident.model) {
       const r = findCode(ident.model, lines);
       if (r.status === 'exact') { ident.fieldSource.model = 'label'; ident.modelUnverified = false; }
-      else if (r.status === 'close') {
-        // Tekstlæseren gengiver tegn mere præcist end AI'en. Brug mærkatens stavemåde.
+      else if (r.status === 'close' || r.status === 'confusable') {
+        // Mærkaten og AI'en er næsten enige. Vis mærkatens stavemåde, men lad brugeren bekræfte (kan være en anden variant).
         if (r.match && r.match !== ident.model) {
           const old = ident.model;
           ident.model = r.match;
@@ -163,7 +184,8 @@
           ident.searchQuery = swap(ident.searchQuery); ident.searchQueryDa = swap(ident.searchQueryDa);
           ident.modelCorrectedFrom = old;
         }
-        ident.fieldSource.model = 'label'; ident.modelUnverified = false;
+        ident.labelModelText = r.match;
+        ident.fieldSource.model = 'label-approx'; ident.modelUnverified = true;
       } else {
         ident.fieldSource.model = 'ai'; ident.modelUnverified = true;
       }
@@ -171,8 +193,10 @@
       const found = modelFromLabels(lines);
       if (found) {
         ident.model = found;
-        ident.fieldSource.model = 'label';
-        ident.modelUnverified = false;
+        // Kun tekstlæseren har set koden (AI'en så den ikke). Én læser er ikke nok: brugeren bekræfter.
+        ident.fieldSource.model = 'label-only';
+        ident.labelModelText = found;
+        ident.modelUnverified = true;
         ident.modelFromOcr = true;
         if (!norm(ident.searchQuery).includes(norm(found))) ident.searchQuery = [ident.maerke, found].filter(Boolean).join(' ') || ident.searchQuery;
         if (!norm(ident.searchQueryDa).includes(norm(found))) ident.searchQueryDa = [ident.maerke, found].filter(Boolean).join(' ') || ident.searchQueryDa;

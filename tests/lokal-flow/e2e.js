@@ -251,9 +251,13 @@ function mockScript({ ident, listing, ebay, dba, mode, downloaded, ocr }) {
   ok(t.errors.length === 0, 'ingen JS-fejl');
   await t.ctx.close();
 
-  console.log('\n[2i] Tekstlæser retter en enkelt stavefejl fra AI-modellen');
+  console.log('\n[2i] Tekstlæser og AI er næsten enige → mærkatens nummer, men brugeren bekræfter');
   t = await mk({ downloaded: true, auto: true, ident: replies.ident.replace(/AT-FS750\/48/g, 'AT-FS760/48'), ocr: LABEL });
   await addPhoto(t.page); await t.page.click('#btn-run');
+  await t.page.waitForSelector('#btn-confirm', { timeout: 10000 });
+  ok(await t.page.locator('#model-warn').count() === 1 && /På mærkaten står der AT-FS750\/48/.test(await t.page.textContent('#model-warn')), 'nær-match: stopper og viser mærkatens nummer');
+  ok(await t.page.inputValue('#c-model') === 'AT-FS750/48', 'modelfeltet er udfyldt med mærkatens nummer');
+  await t.page.click('#btn-confirm');
   await t.page.waitForSelector('#price-input', { timeout: 10000 });
   const fetched2 = await t.page.evaluate(() => window.__fetched.join(' '));
   ok(/AT-FS750/.test(decodeURIComponent(fetched2)) && !/AT-FS760/.test(decodeURIComponent(fetched2)), 'prissøgningen bruger mærkatens nummer AT-FS750/48');

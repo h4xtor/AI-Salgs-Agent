@@ -771,7 +771,7 @@ async function runOcr() {
   try {
     const res = await Promise.race([ai.ocr({ images: hi }), new Promise((_, rej) => setTimeout(() => rej(new Error('Tekstlæseren svarede ikke inden 60 sekunder')), 60000))]);
     const lines = Ocr.flatten(res);
-    const pack = { lines, engine: res.engine || '', ms: res.ms || 0, crop: null };
+    const pack = { lines, engine: res.engine || '', ms: res.ms || 0, crop: null, imageCount: hi.length };
     const region = Ocr.labelRegion(res);
     if (region) { try { pack.crop = await cropImage(hi[region.img], region); } catch (e) { logError('ocr-crop', e); } }
     return pack;
@@ -1003,6 +1003,13 @@ function needsCheck(ident) {
   return !sure;
 }
 
+function modelWarnText(ident) {
+  const fs = ident.fieldSource?.model;
+  if (fs === 'label-approx') return `På mærkaten står der ${ident.labelModelText}, men AI'en læste ${ident.modelCorrectedFrom || ident.model}. De ligner hinanden, men kan være to forskellige varianter. Tjek nummeret på varen, eller tag et nærbillede.`;
+  if (fs === 'label-only') return `Tekstlæseren fandt ${ident.labelModelText} på mærkaten, men AI'en så ikke noget modelnummer. Tjek at det er rigtigt, eller tag et nærbillede.`;
+  return `Robotten mener, det er ${ident.model}, men kunne ikke finde det i teksten på billederne. Tag et nærbillede af typeskiltet eller mærkaten, eller ret modellen herunder.`;
+}
+
 // Modelfeltet: retter brugeren modellen, rettes den også i varenavn og søgeord (hvis den stod der).
 function modelField(ident, hint) {
   let prev = ident.model || '';
@@ -1038,10 +1045,10 @@ function viewConfirm() {
       field('c-name', 'Varen', ident.vare, 'vare'),
       field('c-brand', 'Mærke', ident.maerke, 'maerke', 'Lad stå tomt, hvis der ikke er noget mærke.'),
       ident.modelUnverified ? h('div', { class: 'notice warn', id: 'model-warn' }, h('strong', {}, 'Tjek modelnummeret'),
-        'Robotten mener, det er ' + ident.model + ', men kunne ikke finde det i teksten på billederne. Tag et nærbillede af typeskiltet eller mærkaten, eller ret modellen herunder.',
+        modelWarnText(ident),
         state.photos.length < 4 ? h('button', { class: 'btn quiet small', id: 'btn-closeup', style: 'margin-top:10px', onclick: () => { state.rerunAfterPhoto = true; $('#file-camera').click(); } }, icon('plus'), 'Tag nærbillede og læs igen') : null) : null,
       modelField(ident, ident.fieldSource?.model === 'label'
-        ? (ident.modelCorrectedFrom ? `Læst på mærkaten (AI'en skrev ${ident.modelCorrectedFrom}).` : 'Læst på mærkaten.')
+        ? 'Læst ens af både tekstlæser og AI.'
         : ident.model ? 'Tjek det mod etiketten. Priserne findes ud fra modellen.' : 'Udfyld, hvis du kender den. Ellers bruges mærke og type.'),
       questions.length ? h('h2', { class: 'section-title' }, 'Robotten mangler') : null,
       ...questions,
