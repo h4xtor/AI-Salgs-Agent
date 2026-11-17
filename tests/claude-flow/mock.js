@@ -25,7 +25,7 @@ const fence = (o, pre) => (pre || 'Her er resultatet:\n') + '```json\n' + JSON.s
 function pickReply(system, userText, hasImages, hasTools) {
   if (hasTools || /prisanalytiker/.test(system)) return fence(RESEARCH, 'Jeg søgte og fandt {nogle} priser. ');
   if (/salgsannoncer/.test(system)) return fence(LISTINGS);
-  if (hasImages || /brugtvarehandler/.test(system)) return fence(IDENT);
+  if (hasImages || /brugtvarehandler/.test(system)) return fence(mode.missing ? { ...IDENT, missing: ['Hvilken størrelse har den?'] } : IDENT);
   return 'ok';
 }
 
@@ -46,7 +46,7 @@ const api = http.createServer((req, res) => {
       const content = j.messages[0].content;
       const images = content.filter((b) => b.type === 'image');
       const userText = content.filter((b) => b.type === 'text').map((b) => b.text).join('');
-      entry.images = images.length; entry.imgOk = images.every((b) => b.source.media_type === 'image/jpeg' && b.source.data.length > 1000); entry.tools = (j.tools || []).map((t) => t.type); entry.msgs = j.messages.length;
+      entry.userText = userText.slice(0, 4000); entry.images = images.length; entry.imgOk = images.every((b) => b.source.media_type === 'image/jpeg' && b.source.data.length > 1000); entry.tools = (j.tools || []).map((t) => t.type); entry.msgs = j.messages.length;
       const isListings = /salgsannoncer/.test(system);
       if (mode.fail === 'listings' && isListings) { entry.result = 500; log.push(entry); return sendJson(500, { error: { message: 'boom' } }); }
       if (mode.fail === 'research' && j.tools) { entry.result = 500; log.push(entry); return sendJson(500, { error: { message: 'boom' } }); }

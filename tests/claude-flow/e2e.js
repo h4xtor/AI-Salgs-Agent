@@ -41,6 +41,26 @@ const getLog = async (page) => (await (await fetch(API + '/__log')).json());
   ok(await t.page.locator('text=Indsæt din API-nøgle').count() === 0, 'advarslen forsvinder med nøgle');
   await t.ctx.close();
 
+  console.log('\n[2b] Sky: svar og rettet model på tjek-skærmen bruges (Codex-review)');
+  t = await mk(seed);
+  await setMode(t.page, { missing: true });
+  await t.page.setInputFiles('#file-camera', '/home/claude/sr-test/img-a.jpg');
+  await t.page.waitForSelector('.shot');
+  await t.page.click('#btn-run');
+  await t.page.waitForSelector('#btn-confirm', { timeout: 20000 });
+  await t.page.fill('#c-q0', '48 porte, 1U');
+  await t.page.fill('#c-model', 'AT-FS750/48-XX');
+  const nLog = (await getLog()).length;
+  await t.page.click('#btn-confirm');
+  await t.page.waitForSelector('#price-input', { timeout: 20000 });
+  const after = (await getLog()).slice(nLog);
+  ok(after.some((e) => (e.userText || '').includes('48 porte, 1U')), 'brugerens svar kommer med i sky-annoncen');
+  ok(after.some((e) => e.tools && e.tools.length && (e.userText || '').includes('AT-FS750/48-XX')), 'sky-prissøgningen bruger den rettede model');
+  ok(!after.some((e) => e.tools && e.tools.length && /AT-FS750\/48 sold/.test(e.userText || '')), 'de gamle søgeord sendes ikke længere');
+  await setMode(t.page, {});
+  ok(t.errors.length === 0, 'ingen JS-fejl');
+  await t.ctx.close();
+
   console.log('\n[3] Hele flowet: billeder → resultat');
   t = await mk(seed);
   await t.page.setInputFiles('#file-camera', '/home/claude/sr-test/img-a.jpg');

@@ -31,6 +31,25 @@
   // Hvor mange fejl tillades, før et modelnummer ikke længere tæller som "det samme".
   const allowed = (len) => (len <= 4 ? 0 : len <= 9 ? 1 : 2);
 
+  // Hele koden skal stå som et selvstændigt stykke på linjen: "AT-FS750/4" må ikke tælle som fundet i "AT-FS750/48",
+  // og "A1" ikke i "XA123456". Grænser = start/slut af linjen eller et tegn, der hverken er bogstav eller tal.
+  function exactBounded(code, raw) {
+    const c = canon(code);
+    const chars = [], starts = [], ends = [];
+    const r = String(raw);
+    for (let i = 0; i < r.length; i++) {
+      if (!/[A-Za-z0-9]/.test(r[i])) continue;
+      chars.push(canon(r[i]));
+      starts.push(i === 0 || !/[A-Za-z0-9]/.test(r[i - 1]));
+      ends.push(i === r.length - 1 || !/[A-Za-z0-9]/.test(r[i + 1]));
+    }
+    const lc = chars.join('');
+    for (let p = lc.indexOf(c); p >= 0; p = lc.indexOf(c, p + 1)) {
+      if (starts[p] && ends[p + c.length - 1]) return true;
+    }
+    return false;
+  }
+
   /** Find et modelnummer i tekstlinjerne. Returnerer { status: 'exact'|'close'|'none', match } */
   function findCode(code, lines) {
     const c = canon(code);
@@ -40,7 +59,7 @@
       const raw = String(ln.text || ln);
       const lc = canon(raw);
       if (!lc) continue;
-      if (lc.includes(c)) return { status: 'exact', match: code };
+      if (exactBounded(code, raw)) return { status: 'exact', match: code };
       const max = allowed(c.length);
       if (!max) continue;
       // Glid et vindue hen over linjen (tegn uden mellemrum) og find den tætteste stump.
@@ -138,7 +157,8 @@
         if (r.match && r.match !== ident.model) {
           const old = ident.model;
           ident.model = r.match;
-          const swap = (t) => String(t || '').split(old).join(r.match);
+          const esc = old.replace(/[.*+?^${}()|[\]\\/]/g, '\\$&');
+          const swap = (t) => String(t || '').replace(new RegExp(esc + '(?![A-Za-z0-9])', 'g'), r.match);
           ident.product = swap(ident.product); ident.vare = swap(ident.vare);
           ident.searchQuery = swap(ident.searchQuery); ident.searchQueryDa = swap(ident.searchQueryDa);
           ident.modelCorrectedFrom = old;
@@ -165,7 +185,7 @@
     return ident;
   }
 
-  const api = { norm, canon, lev, findCode, modelFromLabels, flatten, evidence, labelRegion, verify };
+  const api = { norm, canon, lev, exactBounded, findCode, modelFromLabels, flatten, evidence, labelRegion, verify };
   if (typeof module !== 'undefined' && module.exports) module.exports = api;
   root.Ocr = api;
 })(typeof window !== 'undefined' ? window : globalThis);

@@ -327,6 +327,11 @@ Hvis du intet finder, svar {"comps":[],"nypris":null,"note":"hvad du ledte efter
   return { comps, nypris: j.nypris && Number(j.nypris.pris) > 0 ? j.nypris : null, note: String(j.note || '') };
 }
 
+// Svar fra "Robotten mangler" bliver til fakta i annoncen (både lokal og sky).
+function answeredFacts(ident) {
+  return Object.entries(ident.answers || {}).filter(([, a]) => String(a).trim()).map(([q, a]) => `${q.replace(/\?$/, '')}: ${String(a).trim()}`);
+}
+
 async function writeListings(ident) {
   const wanted = Object.keys(PLATFORMS).filter((k) => settings.platforms[k]);
   if (!wanted.length) return {};
@@ -341,7 +346,7 @@ async function writeListings(ident) {
     maxTokens: 2500,
     system: 'Du skriver salgsannoncer for private sælgere. Skriv kun fakta, der står i oplysningerne. Opfind aldrig tilbehør, garanti, alder eller tilstand. Ingen overdrivelser og ingen udråbstegn i titlen. Svar kun med gyldig JSON.',
     text: `Skriv annoncer til disse sider: ${wanted.map((k) => PLATFORMS[k].name).join(', ')}.
-Oplysninger om varen: ${JSON.stringify({ vare: ident.vare, maerke: ident.maerke, model: ident.model, kategori: ident.kategori, fakta: ident.data })}
+Oplysninger om varen: ${JSON.stringify({ vare: ident.vare, maerke: ident.maerke, model: ident.model, kategori: ident.kategori, fakta: [...(ident.data || []), ...answeredFacts(ident)] })}
 Stand: ${state.stand || ident.stand_gaet || 'ikke oplyst'}.
 Sælgerens noter (skal med, hvis relevante): ${state.notes || 'ingen'}.
 Fragt: ${SHIPPING[settings.shipping]}. Skriv det som en kort linje til sidst i beskrivelsen.
@@ -912,7 +917,7 @@ async function writeListingsLocal(ident, seen) {
   const P = window.LocalPrompts;
   const langs = platformLangs();
   if (!langs.length) return {};
-  const answered = Object.entries(ident.answers || {}).filter(([, a]) => String(a).trim()).map(([q, a]) => `${q.replace(/\?$/, '')}: ${a}`);
+  const answered = answeredFacts(ident);
   const item = { type: ident.itemType, product: ident.product, brand: ident.maerke, model: ident.model, category: ident.kategori, facts: [...ident.data, ...answered] };
   const text = await localAsk({
     system: P.LISTING_SYSTEM,
@@ -1048,6 +1053,8 @@ function viewConfirm() {
         ident.searchQuery = (ident.searchQuery || [ident.maerke, ident.model].filter(Boolean).join(' ') || ident.vare).trim();
         ident.searchQueryDa = (ident.searchQueryDa || ident.searchQuery).trim();
         ident.modelUnverified = false; // brugeren har set og godkendt modellen
+        if (ident.fieldSource) ident.fieldSource.model = ident.model ? (ident.fieldSource.model === 'label' ? 'label' : 'user') : 'none';
+        ident.soegeord = [ident.searchQuery, ident.searchQueryDa].filter(Boolean); // sky-prissøgningen bruger de godkendte søgeord
         if (isLocal()) runLocalPriceAndWrite(); else { state.pendingIdent = null; runCloudContinue(ident); }
       } }, 'Find pris og skriv annonce')),
   ];
