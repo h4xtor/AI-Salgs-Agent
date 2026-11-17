@@ -1,0 +1,182 @@
+{
+  "manifest": {
+    "version": 1,
+    "dataset_id": "synthetic-math-v1",
+    "kind": "synthetic",
+    "cases": [
+      {
+        "id": "clean",
+        "split": "holdout",
+        "category": "electronics",
+        "labels": {
+          "brand": "Acme",
+          "model_code": "X-1",
+          "size": null
+        },
+        "images": [
+          {
+            "id": "label",
+            "sha256": "1111111111111111111111111111111111111111111111111111111111111111",
+            "ocr": "X-1"
+          }
+        ],
+        "group_id": "clean"
+      },
+      {
+        "id": "hard",
+        "split": "holdout",
+        "category": "electronics",
+        "labels": {
+          "brand": "Acme",
+          "model_code": "A-8",
+          "size": "M"
+        },
+        "images": [
+          {
+            "id": "label",
+            "sha256": "2222222222222222222222222222222222222222222222222222222222222222",
+            "ocr": "A-8"
+          }
+        ],
+        "group_id": "hard"
+      },
+      {
+        "id": "unknown",
+        "split": "holdout",
+        "category": "electronics",
+        "labels": {
+          "brand": null,
+          "model_code": null,
+          "size": null
+        },
+        "images": [
+          {
+            "id": "label",
+            "sha256": "3333333333333333333333333333333333333333333333333333333333333333",
+            "ocr": ""
+          }
+        ],
+        "group_id": "unknown"
+      },
+      {
+        "id": "timeout",
+        "split": "holdout",
+        "category": "electronics",
+        "labels": {
+          "brand": "Acme",
+          "model_code": "Q900",
+          "size": null
+        },
+        "images": [
+          {
+            "id": "label",
+            "sha256": "4444444444444444444444444444444444444444444444444444444444444444",
+            "ocr": "Q900"
+          }
+        ],
+        "group_id": "timeout"
+      },
+      {
+        "id": "dev",
+        "split": "dev",
+        "category": "electronics",
+        "labels": {
+          "brand": "Acme",
+          "model_code": "M4",
+          "size": null
+        },
+        "images": [
+          {
+            "id": "label",
+            "sha256": "5555555555555555555555555555555555555555555555555555555555555555"
+          }
+        ],
+        "group_id": "dev"
+      }
+    ]
+  },
+  "run": {
+    "version": 1,
+    "kind": "synthetic",
+    "split": "holdout",
+    "provider": "fixture",
+    "model_version": "v1",
+    "config_id": "golden-v1",
+    "results": [
+      {
+        "case_id": "clean",
+        "status": "ok",
+        "latency_ms": 10,
+        "cost_usd": 0,
+        "attempts": 1,
+        "identification": {
+          "brand": "Acme",
+          "model_code": " X-1 ",
+          "size": null,
+          "confidence": {
+            "brand": 0.75,
+            "model_code": 1
+          }
+        },
+        "model_candidates": [
+          "X-1"
+        ],
+        "ocr_by_image": {
+          "label": "X-1"
+        }
+      },
+      {
+        "case_id": "hard",
+        "status": "ok",
+        "latency_ms": 20,
+        "cost_usd": 0.001,
+        "attempts": 1,
+        "identification": {
+          "brand": "Acme",
+          "model_code": "A-3",
+          "size": "M",
+          "confidence": {
+            "brand": 0.75,
+            "model_code": 0.8,
+            "size": 1
+          }
+        },
+        "model_candidates": [
+          "A-3",
+          "A-8"
+        ],
+        "ocr_by_image": {
+          "label": "A-8"
+        }
+      },
+      {
+        "case_id": "unknown",
+        "status": "ok",
+        "latency_ms": 30,
+        "cost_usd": 0.002,
+        "attempts": 2,
+        "identification": {
+          "brand": null,
+          "model_code": "Q9",
+          "size": null,
+          "confidence": {
+            "model_code": 0.7
+          }
+        },
+        "model_candidates": [
+          "Q9"
+        ],
+        "ocr_by_image": {
+          "label": ""
+        }
+      },
+      {
+        "case_id": "timeout",
+        "status": "timeout",
+        "latency_ms": 100,
+        "cost_usd": null,
+        "attempts": 2
+      }
+    ]
+  }
+}
