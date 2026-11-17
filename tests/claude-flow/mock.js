@@ -1,7 +1,6 @@
 // Falsk AI-server til test: efterligner Anthropic /v1/messages og OpenAI /chat/completions
 const http = require('http');
-const fs = require('fs');
-const path = require('path');
+const { listen } = require('../browser');
 const log = [];
 let mode = { fail: null, pause: false };
 
@@ -67,10 +66,4 @@ const api = http.createServer((req, res) => {
     sendJson(404, { error: 'nope' });
   });
 });
-api.listen(8787, () => console.log('mock api :8787'));
-
-const mime = { '.html': 'text/html', '.js': 'text/javascript', '.css': 'text/css', '.woff2': 'font/woff2' };
-http.createServer((req, res) => {
-  const p = path.join('/home/claude/salgsrobot/www', req.url === '/' ? 'index.html' : req.url.split('?')[0]);
-  fs.readFile(p, (e, d) => { if (e) { res.writeHead(404); return res.end(); } res.writeHead(200, { 'content-type': mime[path.extname(p)] || 'application/octet-stream' }); res.end(d); });
-}).listen(8788, () => console.log('static :8788'));
+module.exports = { serveMock: () => listen(api) };

@@ -1,13 +1,14 @@
-const { chromium } = require('/opt/npm-tools/node_modules/playwright');
+const { chromium } = require('playwright');
 const fx = require('./fixtures.js');
-const fs = require('fs');
+const path = require('node:path');
+const { root } = require('../browser');
 let pass = 0, fail = 0;
 const ok = (c, m) => { if (c) { pass++; console.log('  ✓', m); } else { fail++; console.log('  ✗ FEJL:', m); } };
 (async () => {
-  const b = await chromium.launch({ executablePath: '/usr/bin/google-chrome', args: ['--no-sandbox'] });
+  const b = await chromium.launch();
   const p = await b.newPage();
   await p.setContent('<html><body></body></html>');
-  await p.addScriptTag({ content: fs.readFileSync('/home/claude/salgsrobot/www/market.js', 'utf8') });
+  await p.addScriptTag({ path: path.join(root, 'market.js') });
   console.log('[Priser]');
   const cases = [['DKK 1,075.27', 1075.27, 'DKK'], ['$20.00', 20, 'USD'], ['1.200 kr.', 1200, 'DKK'], ['EUR 12,50', 12.5, 'EUR'], ['2.500 kr.', 2500, 'DKK'], ['750 kr.', 750, 'DKK'], ['DKK 372.99', 372.99, 'DKK'], ['£1,200', 1200, 'GBP'], ['SEK 1 250', 1250, 'SEK']];
   for (const [t, v, c] of cases) { const r = await p.evaluate((t) => Market.parsePrice(t), t); ok(r && Math.abs(r.value - v) < 0.001 && r.currency === c, `"${t}" → ${v} ${c} (fik ${JSON.stringify(r)})`); }
