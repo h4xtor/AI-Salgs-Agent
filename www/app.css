@@ -131,6 +131,8 @@ textarea { min-height: 150px; resize: vertical; line-height: 1.5; }
 .step[data-state="done"] .dot::after { content: "✓"; font-size: 0.9rem; line-height: 1; }
 .step[data-state="failed"] .dot { background: var(--warn); border-color: var(--warn); color: #fff; }
 .step[data-state="failed"] .dot::after { content: "!"; font-weight: 800; }
+.step[data-state="skipped"] { opacity: 0.55; }
+.step[data-state="skipped"] .dot::after { content: "–"; font-weight: 800; }
 .step small { display: block; color: var(--ink-soft); }
 @keyframes spin { to { transform: rotate(360deg); } }
 

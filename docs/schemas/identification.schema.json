@@ -1,0 +1,237 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://github.com/h4xtor/AI-Salgs-Agent/docs/schemas/identification.schema.json",
+  "title": "Identification result (forslag til fælles kontrakt Claude + Codex)",
+  "description": "Det, genkendelses-pipelinen afleverer for én vare. Kun model_code_source 'label' må bruges automatisk; alle andre kilder kræver brugerens godkendelse. Benchmark-eksport sker via tests/eval/from-app.js til formatet i tests/eval/README.md (PR #4).",
+  "type": "object",
+  "required": [
+    "product_type",
+    "product_name",
+    "model_code",
+    "model_code_source",
+    "confidence",
+    "provider",
+    "ocr"
+  ],
+  "properties": {
+    "product_type": {
+      "enum": [
+        "electronics",
+        "clothing",
+        "shoes",
+        "furniture",
+        "tool",
+        "kitchen",
+        "toy",
+        "sport",
+        "vehicle",
+        "vehicle_part",
+        "book_media",
+        "jewelry",
+        "decor",
+        "garden",
+        "baby",
+        "other"
+      ]
+    },
+    "product_name": {
+      "type": "string",
+      "description": "Kort navn, fx 'Allied Telesis AT-FS750/48 switch'"
+    },
+    "product_name_da": {
+      "type": "string"
+    },
+    "brand": {
+      "type": "string"
+    },
+    "brand_source": {
+      "enum": [
+        "label",
+        "ai",
+        "user",
+        "none"
+      ]
+    },
+    "model_code": {
+      "type": "string",
+      "description": "Producentens kode. Aldrig en specifikation som 16V eller 3.0Ah."
+    },
+    "model_code_source": {
+      "enum": [
+        "label",
+        "label-approx",
+        "label-only",
+        "ai",
+        "user",
+        "none"
+      ],
+      "description": "label = tekstlæser og AI ens tegn for tegn (eneste der kører automatisk videre). label-approx = næsten ens (O/0, én tegnfejl, afkortet) – mærkatens stavemåde bruges, brugeren bekræfter. label-only = kun tekstlæseren så koden – brugeren bekræfter. ai = kun AI'en – brugeren bekræfter. user = rettet af brugeren."
+    },
+    "model_code_corrected_from": {
+      "type": "string",
+      "description": "AI'ens oprindelige stavemåde, hvis tekstlæseren rettede den"
+    },
+    "variant": {
+      "type": "string"
+    },
+    "size": {
+      "type": "string"
+    },
+    "color": {
+      "type": "string"
+    },
+    "material": {
+      "type": "string"
+    },
+    "visible_condition": {
+      "enum": [
+        "new",
+        "like new",
+        "used",
+        "worn",
+        "broken",
+        ""
+      ]
+    },
+    "condition_notes": {
+      "type": "string"
+    },
+    "facts": {
+      "type": "array",
+      "items": {
+        "type": "string"
+      },
+      "maxItems": 12
+    },
+    "missing_facts": {
+      "type": "array",
+      "items": {
+        "type": "string"
+      },
+      "maxItems": 3,
+      "description": "Spørgsmål til brugeren på dansk"
+    },
+    "ambiguity_flags": {
+      "type": "array",
+      "items": {
+        "enum": [
+          "model_not_on_label",
+          "no_text_found",
+          "low_confidence",
+          "multiple_items",
+          "possible_counterfeit",
+          "vehicle"
+        ]
+      }
+    },
+    "confidence": {
+      "type": "number",
+      "minimum": 0,
+      "maximum": 1,
+      "description": "AI-modellens egen vurdering. Er IKKE kalibreret, før eval har målt den."
+    },
+    "needs_user_check": {
+      "type": "boolean"
+    },
+    "search_en": {
+      "type": "string"
+    },
+    "search_da": {
+      "type": "string"
+    },
+    "weight_kg": {
+      "type": "number",
+      "minimum": 0
+    },
+    "ocr": {
+      "type": [
+        "object",
+        "null"
+      ],
+      "description": "null hvis tekstlæseren ikke kunne køre",
+      "properties": {
+        "engine": {
+          "type": "string",
+          "examples": [
+            "mlkit-latin-16.0.1"
+          ]
+        },
+        "ms": {
+          "type": "integer"
+        },
+        "lines": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "required": [
+              "text",
+              "img"
+            ],
+            "properties": {
+              "text": {
+                "type": "string"
+              },
+              "conf": {
+                "type": "number"
+              },
+              "img": {
+                "type": "integer",
+                "description": "Index på billedet"
+              },
+              "box": {
+                "type": "array",
+                "items": {
+                  "type": "number"
+                },
+                "minItems": 4,
+                "maxItems": 4,
+                "description": "[x, y, w, h] i pixels på billedet tekstlæseren fik"
+              }
+            }
+          }
+        },
+        "label_crop_used": {
+          "type": "boolean"
+        }
+      }
+    },
+    "provider": {
+      "type": "object",
+      "required": [
+        "name",
+        "model"
+      ],
+      "properties": {
+        "name": {
+          "enum": [
+            "local",
+            "anthropic",
+            "openai-compatible",
+            "google"
+          ]
+        },
+        "model": {
+          "type": "string",
+          "examples": [
+            "gemma-4-E4B-it",
+            "google/gemini-4-carbon",
+            "claude-sonnet-5-5"
+          ]
+        },
+        "backend": {
+          "type": "string",
+          "examples": [
+            "gpu",
+            "cpu"
+          ]
+        },
+        "latency_ms": {
+          "type": "integer"
+        },
+        "cost_estimate_usd": {
+          "type": "number"
+        }
+      }
+    }
+  }
+}
