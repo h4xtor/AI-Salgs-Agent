@@ -1,0 +1,17 @@
+{
+  "name": "salgsassistent-backend",
+  "version": "1.0.0",
+  "scripts": {
+    "test": "node --test",
+    "start": "node start.mjs"
+  },
+  "dependencies": {
+    "@aws-sdk/client-s3": "3.1171.0",
+    "@fastify/rate-limit": "11.2.2",
+    "fastify": "5.12.8",
+    "jose": "6.2.17",
+    "pg": "8.23.1",
+    "sharp": "0.35.5"
+  },
+  "private": true
+}
