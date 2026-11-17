@@ -2,7 +2,7 @@
 
 Tag et billede af en vare. Appen finder ud af, hvad det er, søger priser og skriver en færdig annonce.
 
-Status: version 2.5 (Android). Ikke testet på en rigtig telefon endnu.
+Status: version 2.5.1 (Android). Ikke testet på en rigtig telefon endnu.
 
 ## Sådan genkendes en vare (2.5)
 1. **Tekstlæser** (Google ML Kit, offline på telefonen) læser al tekst på billederne i høj opløsning: mærkater, typeskilte, vaskemærker.
