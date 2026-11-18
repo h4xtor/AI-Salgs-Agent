@@ -1,6 +1,8 @@
 apply plugin: 'com.android.application'
 apply plugin: 'org.jetbrains.kotlin.android'
 
+def preview = providers.gradleProperty('salgsPreview').map { it == 'true' }.getOrElse(false)
+
 android {
     namespace "dk.lense.salgsrobot"
     compileSdk rootProject.ext.compileSdkVersion
@@ -10,6 +12,7 @@ android {
         targetSdkVersion rootProject.ext.targetSdkVersion
         versionCode 8
         versionName "2.5.1"
+        manifestPlaceholders = [appLabel: "@string/app_name", activityLabel: "@string/title_activity_main"]
         testInstrumentationRunner "androidx.test.runner.AndroidJUnitRunner"
         ndk { abiFilters "arm64-v8a" }
         aaptOptions {
@@ -23,6 +26,13 @@ android {
         jniLibs { useLegacyPackaging = true }
     }
     buildTypes {
+        debug {
+            if (preview) {
+                applicationIdSuffix ".preview"
+                versionNameSuffix "-preview"
+                manifestPlaceholders = [appLabel: "Salgsassistent Test", activityLabel: "Salgsassistent Test"]
+            }
+        }
         release {
             minifyEnabled false
             proguardFiles getDefaultProguardFile('proguard-android.txt'), 'proguard-rules.pro'
