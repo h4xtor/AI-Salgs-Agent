@@ -35,8 +35,12 @@ jobs:
           java-version: "21"
           cache: gradle
 
-      - name: Set up Android SDK
-        uses: android-actions/setup-android@v3
+      - name: Use preinstalled Android SDK
+        shell: bash
+        run: |
+          set -euo pipefail
+          command -v sdkmanager
+          sdkmanager --version
 
       - name: Install Android SDK packages
         run: sdkmanager "platforms;android-35" "build-tools;35.0.0"
@@ -115,9 +119,9 @@ jobs:
           distribution: temurin
           java-version: "21"
 
-      - name: Set up Android SDK
+      - name: Verify Android SDK availability
         if: steps.signing.outputs.ready == 'true'
-        uses: android-actions/setup-android@v3
+        run: command -v sdkmanager
 
       - name: Install signing tools
         if: steps.signing.outputs.ready == 'true'
