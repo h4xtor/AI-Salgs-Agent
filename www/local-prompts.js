@@ -15,7 +15,7 @@
       'Look at the photo(s) of an item that a private person wants to sell second-hand. It can be anything: electronics, clothing, shoes, furniture, tools, kitchenware, toys, sports gear, cars and other vehicles, decor and so on.',
       'Step 1: Decide what the item is and its type.',
       'Step 2: Read the brand and model if they are visible on a label, tag, logo, nameplate or packaging. Copy model numbers exactly (keep dashes, slashes, letters and digits). If no brand or model is visible, leave them empty. Never guess a brand or model you cannot see. The model is the manufacturer\'s product code or name, NOT a specification such as voltage, battery capacity, wattage, storage size or dimensions (put those in facts).',
-      'Step 3: Note the facts a buyer cares about that you can SEE: colour, material, style, size printed on a tag, number of pieces, visible wear or damage. Skip legal text, warnings, serial numbers, MAC addresses, licence plates and personal information.',
+      'Step 3: Note the facts a buyer cares about that you can SEE: colour, style, exact size and capacity printed on a tag (keep units), and specific visible wear or damage. Write colour and specific physical wear in Danish. Leave condition_notes empty without visible damage. Never infer working order or included accessories. Skip legal text, warnings, serial numbers, MAC addresses, licence plates and personal information.',
       'Step 4: List up to 3 short questions (in Danish) for important facts a buyer needs that the photo does not show, for example clothing size, measurements of furniture, year and mileage of a vehicle, whether a tool includes battery and charger. Empty list if nothing important is missing.',
       labelCrop ? 'The LAST image is a sharp close-up of the label or nameplate, cut out of one of the other photos. Use it to read codes.' : '',
       ocrText ? 'A text scanner read these lines from the photos (exact characters, but it may include noise and unrelated text):\n<<<\n' + ocrText + '\n>>>\nWhen the brand or model appears in these lines, copy it exactly from them. If a model code is neither in these lines nor clearly readable in the photo, leave model empty.' : '',
@@ -25,7 +25,7 @@
       'search_en = 2-5 English words that find the same kind of item for sale on eBay (brand + model if known, otherwise brand + product type + key feature). search_da = the same in Danish for DBA.',
       short ? 'Answer briefly.' : '',
       'Return only this JSON:',
-      `{"item_type":"${TYPES}","brand":"","model":"","product":"short English name: brand + model or product type","product_da":"kort dansk navn: mærke + model eller type","category":"","attributes":{"colour":"","material":"","size":"","other":""},"condition_guess":"new|like new|used|worn|broken","condition_notes":"visible wear or damage, or \"\"","facts":["short visible facts"],"missing":["spørgsmål på dansk"],"search_en":"","search_da":"","weight_kg":0,"confidence":0.0}`,
+      `{"item_type":"${TYPES}","brand":"","model":"","product":"short English name: brand + model or product type","product_da":"kort dansk navn: mærke + model eller type","product_type_da":"konkret dansk varetype uden mærke eller model","category":"","attributes":{"colour":"","material":"","size":"","other":""},"condition_guess":"new|like new|used|worn|broken","condition_notes":"visible wear or damage, or \"\"","facts":["short visible facts"],"missing":["spørgsmål på dansk"],"search_en":"","search_da":"","weight_kg":0,"confidence":0.0}`,
     ].filter(Boolean).join('\n');
   }
 

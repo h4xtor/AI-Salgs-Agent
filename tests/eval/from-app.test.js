@@ -50,3 +50,14 @@ test('størrelse læses fra fakta', () => {
   const r = toEvalRow({ ...base(), data: ['Farve: blå', 'Størrelse: M'] }, { case_id: 'c6' });
   assert.equal(r.identification.size, 'M');
 });
+
+test('udtrukket størrelse har forrang, og konflikt eller brugerrettelse scores som ukendt', () => {
+  const id = { ...base(), data: ['Størrelse: EU 41'], details: { size: 'EU 42' }, fieldSource: { size: 'label' } };
+  assert.equal(toEvalRow(id, { case_id: 'c7' }).identification.size, 'EU 42');
+  const conflict = toEvalRow({ ...id, details: {}, detailConflicts: ['size'] }, { case_id: 'c8' });
+  assert.equal(conflict.identification.size, null);
+  assert.equal(conflict.identification.needs_user_check, true);
+  const edited = toEvalRow({ ...id, fieldSource: { model: 'user', size: 'user' } }, { case_id: 'c9' });
+  assert.equal(edited.identification.size, null);
+  assert.equal(edited.identification.model_code, null);
+});

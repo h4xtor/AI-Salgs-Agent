@@ -9,5 +9,14 @@
     "@capacitor/cli": "^7.6.10",
     "@capacitor/core": "^7.6.10",
     "@fontsource-variable/bricolage-grotesque": "^5.3.0"
+  },
+  "devDependencies": {
+    "playwright": "1.65.1",
+    "sharp": "0.35.5"
+  },
+  "scripts": {
+    "test": "npm run test:unit && npm run test:e2e",
+    "test:unit": "node tests/lokal-flow/unit.js && node tests/lokal-flow/ocr-unit.js && node --test tests/eval/from-app.test.js && node --test tests/ocr-label-evidence.test.js",
+    "test:e2e": "node tests/lokal-flow/e2e.js && node tests/claude-flow/e2e.js && node --test tests/photo-to-draft.test.js"
   }
 }

@@ -1,0 +1,300 @@
+const assert = require('node:assert/strict');
+const { before, after, test } = require('node:test');
+const { chromium } = require('playwright');
+const sharp = require('sharp');
+const { serveApp } = require('./browser');
+const markets = require('./lokal-flow/fixtures');
+
+let browser, http;
+const baseline = process.env.SALGS_FLOW_BASELINE === '1';
+const url = () => http.url;
+const words = {
+  laptop: { product: 'Northstar N14-82 laptop', product_da: 'Northstar N14-82 bærbar computer', product_type_da: 'Bærbar computer', item_type: 'electronics', category: 'Computer', brand: 'Northstar', model: 'N14-82', attributes: { colour: 'Sort' }, condition_guess: 'new', condition_notes: 'Ridse ved hjørnet', facts: ['512 GB storage', 'Charger included', 'Works perfectly'], missing: [], confidence: 0.95 },
+  shoes: { product: 'Running shoes', product_da: 'Løbesko', product_type_da: 'Løbesko', item_type: 'shoes', brand: '', model: '', attributes: { size: 'EU 41' }, facts: [], missing: [], confidence: 0.93 },
+  chair: { product: 'IKEA KQ-247 swivel chair', product_da: 'IKEA KQ-247 kontorstol', product_type_da: 'Kontorstol', item_type: 'furniture', brand: 'IKEA', model: 'KQ-247', facts: ['Leather', 'In perfect condition'], missing: [], confidence: 0.96 },
+};
+const legacyListing = { da: { title: 'Flot vare', description: 'Virker perfekt. Oplader medfølger. Pris: 999 kr.' } };
+const asLabels = (...values) => values.map((text, i) => ({ text, conf: 0.98, box: [100, 70 + i * 58, 410, 39] }));
+const laptopLines = asLabels('Brand: Northstar', 'Model: N14-82', 'Storage: 512 GB', 'RAM: 16 GB');
+const marketHTML = markets.ebay.replaceAll('AT-FS750/48', 'N14-82').replaceAll('AT-FS750 48', 'N14-82 48');
+
+before(async () => { http = await serveApp(); browser = await chromium.launch(); });
+after(async () => { await browser?.close(); await new Promise(resolve => http ? http.server.close(resolve) : resolve()); });
+
+function installMock({ ident, ocr, minHeight, listing, ebay }) {
+  window.flow = { calls: [], reads: [], exports: [] };
+  const measure = async (data) => Promise.all(data.map(async (src) => {
+    const img = new Image();
+    img.src = src;
+    await img.decode();
+    return { w: img.naturalWidth, h: img.naturalHeight };
+  }));
+  window.__LOCALAI_MOCK = {
+    status: async () => ({ downloaded: true, loaded: true, backend: 'cpu', freeBytes: 50e9 }),
+    ocr: async ({ images }) => {
+      const dims = await measure(images);
+      window.flow.reads.push(dims);
+      return { engine: 'fixture', images: dims.map((dim, i) => ({ ...dim, lines: !minHeight || dim.h >= minHeight ? ocr[i] || [] : [] })) };
+    },
+    generate: async ({ images, prompt }) => {
+      window.flow.calls.push({ dims: await measure(images), prompt });
+      return { text: JSON.stringify(images.length ? ident : listing), ms: 0 };
+    },
+    fetchPage: async ({ url }) => ({ html: url.includes('ebay') ? ebay : '<html></html>', finalUrl: url }),
+    openPublisher: async (payload) => { window.flow.exports.push(payload); return { closed: true }; },
+  };
+}
+
+async function photo(name, { width = 1800, height = 1200, orientation = 1, blur = false, label = '' } = {}) {
+  const artwork = Buffer.from(`<svg width="${width}" height="${height}" xmlns="http://www.w3.org/2000/svg"><rect width="100%" height="100%" fill="#cbd5dc"/><rect x="5%" y="12%" width="90%" height="76%" rx="30" fill="#323a42"/><rect x="11%" y="20%" width="65%" height="45%" fill="#f5f5f5"/><text x="14%" y="39%" font-size="60" fill="#121517">${label}</text></svg>`);
+  let image = sharp(artwork);
+  if (blur) image = image.blur(12);
+  return { name: name + '.jpg', mimeType: 'image/jpeg', buffer: await image.withMetadata({ orientation }).jpeg().toBuffer() };
+}
+
+async function session(t, options) {
+  const context = await browser.newContext({ viewport: { width: 390, height: 844 }, locale: 'da-DK', permissions: ['clipboard-read', 'clipboard-write'] });
+  t.after(() => context.close());
+  const page = await context.newPage();
+  await page.route('**/*', route => route.request().url().startsWith(url() + '/') ? route.continue() : route.abort());
+  await page.addInitScript(custom => {
+    if (!localStorage.getItem('sr.settings')) localStorage.setItem('sr.settings', JSON.stringify({
+      provider: 'local', platforms: { ebay: false, dba: true, gul: false, tradera: false }, ...custom,
+    }));
+  }, options.settings || {});
+  await page.addInitScript(installMock, { ocr: [], listing: legacyListing, ebay: marketHTML, ...options });
+  await page.goto(url());
+  return page;
+}
+async function run(page) {
+  await page.locator('#btn-run').click();
+  await page.locator('#btn-confirm, #l-title').first().waitFor({ timeout: 12000, state: 'visible' });
+  return await page.locator('#btn-confirm').count() > 0;
+}
+async function listing(page) {
+  await page.locator('#l-title').waitFor();
+  const { reads, calls } = await page.evaluate(() => window.flow);
+  return { title: await page.inputValue('#l-title'), desc: await page.inputValue('#l-desc'), price: await page.inputValue('#price-input'), reads, imageInputs: calls.filter(x => x.dims.length).map(x => x.dims), modelCalls: calls.length };
+}
+
+test('sharp label gives a copy-ready grounded draft and protects edits and price', async t => {
+  const page = await session(t, { ident: words.laptop, ocr: [laptopLines] });
+  await page.locator('#file-camera').setInputFiles(await photo('laptop', { label: 'NORTHSTAR MODEL N14-82 512 GB' }));
+  await page.locator('.shot').waitFor();
+  await page.locator('#f-notes').fill('Kun strømkabel medfølger.');
+  await page.locator('#f-stand').selectOption('Brugt, god stand');
+  if (await run(page)) await page.locator('#btn-confirm').click();
+  const draft = await listing(page);
+  console.log(JSON.stringify({ case: 'sharp', ...draft }));
+  if (baseline) return;
+  assert.match(draft.title, /Bærbar computer.*Northstar.*N14-82/i);
+  assert.match(draft.desc, /Lagerplads: 512 GB/);
+  assert.match(draft.desc, /RAM: 16 GB/);
+  assert.match(draft.desc, /Ridse ved hjørnet/);
+  assert.match(draft.desc, /Kun strømkabel medfølger/);
+  assert.match(draft.desc, /Brugt, god stand/);
+  assert.doesNotMatch(draft.desc, /oplader|perfekt|999 kr/i);
+  assert.equal(draft.price, '');
+  assert.match(await page.locator('#panel-price').innerText(), /Ikke valgt/);
+  if (process.env.SALGS_DRAFT_SCREENSHOT) await page.screenshot({ path: process.env.SALGS_DRAFT_SCREENSHOT, fullPage: true });
+  assert.match(await page.locator('#price-suggestion').innerText(), /kr/);
+  await page.locator('#btn-use-price').click();
+  const selected = await page.inputValue('#price-input');
+  assert.ok(Number(selected) > 0);
+  await page.getByRole('button', { name: 'God tid' }).click();
+  assert.equal(await page.inputValue('#price-input'), selected);
+  await page.locator('#l-title').fill('Min egen titel');
+  await page.locator('#l-desc').fill('Min egen tekst med kvittering.');
+  await page.locator('#btn-regenerate-listings').click();
+  await page.getByText('Udkastet er opdateret', { exact: true }).waitFor();
+  assert.equal(await page.inputValue('#l-title'), 'Min egen titel');
+  assert.equal(await page.inputValue('#l-desc'), 'Min egen tekst med kvittering.');
+  await page.getByRole('button', { name: 'Kopiér opslag', exact: true }).click();
+  assert.equal((await page.evaluate(() => navigator.clipboard.readText())).replace(/\r\n/g, '\n'), 'Min egen titel\n\nMin egen tekst med kvittering.');
+  await page.locator('#btn-publish').click(); // Only the local fixture records the draft payload.
+  const exports = await page.evaluate(() => window.flow.exports);
+  assert.equal(exports.length, 1);
+  assert.match(exports[0].script, /Min egen titel/);
+  assert.match(exports[0].script, /Min egen tekst med kvittering/);
+  await page.reload();
+  await page.locator('.hist-item').first().click();
+  assert.equal(await page.inputValue('#l-title'), 'Min egen titel');
+  assert.equal(await page.inputValue('#l-desc'), 'Min egen tekst med kvittering.');
+  assert.equal(await page.inputValue('#price-input'), selected);
+});
+
+test('EXIF rotation and saved draft preserve the large label image', async t => {
+  const page = await session(t, { ident: words.shoes, ocr: [asLabels('Size: EU 42')], minHeight: 2200 });
+  await page.locator('#file-camera').setInputFiles(await photo('shoes-rotated', { width: 3400, height: 2200, orientation: 6, label: 'SIZE EU 42' }));
+  await page.locator('.shot').waitFor();
+  await page.locator('#f-notes').fill('Købt hos lokal butik.');
+  await page.reload();
+  await page.locator('.shot').waitFor();
+  if (await run(page)) await page.locator('#btn-confirm').click();
+  const draft = await listing(page);
+  console.log(JSON.stringify({ case: 'rotated-reloaded', ...draft }));
+  if (baseline) return;
+  assert.deepEqual(draft.reads[0], [{ w: 1656, h: 2560 }]);
+  assert.match(draft.desc, /Størrelse: EU 42/);
+  assert.match(draft.desc, /Købt hos lokal butik/);
+  assert.doesNotMatch(draft.desc, /EU 41/);
+});
+
+test('multiple pictures prioritize the label, and conflicting storage stays open until corrected', async t => {
+  const page = await session(t, { ident: words.laptop, ocr: [asLabels('Storage: 256 GB'), asLabels('Long promotional headline with dozens of characters and extra symbols and 2025 marketing terms'), laptopLines] });
+  await page.locator('#file-gallery').setInputFiles(await Promise.all([
+    photo('overview', { label: 'STORAGE 256 GB' }),
+    photo('box', { width: 800, height: 1600 }),
+    photo('label', { label: 'MODEL N14-82 512 GB' }),
+  ]));
+  await page.locator('.shot').last().waitFor();
+  await page.waitForFunction(() => document.querySelectorAll('.shot').length === 3);
+  const review = await run(page);
+  if (review) {
+    if (!baseline) {
+      assert.equal(await page.inputValue('#c-storage'), '');
+      await page.locator('#c-storage').fill('256 GB');
+    }
+    await page.locator('#btn-confirm').click();
+  }
+  const draft = await listing(page);
+  console.log(JSON.stringify({ case: 'multiple', review, ...draft }));
+  if (baseline) return;
+  assert.ok(review);
+  assert.equal(draft.reads[0].length, 3);
+  assert.equal(draft.imageInputs[0].length, 2);
+  assert.notEqual(draft.imageInputs[0][1].h, 1024); // Box-only image was portrait.
+  assert.match(draft.desc, /Lagerplads: 256 GB/);
+  assert.doesNotMatch(draft.desc, /512 GB/);
+});
+
+test('blurred or unreadable text leaves important guesses for review', async t => {
+  const page = await session(t, { ident: words.chair });
+  await page.locator('#file-camera').setInputFiles(await photo('unreadable', { blur: true }));
+  await page.locator('.shot').waitFor();
+  const review = await run(page);
+  if (review) {
+    await page.locator('#c-model').fill('');
+    await page.locator('#c-brand').fill('');
+    await page.locator('#btn-confirm').click();
+  }
+  const draft = await listing(page);
+  console.log(JSON.stringify({ case: 'unreadable', review, ...draft }));
+  if (baseline) return;
+  assert.ok(review);
+  assert.match(draft.title, /Kontorstol/i);
+  assert.doesNotMatch(draft.title + draft.desc, /KQ-247|IKEA|læder|perfekt|oplader|999 kr|Stand:/i);
+  assert.equal(draft.price, '');
+});
+
+test('cloud uses the same seller-grounded Danish draft and keeps selected facts', async t => {
+  if (baseline) return;
+  const page = await session(t, { ident: words.laptop, ocr: [laptopLines],
+    settings: { provider: 'anthropic', anthropic: { key: 'test-key', model: 'fixture', baseUrl: url() } } });
+  const requests = [];
+  await page.route(url() + '/v1/messages', async route => {
+    const message = route.request().postDataJSON();
+    requests.push(message);
+    const text = message.tools ? JSON.stringify({ comps: [], nypris: null }) : JSON.stringify(words.laptop);
+    await route.fulfill({ json: { content: [{ type: 'text', text }] } });
+  });
+  await page.locator('#file-camera').setInputFiles(await photo('laptop-cloud', { label: 'MODEL N14-82' }));
+  await page.locator('.shot').waitFor();
+  await page.locator('#f-notes').fill('Lagerplads: 256 GB');
+  if (await run(page)) await page.locator('#btn-confirm').click();
+  const draft = await listing(page);
+  assert.equal(requests.length, 2); // Vision and market lookup, no model-generated Danish copy.
+  assert.equal(requests.filter(m => m.messages[0].content.some(part => part.type === 'image')).length, 1);
+  assert.match(draft.title, /Northstar N14-82/);
+  assert.match(draft.desc, /Lagerplads: 256 GB/);
+  assert.doesNotMatch(draft.desc, /512 GB|oplader|perfekt|Stand: Ny/i);
+  assert.equal(draft.price, '');
+});
+
+test('vision-only brand stays in review and a later manual detail correction wins', async t => {
+  if (baseline) return;
+  const ident = { ...words.laptop, brand: 'Northstar', model: '', product_da: 'Northstar bærbar computer' };
+  const page = await session(t, { ident, ocr: [asLabels('Storage: 512 GB')] });
+  await page.locator('#file-camera').setInputFiles(await photo('uncertain-brand'));
+  await page.locator('.shot').waitFor();
+  await page.locator('#f-notes').fill('Lagerplads: 256 GB; RAM: 16 GB | Kvittering medfølger.');
+  assert.equal(await run(page), true);
+  assert.equal(await page.inputValue('#c-brand'), 'Northstar');
+  assert.equal(await page.inputValue('#c-storage'), '256 GB');
+  await page.locator('#c-query').fill('Sælgerens egen Northstar-søgning');
+  await page.locator('#c-brand').fill('');
+  assert.equal(await page.inputValue('#c-query'), 'Sælgerens egen Northstar-søgning');
+  assert.equal(await page.inputValue('#c-query-da'), 'bærbar computer');
+  await page.locator('#c-storage').fill('1 TB');
+  await page.locator('#btn-confirm').click();
+  const draft = await listing(page);
+  assert.equal(draft.title, 'Bærbar computer');
+  assert.match(draft.desc, /Lagerplads: 1 TB/);
+  assert.match(draft.desc, /RAM: 16 GB \| Kvittering medfølger\./);
+  assert.doesNotMatch(draft.title + draft.desc, /Northstar|256 GB|512 GB/);
+});
+
+test('a corrected model or known serial cannot survive after it is removed from the draft', async t => {
+  if (baseline) return;
+  for (const scenario of [
+    { model: 'N14-8Z', line: 'Model: N14-82', expectedValue: 'N14-82' },
+    { model: '9C4JK01', line: 'S/N: 9C4JK01', expectedValue: '' },
+  ]) {
+    const ident = { ...words.laptop, product_type_da: '', model: scenario.model,
+      product_da: 'Northstar ' + scenario.model + ' bærbar computer' };
+    const page = await session(t, { ident, ocr: [asLabels('Brand: Northstar', scenario.line)] });
+    await page.locator('#file-camera').setInputFiles(await photo('old-vision-reply'));
+    await page.locator('.shot').waitFor();
+    assert.equal(await run(page), true);
+    assert.equal(await page.inputValue('#c-model'), scenario.expectedValue);
+    await page.locator('#c-model').fill('');
+    await page.locator('#btn-confirm').click();
+    const draft = await listing(page);
+    assert.match(draft.title, /bærbar computer Northstar/i);
+    assert.doesNotMatch(draft.title + draft.desc, /N14-82|N14-8Z|9C4JK01/);
+  }
+});
+
+test('the observed Makita model and compound rating reach the Danish draft', async t => {
+  if (baseline) return;
+  const ident = {
+    product: 'Drill: Makita DHP482Z', product_da: 'Boremaskine: Makita DHP482Z',
+    product_type_da: 'Boremaskine', item_type: 'tool', brand: 'Makita', model: 'DHP482Z',
+    attributes: { colour: 'sort' }, condition_guess: 'used', missing: ['Er batteri og oplader inkluderet?'],
+  };
+  const ocr = [asLabels('Makita', 'MODEL: DHP482Z', '18V 0-1900 min-1')];
+  const page = await session(t, { ident, ocr });
+  await page.locator('#file-camera').setInputFiles(await photo('makita-rating', { orientation: 6, label: '18V 0-1900 min-1' }));
+  await page.locator('.shot').waitFor();
+  assert.equal(await run(page), true);
+  assert.equal(await page.inputValue('#c-voltage'), '18V');
+  assert.equal(await page.inputValue('#c-speed'), '0-1900 min-1');
+  await page.locator('#btn-confirm').click();
+  const draft = await listing(page);
+  assert.equal(draft.title, 'Boremaskine Makita DHP482Z');
+  assert.match(draft.desc, /Spænding: 18V\nOmdrejningstal: 0-1900 min-1/);
+  assert.doesNotMatch(draft.desc, /batteri|oplader|Stand:/i);
+});
+
+test('a newer full photo draft wins when the compact fallback runs out of storage', async t => {
+  if (baseline) return;
+  const page = await session(t, { ident: words.shoes, ocr: [[], asLabels('Size: EU 42')] });
+  await page.locator('#file-gallery').setInputFiles(await photo('first'));
+  await page.locator('.shot').waitFor();
+  await page.evaluate(() => {
+    const write = Storage.prototype.setItem;
+    Storage.prototype.setItem = function (key, value) {
+      if (key === 'sr.draft') throw new DOMException('Fixture quota', 'QuotaExceededError');
+      return write.call(this, key, value);
+    };
+  });
+  await page.locator('#file-gallery').setInputFiles(await photo('second', { width: 2200, height: 3400 }));
+  await page.waitForFunction(() => document.querySelectorAll('.shot').length === 2);
+  await page.reload();
+  await page.locator('.shot').first().waitFor();
+  if (await run(page)) await page.locator('#btn-confirm').click();
+  const draft = await listing(page);
+  assert.equal(draft.reads[0].length, 2);
+  assert.deepEqual(draft.reads[0][1], { w: 1656, h: 2560 });
+  assert.match(draft.desc, /Størrelse: EU 42/);
+});

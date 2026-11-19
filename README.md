@@ -21,7 +21,7 @@ Status: version 2.5.1 (Android). Ikke testet på en rigtig telefon endnu.
 2. `npx cap sync android`
 3. `cd android && ./gradlew assembleDebug`
 
-Testene bruger faste stier fra udviklingsmaskinen og skal rettes til, før de kan køres andre steder.
+Kør browsertestene med Node 24. Kør `npm ci`, `npx playwright install chromium` og `npm test`. Se [målingerne fra foto til dansk kladde](docs/PHOTO-TO-DRAFT-VERIFICATION.md).
 
 ## Samarbejde i GitHub
 
