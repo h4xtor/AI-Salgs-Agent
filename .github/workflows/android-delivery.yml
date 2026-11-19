@@ -1,0 +1,197 @@
+name: Auto Salg AI - Android APK delivery
+
+on:
+  pull_request:
+  push:
+    branches: [main]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: android-apk-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  build:
+    name: Compile Android APK
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    steps:
+      - name: Check out source
+        uses: actions/checkout@v4
+
+      - name: Set up Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+          cache: npm
+
+      - name: Set up Java
+        uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: "21"
+          cache: gradle
+
+      - name: Set up Android SDK
+        uses: android-actions/setup-android@v3
+
+      - name: Install Android SDK packages
+        run: sdkmanager "platforms;android-35" "build-tools;35.0.0"
+
+      - name: Install locked JavaScript dependencies
+        run: npm ci
+
+      - name: Synchronize existing Capacitor Android project
+        run: npx cap sync android
+
+      - name: Set monotonically increasing CI version
+        shell: bash
+        run: |
+          set -euo pipefail
+          GRADLE_FILE="android/app/build.gradle"
+          BASE_VERSION="$(sed -nE 's/^[[:space:]]*versionName "([^"]+)".*/\1/p' "$GRADLE_FILE" | head -n 1)"
+          test -n "$BASE_VERSION"
+          VERSION_CODE=$((100000 + GITHUB_RUN_NUMBER))
+          VERSION_NAME="${BASE_VERSION}+ci.${GITHUB_RUN_NUMBER}"
+          sed -i -E "s/^[[:space:]]*versionCode [0-9]+$/        versionCode $VERSION_CODE/" "$GRADLE_FILE"
+          sed -i -E "s/^[[:space:]]*versionName \"[^\"]+\"$/        versionName \"$VERSION_NAME\"/" "$GRADLE_FILE"
+          grep -F "versionCode $VERSION_CODE" "$GRADLE_FILE"
+          grep -F "versionName \"$VERSION_NAME\"" "$GRADLE_FILE"
+          printf 'Building versionCode=%s versionName=%s\n' "$VERSION_CODE" "$VERSION_NAME"
+
+      - name: Compile debug and unsigned release APKs
+        shell: bash
+        run: |
+          set -euo pipefail
+          chmod +x android/gradlew
+          cd android
+          ./gradlew :app:assembleDebug :app:assembleRelease --no-daemon --stacktrace
+
+      - name: Store APK build outputs
+        uses: actions/upload-artifact@v4
+        with:
+          name: android-build-${{ github.run_number }}
+          path: |
+            android/app/build/outputs/apk/debug/*.apk
+            android/app/build/outputs/apk/release/*.apk
+          if-no-files-found: error
+          retention-days: 14
+
+  deliver:
+    name: Sign and deliver Android beta
+    needs: build
+    if: github.ref == 'refs/heads/main' && (github.event_name == 'push' || github.event_name == 'workflow_dispatch')
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    environment: android-beta
+    env:
+      ANDROID_SIGNING_KEYSTORE_BASE64: ${{ secrets.ANDROID_SIGNING_KEYSTORE_BASE64 }}
+      ANDROID_SIGNING_KEY_ALIAS: ${{ secrets.ANDROID_SIGNING_KEY_ALIAS }}
+      ANDROID_SIGNING_STORE_PASSWORD: ${{ secrets.ANDROID_SIGNING_STORE_PASSWORD }}
+      ANDROID_SIGNING_KEY_PASSWORD: ${{ secrets.ANDROID_SIGNING_KEY_PASSWORD }}
+      FIREBASE_ANDROID_APP_ID: ${{ secrets.FIREBASE_ANDROID_APP_ID }}
+      FIREBASE_TESTER_EMAILS: ${{ secrets.FIREBASE_TESTER_EMAILS }}
+      FIREBASE_SERVICE_ACCOUNT_JSON: ${{ secrets.FIREBASE_SERVICE_ACCOUNT_JSON }}
+    steps:
+      - name: Check beta signing secrets
+        id: signing
+        shell: bash
+        run: |
+          set -euo pipefail
+          if [[ -n "$ANDROID_SIGNING_KEYSTORE_BASE64" && -n "$ANDROID_SIGNING_KEY_ALIAS" && -n "$ANDROID_SIGNING_STORE_PASSWORD" && -n "$ANDROID_SIGNING_KEY_PASSWORD" ]]; then
+            echo "ready=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "ready=false" >> "$GITHUB_OUTPUT"
+            echo "::warning::Android signing secrets missing. Build artifact exists but direct phone delivery is not active."
+          fi
+
+      - name: Set up Java for Android signing
+        if: steps.signing.outputs.ready == 'true'
+        uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: "21"
+
+      - name: Set up Android SDK
+        if: steps.signing.outputs.ready == 'true'
+        uses: android-actions/setup-android@v3
+
+      - name: Install signing tools
+        if: steps.signing.outputs.ready == 'true'
+        run: sdkmanager "build-tools;35.0.0"
+
+      - name: Download unsigned release
+        if: steps.signing.outputs.ready == 'true'
+        uses: actions/download-artifact@v4
+        with:
+          name: android-build-${{ github.run_number }}
+          path: artifacts
+
+      - name: Sign and verify beta APK
+        if: steps.signing.outputs.ready == 'true'
+        shell: bash
+        run: |
+          set -euo pipefail
+          umask 077
+          mkdir -p dist
+          KEYSTORE_PATH="$(mktemp --suffix=.jks)"
+          trap 'rm -f "$KEYSTORE_PATH" dist/aligned.apk' EXIT
+          printf '%s' "$ANDROID_SIGNING_KEYSTORE_BASE64" | base64 --decode > "$KEYSTORE_PATH"
+          UNSIGNED_APK="$(find artifacts -type f -name '*-unsigned.apk' -print -quit)"
+          if [[ -z "$UNSIGNED_APK" ]]; then
+            echo "Expected an unsigned release APK from the build job" >&2
+            exit 1
+          fi
+          TOOLS="$ANDROID_HOME/build-tools/35.0.0"
+          OUT="dist/auto-salg-ai-beta-$GITHUB_RUN_NUMBER.apk"
+          "$TOOLS/zipalign" -f -p 4 "$UNSIGNED_APK" dist/aligned.apk
+          "$TOOLS/apksigner" sign \
+            --ks "$KEYSTORE_PATH" \
+            --ks-key-alias "$ANDROID_SIGNING_KEY_ALIAS" \
+            --ks-pass env:ANDROID_SIGNING_STORE_PASSWORD \
+            --key-pass env:ANDROID_SIGNING_KEY_PASSWORD \
+            --out "$OUT" dist/aligned.apk
+          "$TOOLS/apksigner" verify --verbose "$OUT"
+          echo "SIGNED_APK=$OUT" >> "$GITHUB_ENV"
+
+      - name: Store installable signed APK
+        if: steps.signing.outputs.ready == 'true'
+        uses: actions/upload-artifact@v4
+        with:
+          name: android-beta-${{ github.run_number }}
+          path: dist/auto-salg-ai-beta-*.apk
+          if-no-files-found: error
+          retention-days: 30
+
+      - name: Check Firebase distribution configuration
+        if: steps.signing.outputs.ready == 'true'
+        id: firebase
+        shell: bash
+        run: |
+          set -euo pipefail
+          if [[ -n "$FIREBASE_ANDROID_APP_ID" && -n "$FIREBASE_TESTER_EMAILS" && -n "$FIREBASE_SERVICE_ACCOUNT_JSON" ]]; then
+            echo "ready=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "ready=false" >> "$GITHUB_OUTPUT"
+            echo "::warning::Firebase App Distribution secrets missing. Signed APK is available in GitHub Actions artifacts, but was not pushed to the phone."
+          fi
+
+      - name: Authenticate to Firebase
+        if: steps.firebase.outputs.ready == 'true'
+        uses: google-github-actions/auth@v2
+        with:
+          credentials_json: ${{ secrets.FIREBASE_SERVICE_ACCOUNT_JSON }}
+
+      - name: Publish beta to S24 Ultra tester account
+        if: steps.firebase.outputs.ready == 'true'
+        shell: bash
+        run: |
+          set -euo pipefail
+          npm install --global firebase-tools
+          firebase appdistribution:distribute "$SIGNED_APK" \
+            --app "$FIREBASE_ANDROID_APP_ID" \
+            --testers "$FIREBASE_TESTER_EMAILS" \
+            --release-notes "Auto Salg AI beta $GITHUB_RUN_NUMBER • $GITHUB_SHA"
