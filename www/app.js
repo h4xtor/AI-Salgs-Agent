@@ -322,12 +322,21 @@ async function research(ident, allowVisual) {
   };
   let note = '';
   let visual = [];
-  if (!input.model && allowVisual) {
+  if (allowVisual && state.photos.length) {
     try {
       const result = await account.request('/v1/listings/visual', { ...input, image: state.photos[0].dataUrl, consent: true });
       visual = result.comps;
-      note = visual.length ? 'Model ukendt. Billedsøgningen fandt lignende varer, som du kan sammenligne priser med.' :
-        'Model ukendt. Billedsøgningen fandt ingen sikre sammenligninger. Prøv et bedre foto af etiketten.';
+      if (ident.fieldSource?.model === 'label' || ident.fieldSource?.model === 'user') {
+        const localFacts = [state.notes, ...(ident.data || []), ...Object.values(ident.answers || {})].join(' ');
+        ident.webSpecs = (result.specs || []).filter(({ name }) => {
+          const existing = name === 'Maks. opløsning' ? /opløsning|resolution|\b\d{3,5}\s*[x×]\s*\d{3,5}\b/i :
+            /effekt|rated power|\b\d[\d.,]*\s*k?w\b/i;
+          return !existing.test(localFacts);
+        });
+      }
+      note = visual.some((item) => item.google) ? 'Google genfandt et billede i en af de viste kilder.' :
+        visual.length ? 'Billedsøgningen fandt varer til sammenligning.' :
+          'Billedsøgningen fandt ingen sikre sammenligninger. Prøv et skarpere foto.';
     } catch (e) {
       if (e.code === 'restricted_image') throw new ApiError('restricted', 'Billedet blev afvist af sikkerhedskontrollen. Prøv et andet varefoto.');
       if (e.status === 401) throw e;
@@ -338,8 +347,8 @@ async function research(ident, allowVisual) {
     const query = field(ident.searchQuery || ident.vare, 100);
     const { comps } = await account.request('/v1/listings/prices', { ...input, query });
     const seen = new Set(comps.map((c) => c.id));
-    const visualIds = new Set(visual.map((c) => c.id));
-    return { comps: [...comps.map((c) => ({ ...c, visual: visualIds.has(c.id) })), ...visual.filter((c) => !seen.has(c.id))], note };
+    const imageMatches = new Map(visual.map((c) => [c.id, c]));
+    return { comps: [...comps.map((c) => ({ ...c, visual: imageMatches.has(c.id), google: imageMatches.get(c.id)?.google })), ...visual.filter((c) => !seen.has(c.id))], note };
   } catch (e) {
     if (e.status === 401) throw e;
     if (allowVisual) return { comps: visual, note: note + ' Prisopslaget kunne ikke gennemføres.' };
@@ -361,7 +370,23 @@ async function checkImages(images) {
 
 // Svar fra "Robotten mangler" bliver til fakta i annoncen (både lokal og sky).
 function answeredFacts(ident) {
-  return Object.entries(ident.answers || {}).filter(([, a]) => String(a).trim()).map(([q, a]) => `${q.replace(/\?$/, '')}: ${String(a).trim()}`);
+  const answers = Object.entries(ident.answers || {}).filter(([, a]) => String(a).trim()).map(([q, a]) => `${q.replace(/\?$/, '')}: ${String(a).trim()}`);
+  return [...answers, ...(ident.webSpecs || []).map(({ name, value }) => `${name}: ${value}`)];
+}
+
+function appendWebSpecs(description, ident, platform) {
+  const labels = platform === 'ebay' ? { 'Maks. opløsning': 'Max. resolution', Mærkeeffekt: 'Rated power' } :
+    platform === 'tradera' ? { 'Maks. opløsning': 'Max. upplösning', Mærkeeffekt: 'Märkeffekt' } : {};
+  const text = description.toLowerCase().replace(/\s+/g, '').replace(/×/g, 'x');
+  const additions = (ident.webSpecs || []).filter(({ value }) => !text.includes(value.replace(/\s+/g, '').replace(/×/g, 'x')))
+    .map(({ name, value }) => `${labels[name] || name}: ${value}`);
+  return [description, ...additions].filter(Boolean).join('\n');
+}
+
+function visualChoice(id, checked = false) {
+  return h('div', {},
+    h('label', { class: 'check' }, h('input', { type: 'checkbox', id, checked }), 'Krydstjek varen med billedsøgning'),
+    h('p', { class: 'hint' }, 'Det første foto sikkerhedstjekkes hos Google. Ved godkendelse kan det bruges til billedsøgning hos Google og eBay.'));
 }
 
 async function writeListings(ident) {
@@ -390,7 +415,7 @@ Svar med JSON, kun nøglerne ${wanted.join(', ')}:
   const j = extractJson(text);
   const out = {};
   for (const k of wanted) {
-    if (j[k] && j[k].titel) { const clean = window.SaleGuard.cleanListing(j[k], ident.itemType); out[k] = { titel: String(clean.titel), beskrivelse: String(clean.beskrivelse || '') }; }
+    if (j[k] && j[k].titel) { const clean = window.SaleGuard.cleanListing(j[k], ident.itemType); out[k] = { titel: String(clean.titel), beskrivelse: appendWebSpecs(String(clean.beskrivelse || ''), ident, k) }; }
   }
   if (!Object.keys(out).length) throw new ApiError('parse', 'Annoncerne kunne ikke læses. Prøv igen.');
   return out;
@@ -518,6 +543,7 @@ window.addEventListener('salgs:locked', () => {
   settings = mergeDeep(DEFAULTS, {});
   history = [];
   Object.assign(state, { photos: [], stand: '', notes: '', result: null, pendingIdent: null, photosFor: null, error: null, steps: {} });
+  state.visualRequested = false;
   onboarded = false;
   screen = 'home';
   login.message = 'Log ind for at fortsætte.';
@@ -598,6 +624,7 @@ function viewHome() {
       h('div', { class: 'field' },
         h('label', { for: 'f-notes' }, 'Noter til annoncen'),
         h('input', { type: 'text', id: 'f-notes', value: state.notes, placeholder: 'Fx: følger med strømkabel, aldrig brugt', oninput: (e) => { state.notes = e.target.value; } })),
+      visualChoice('home-visual'),
       h('button', { class: 'btn go', id: 'btn-run', onclick: runPipeline, disabled: needsKey }, 'Lav annonce'));
   }
   out.push(body);
@@ -709,6 +736,7 @@ let runId = 0;
 function stopRun() { runId++; running = false; toast('Stoppet'); go('home'); }
 async function runPipeline() {
   if (running || !state.photos.length || !account.active || !onboarded) return;
+  state.visualRequested = !!$('#home-visual')?.checked;
   if (!isLocal() && !window.confirm('Du bruger en AI i skyen. Salgsassistent sender varebillederne til Google til sikkerhedskontrol. Godkendte fotos sendes derefter til den AI-udbyder, du har valgt. Fortsæt?')) return;
   if (isLocal()) return runLocalIdentify();
   running = true;
@@ -730,7 +758,7 @@ async function runPipeline() {
     if (id !== runId) return;
     setStep('see', 'done');
     if (needsCheck(ident)) { state.pendingIdent = ident; running = false; return go('confirm'); }
-    return runCloudContinue(ident, id);
+    return runCloudContinue(ident, id, state.visualRequested);
   } catch (e) { if (id === runId) fail(e); }
 }
 
@@ -1057,7 +1085,11 @@ async function writeListingsLocal(ident, seen) {
   const out = {};
   const map = { ebay: 'en', dba: 'da', gul: 'da', tradera: 'sv' };
   for (const [pf, l] of Object.entries(map)) {
-    if (settings.platforms[pf] && j[l] && (j[l].title || j[l].titel)) out[pf] = finishListing(window.SaleGuard.cleanListing(j[l], ident.itemType), l, stand);
+    if (settings.platforms[pf] && j[l] && (j[l].title || j[l].titel)) {
+      const listing = window.SaleGuard.cleanListing(j[l], ident.itemType);
+      listing.description = appendWebSpecs(String(listing.description || listing.beskrivelse || ''), ident, pf);
+      out[pf] = finishListing(listing, l, stand);
+    }
   }
   if (!Object.keys(out).length) throw new ApiError('parse', 'Annoncerne kunne ikke læses. Prøv igen.');
   return out;
@@ -1086,7 +1118,7 @@ async function runLocalIdentify() {
     state.pendingIdent = ident;
     running = false;
     // Sikker på varen: kør automatisk videre. Usikker: lad brugeren rette først.
-    if (!needsCheck(ident)) return runLocalPriceAndWrite();
+    if (!needsCheck(ident)) return runLocalPriceAndWrite(state.visualRequested);
     go('confirm');
   } catch (e) { if (id === runId) fail(e); }
 }
@@ -1143,9 +1175,8 @@ function modelField(ident, hint) {
         const cur = String(ident[key] || '');
         if (prev && cur.includes(prev)) { ident[key] = cur.split(prev).join(next); const el = $('#' + id); if (el) el.value = ident[key]; }
       });
+      if (next !== prev) ident.webSpecs = [];
       ident.model = next; prev = next;
-      const visual = $('#visual-choice');
-      if (visual) visual.hidden = !!next.trim();
     } }),
     hint ? h('span', { class: 'hint' }, hint) : null);
 }
@@ -1156,7 +1187,7 @@ function viewConfirm() {
   if (!ident) return viewHome();
   const field = (id, label, value, key, hint) => h('div', { class: 'field' },
     h('label', { for: id }, label),
-    h('input', { type: 'text', id, value: value || '', oninput: (e) => { ident[key] = e.target.value; } }),
+    h('input', { type: 'text', id, value: value || '', oninput: (e) => { if (key === 'maerke') ident.webSpecs = []; ident[key] = e.target.value; } }),
     hint ? h('span', { class: 'hint' }, hint) : null);
   const questions = (ident.missing || []).map((q, i) => h('div', { class: 'field' },
     h('label', { for: `c-q${i}` }, q),
@@ -1178,9 +1209,7 @@ function viewConfirm() {
       ...questions,
       field('c-query', 'Søgeord (eBay)', ident.searchQuery, 'searchQuery'),
       field('c-query-da', 'Søgeord til manuelt opslag på DBA', ident.searchQueryDa, 'searchQueryDa'),
-      state.photos.length ? h('div', { id: 'visual-choice', hidden: !!ident.model },
-        h('label', { class: 'check' }, h('input', { type: 'checkbox', id: 'c-visual' }), 'Søg også efter visuelt lignende varer'),
-        h('p', { class: 'hint' }, 'Det første varefoto sendes til Google til billedkontrol og derefter til eBay, hvis det godkendes. Et billedmatch kan være en anden model.')) : null,
+      state.photos.length ? visualChoice('c-visual', state.visualRequested) : null,
       (ident.ocr && ident.ocr.text) || ident.labelText ? h('details', { class: 'comps' }, h('summary', {}, 'Tekst, robotten læste på billedet'), h('p', { class: 'hint', style: 'padding:0 16px 12px;white-space:pre-wrap' }, (ident.ocr && ident.ocr.text) || ident.labelText)) : null,
       h('button', { class: 'btn go', id: 'btn-confirm', onclick: () => {
         ident.vare = String(ident.vare || '').trim(); ident.model = String(ident.model || '').trim(); ident.maerke = String(ident.maerke || '').trim();
@@ -1189,7 +1218,7 @@ function viewConfirm() {
         ident.modelUnverified = false; // brugeren har set og godkendt modellen
         if (ident.fieldSource) ident.fieldSource.model = ident.model ? (ident.fieldSource.model === 'label' ? 'label' : 'user') : 'none';
         ident.soegeord = [ident.searchQuery, ident.searchQueryDa].filter(Boolean); // sky-prissøgningen bruger de godkendte søgeord
-        const allowVisual = !ident.model && !!$('#c-visual')?.checked;
+        const allowVisual = !!$('#c-visual')?.checked;
         if (isLocal()) runLocalPriceAndWrite(allowVisual); else { state.pendingIdent = null; runCloudContinue(ident, undefined, allowVisual); }
       } }, 'Find pris og skriv annonce')),
   ];
@@ -1320,6 +1349,7 @@ function viewResult() {
       state.photosFor = null;
       state.stand = r.stand || '';
       state.notes = '';
+      state.visualRequested = false;
       go('confirm');
     } }, 'Forkert vare? Ret og søg igen'));
   }
@@ -1385,6 +1415,9 @@ function viewResult() {
   }
   if (r.nypris) out.push(h('p', { class: 'stats' }, `Ny pris: ca. ${fmt(r.nypris.pris)} ${r.nypris.valuta || ''}${r.nypris.kilde ? ' hos ' + r.nypris.kilde : ''}.`));
   if (r.note && r.stats) out.push(h('p', { class: 'stats' }, r.note));
+  if (r.ident.webSpecs?.length) out.push(h('details', { class: 'comps' }, h('summary', {}, 'Produktdata med kilder'),
+    h('ul', {}, r.ident.webSpecs.map(({ name, value, sources }) => h('li', {}, `${name}: ${value} · `,
+      sources.map((url, i) => h('a', { href: url, target: '_blank', rel: 'noopener noreferrer' }, `Kilde ${i + 1} `)))))));
 
   if (r.comps.length) {
     out.push(h('details', { class: 'comps' }, h('summary', {}, `Se de ${r.comps.length} sammenligninger`),
@@ -1394,7 +1427,7 @@ function viewResult() {
           h('span', { class: 'comp-title' }, c.url ? h('a', { href: c.url, target: '_blank', rel: 'noopener' }, c.titel || c.kilde) : (c.titel || c.kilde)),
           h('span', { class: 'comp-price' }, `${fmt(c.pris)} ${c.valuta}`),
           h('span', { class: 'comp-meta' }, [c.kilde, c.type, c.stand,
-            c.match === 'visual' || c.visual ? 'Billedmatch' : c.match === 'similar' ? 'Lignende vare' : '',
+            c.google ? 'Google fandt billedet' : c.match === 'visual' || c.visual ? 'Billedmatch' : c.match === 'similar' ? 'Lignende vare' : '',
             c.checkedAt ? 'Tjekket ' + new Date(c.checkedAt).toLocaleDateString('da-DK') : '',
             dkk ? `ca. ${fmt(dkk)} kr.` : ''].filter(Boolean).join(' · ')));
       }))));

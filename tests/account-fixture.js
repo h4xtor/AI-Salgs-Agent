@@ -25,7 +25,7 @@ function installAccountFixture({ onboarded = true } = {}) {
       if (path === '/v1/app-session') return reply({ active: true }, method === 'DELETE' ? 204 : 200);
       if (path === '/v1/listings/check') return reply({ allowed: !window.__moderationStatus,
         error: window.__moderationStatus === 422 ? 'restricted_image' : undefined }, window.__moderationStatus || 200);
-      if (path === '/v1/listings/visual') return reply({ comps: window.__visualResults || [] }, window.__visualStatus || 200);
+      if (path === '/v1/listings/visual') return reply({ comps: window.__visualResults || [], specs: window.__visualSpecs || [] }, window.__visualStatus || 200);
       if (path === '/v1/listings/prices') {
         if (window.__priceOutage) return reply({}, 503);
         return reply({ comps: await window.__priceFixture?.(data) || [] });

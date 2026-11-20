@@ -392,6 +392,24 @@ function mockScript({ ident, listing, ebay, dba, mode, downloaded, ocr }) {
   ok(true, 'godkendt foto går videre til salgssiden');
   await t.ctx.close();
 
+  t = await mk({ downloaded: true, auto: true, ocr: LABEL });
+  await t.page.evaluate(() => {
+    window.__visualSpecs = [{ name: 'Mærkeeffekt', value: '750 w', sources: [
+      'https://www.ebay.de/itm/123456789001', 'https://www.ebay.de/itm/123456789002',
+    ] }];
+  });
+  await addPhoto(t.page);
+  await t.page.check('#home-visual');
+  await t.page.click('#btn-run');
+  await t.page.waitForSelector('#price-input');
+  ok(await t.page.evaluate(() => window.__accountCalls.some((r) => r.path === '/v1/listings/visual' && r.data.model === 'AT-FS750/48')),
+    'kan billedsøge efter en OCR-bekræftet model');
+  ok(await t.page.evaluate(() => window.__calls.some((call) => !call.n && call.prompt.includes('Mærkeeffekt: 750 w'))),
+    'kildevalideret specifikation udfylder annoncegrundlaget');
+  ok((await t.page.inputValue('#l-desc')).includes('Rated power: 750 w'), 'det færdige udkast indeholder den tjekkede specifikation');
+  ok(await t.page.locator('summary', { hasText: 'Produktdata med kilder' }).count() === 1, 'kan åbne kilderne til specifikationen');
+  await t.ctx.close();
+
   console.log(`\nResultat: ${pass} bestået, ${fail} fejlet`);
   await browser.close(); server.close(); process.exit(fail ? 1 : 0);
 })().catch((e) => { console.error('TESTFEJL', e); process.exit(2); });

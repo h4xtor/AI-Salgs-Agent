@@ -1,14 +1,14 @@
-# AI Salgs Agent
+# Salgsassistent
 
-Tag et billede af en vare. Appen finder ud af, hvad det er, søger priser og skriver en færdig annonce.
+Tag et varefoto. Salgsassistent læser mærkaten, foreslår en pris med kilder og skriver et kort annonceudkast. Åbn din salgsside, tjek udkastet og udgiv selv.
 
-Status: version 2.5.1 (Android). Ikke testet på en rigtig telefon endnu.
+Testudgaven **aisalg test** kan installeres ved siden af Salgsrobot. Den kræver en tilkoblet testserver til app-login og online opslag.
 
 ## Sådan genkendes en vare (2.5)
-1. **Tekstlæser** (Google ML Kit, offline på telefonen) læser al tekst på billederne i høj opløsning: mærkater, typeskilte, vaskemærker.
-2. **AI-model** (lokal Gemma 4 E4B, eller sky-model med egen nøgle) ser billederne, et skarpt udsnit af mærkaten og den læste tekst.
-3. **Krydstjek** i `www/ocr.js`: et modelnummer tæller kun som bekræftet, hvis det står i den læste tekst. Én tegnfejl rettes til mærkatens stavemåde. Står nummeret der ikke, stopper appen og beder brugeren tjekke det eller tage et nærbillede. Appen kører aldrig videre med et ubekræftet modelnummer.
-4. Fælles dataformat: `docs/schemas/identification.schema.json`. Testsæt-format til blind modelsammenligning: `tests/eval/manifest.example.json`.
+1. **Konto og lokal AI.** Målet for loginopsætningen er eksisterende Google-, Apple- eller Microsoft-konti via den valgte loginudbyder. E-mailregistrering, e-mail-links og anonym adgang skal være slået fra hos udbyderen. Første gang vælger du den gratis Gemma E2B eller E4B til engangsdownload i appen.
+2. **Foto og mærkat.** Tekstlæseren og den lokale AI undersøger varefoto og modelnummer. Ved tvivl kan du rette oplysningerne, tage et nærbillede eller fortsætte med ukendt model.
+3. **Krydstjek.** Du kan slå billedsøgning til med eller uden et modelnummer. Det første foto sendes først til billedkontrol. Derefter kan den officielle Google Cloud Vision-tjeneste og eBay bruges til søgningen. Matchende tekniske specifikationer kan tilføjes udkastet, når mærke og model er bekræftet, to forskellige sælgere angiver samme strukturerede værdi, og Google genfinder billedet hos en af dem. Stand, tilbehør og størrelse på dit eksemplar kommer fra dine oplysninger eller fotos.
+4. **Pris og udgivelse.** Udkastet viser annoncer med aktuelle udbudspriser. Du logger selv ind hos markedspladsen, kontrollerer udkastet og udgiver. Det er adskilt fra dit Salgsassistent-login.
 
 ## Mapper
 - `www/` – selve appen (skærme, prisregning, prissøgning)
@@ -20,5 +20,7 @@ Status: version 2.5.1 (Android). Ikke testet på en rigtig telefon endnu.
 1. `npm install`
 2. `npx cap sync android`
 3. `cd android && ./gradlew assembleDebug`
+
+Til den separate testudgave bruges `assembleDebug -PsalgsPreview=true`. Brug Android Studios Device Manager eller den eksisterende emulator `haxi34` på Windows. Emulatoren kan bruges til at installere APK’en og se skærmene. Kamera og de lokale modellers ydelse afprøves også på en fysisk telefon.
 
 Kør `npm ci`, `npx playwright install chromium` og `npm test` fra roden. Se [login, priskilder, billedkontrol og aisalg test](docs/SECURE-SMART-LISTINGS.md) for backend- og Android-opsætning.

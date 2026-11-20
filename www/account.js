@@ -24,7 +24,8 @@
     try {
       response = fixture ? await fixture.request({ path, method, data, headers }) :
         await cap.CapacitorHttp.request({ url: origin + path, method, headers, data,
-          disableRedirects: true, connectTimeout: 6000, readTimeout: 22000, responseType: 'json' });
+          disableRedirects: true, connectTimeout: 6000,
+          readTimeout: path === '/v1/listings/visual' ? 32000 : 22000, responseType: 'json' });
     } catch {
       throw new Error('Der er ingen forbindelse til Salgsassistent lige nu.');
     }

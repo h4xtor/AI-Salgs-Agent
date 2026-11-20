@@ -1,4 +1,5 @@
 import { Buffer } from 'node:buffer';
+import { corroboratedSpecs, matchingWebListings } from './product-evidence.mjs';
 
 const fold = (s) => String(s ?? '').normalize('NFKD').replace(/\p{M}/gu, '').toLowerCase();
 const words = (s) => fold(s).match(/[a-z0-9]+/g) ?? [];
@@ -71,7 +72,7 @@ async function fetchJson(fetcher, url, options, timeout) {
   return res.json();
 }
 
-export function createListingProviders({ ebayId, ebaySecret, ebayEnvironment, moderationKey, moderationModel, fetcher = fetch }) {
+export function createListingProviders({ ebayId, ebaySecret, ebayEnvironment, moderationKey, moderationModel, googleVisionKey, fetcher = fetch }) {
   if (moderationKey && !/^gemini-[a-z0-9.-]+$/.test(moderationModel ?? '')) throw new Error('invalid moderation model');
   let token, tokenRequest;
   const host = ebayEnvironment === 'sandbox' ? 'https://api.sandbox.ebay.com' : 'https://api.ebay.com';
@@ -92,6 +93,35 @@ export function createListingProviders({ ebayId, ebaySecret, ebayEnvironment, mo
   }
 
   return {
+    async visual(input, image) {
+      const google = googleVisionKey ? fetchJson(fetcher, 'https://vision.googleapis.com/v1/images:annotate', {
+        method: 'POST', headers: { 'x-goog-api-key': googleVisionKey, 'content-type': 'application/json' },
+        body: JSON.stringify({ requests: [{
+          image: { content: image.toString('base64') }, features: [{ type: 'WEB_DETECTION', maxResults: 20 }],
+        }] }),
+      }, 4500).then((result) => {
+        if (result.responses?.[0]?.error || !result.responses?.[0]?.webDetection) throw new Error('web detection unavailable');
+        return matchingWebListings(result.responses[0].webDetection);
+      }) : Promise.resolve(null);
+      const [price, web] = await Promise.allSettled([this.search(input, { image }), google]);
+      const ids = web.status === 'fulfilled' ? web.value : null;
+      if (price.status === 'rejected' && !ids) throw price.reason;
+      const comps = (price.status === 'fulfilled' ? price.value : []).map((item) => ({ ...item, google: ids?.has(item.id) || false }));
+      const selected = ids?.size && input.model && input.brand && ['electronics', 'tool'].includes(input.itemType)
+        ? comps.filter((item) => !item.sandbox && item.match === 'model').sort((a, b) => Number(b.google) - Number(a.google)).slice(0, 3)
+        : [];
+      let specs = [];
+      if (selected.length >= 2 && selected[0].google) {
+        const access = await ebayToken();
+        const headers = { 'x-ebay-c-marketplace-id': 'EBAY_DE', authorization: 'Bearer ' + access };
+        const details = await Promise.allSettled(selected.map(async (listing) => ({
+          listing,
+          detail: await fetchJson(fetcher, host + '/buy/browse/v1/item/' + encodeURIComponent('v1|' + listing.id + '|0'), { headers }, 2500),
+        })));
+        specs = corroboratedSpecs(input, details.filter((result) => result.status === 'fulfilled').map((result) => result.value), ids);
+      }
+      return { comps, specs, googleChecked: Boolean(ids) };
+    },
     async search(input, { image } = {}) {
       if (!ebayId || !ebaySecret || !['sandbox', 'approved-production'].includes(ebayEnvironment)) throw new Error('source unavailable');
       const url = new URL(host + '/buy/browse/v1/item_summary/' + (image ? 'search_by_image' : 'search'));

@@ -44,11 +44,11 @@ export function registerListingAssist(app, { mobile, assist, authenticate, reser
   });
 
   app.post('/v1/listings/visual', { ...imageOptions, schema: { body: body(['image', 'consent'], {
-    ...fields, model: { const: '' }, image, consent,
+    ...fields, image, consent,
   }) } }, async (request, reply) => {
     const { image: photo, consent: _consent, ...input } = request.body;
     const images = await checkedImages(request, reply, [photo]);
     if (!images) return reply;
-    return { comps: await assist.search(input, { image: images[0] }) };
+    return assist.visual(input, images[0]);
   });
 }

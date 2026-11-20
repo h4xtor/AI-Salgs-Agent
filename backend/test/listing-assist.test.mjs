@@ -50,7 +50,8 @@ test('unsafe or unavailable moderation prevents image search, publishing and sto
     store: { reserveUpload: async () => { stored++; } },
     assist: {
       moderate: async () => { if (moderation === 'unavailable') throw Error(); return moderation; },
-      search: async (_, params) => { if (params.image) sentToSearch++; return []; },
+      search: async () => [],
+      visual: async () => { sentToSearch++; return { comps: [], specs: [] }; },
     },
   });
   t.after(() => app.close());
@@ -58,7 +59,7 @@ test('unsafe or unavailable moderation prevents image search, publishing and sto
   const headers = { authorization: 'Bearer good' };
   const visual = (payload) => app.inject({ method: 'POST', url: '/v1/listings/visual', headers, payload });
   assert.equal((await visual({ image, itemType: 'shoes' })).statusCode, 400);
-  assert.equal((await visual({ image, model: 'A12', consent: true })).statusCode, 400);
+  assert.equal((await visual({ image, model: 'A12', consent: true })).statusCode, 422);
   assert.equal((await visual({ image, itemType: 'shoes', consent: true })).statusCode, 422);
   assert.equal((await app.inject({ method: 'POST', url: '/v1/listings/check', headers, payload: { images: [image], consent: true } })).statusCode, 422);
   assert.equal((await app.inject({ method: 'POST', url: '/v1/uploads', headers: { ...headers, 'content-type': 'image/jpeg', 'x-image-consent': '1' }, payload: photo })).statusCode, 422);
@@ -67,7 +68,7 @@ test('unsafe or unavailable moderation prevents image search, publishing and sto
   assert.equal(stored, 0);
   assert.equal(sentToSearch, 0);
   moderation = 'allowed';
-  assert.equal((await visual({ image, itemType: 'shoes', consent: true })).statusCode, 200);
+  assert.equal((await visual({ image, model: 'A12', consent: true })).statusCode, 200);
   assert.equal(sentToSearch, 1);
   const rate = await app.inject({ method: 'POST', url: '/v1/listings/prices', headers, payload: { query: 'Sony' } });
   assert.equal(rate.statusCode, 200);
