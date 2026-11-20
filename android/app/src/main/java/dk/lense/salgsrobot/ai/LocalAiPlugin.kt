@@ -350,6 +350,11 @@ class LocalAiPlugin : Plugin() {
         val title = call.getString("title") ?: "Salgsside"
         val allowed = listOf("https://www.ebay.com/", "https://www.dba.dk/", "https://www.guloggratis.dk/", "https://www.tradera.com/")
         if (allowed.none { url.startsWith(it) }) return call.reject("Siden er ikke tilladt")
+        val sellerHost = android.net.Uri.parse(url).host
+        val isSellerPage: (String?) -> Boolean = { target ->
+            val uri = android.net.Uri.parse(target ?: "")
+            uri.scheme == "https" && uri.host == sellerHost
+        }
         call.setKeepAlive(true)
         main.post {
             val act = activity as? androidx.appcompat.app.AppCompatActivity ?: return@post call.reject("Appen er ikke åben")
@@ -391,7 +396,8 @@ class LocalAiPlugin : Plugin() {
             web.settings.javaScriptCanOpenWindowsAutomatically = false
             // Vis siden som almindelig mobil-Chrome (nogle sider afviser app-browsere)
             web.settings.userAgentString = web.settings.userAgentString.replace("; wv", "").replace(Regex("Version/\\d+\\.\\d+ "), "")
-            val runFill = Runnable { if (script.isNotEmpty()) web.evaluateJavascript(script, null) }
+            // Udfyld aldrig formularer på eksterne login-, redirect- eller betalingsdomæner.
+            val runFill = Runnable { if (script.isNotEmpty() && isSellerPage(web.url)) web.evaluateJavascript(script, null) }
             web.webViewClient = object : WebViewClient() {
                 override fun shouldOverrideUrlLoading(view: WebView, request: WebResourceRequest): Boolean {
                     val u = request.url.toString()
@@ -406,7 +412,12 @@ class LocalAiPlugin : Plugin() {
             container.addView(bar, android.widget.LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT))
             container.addView(web, android.widget.LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, 0, 1f))
             close.setOnClickListener { closePublisher(true) }
-            refill.setOnClickListener { web.evaluateJavascript("window.__saState=null;window.__saRunning=false;", null); runFill.run() }
+            refill.setOnClickListener {
+                if (isSellerPage(web.url)) {
+                    web.evaluateJavascript("window.__saState=null;window.__saRunning=false;", null)
+                    runFill.run()
+                }
+            }
             val root = act.findViewById<ViewGroup>(android.R.id.content)
             root.addView(container, FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT))
             publisherView = container
