@@ -467,7 +467,7 @@ function viewHome() {
   if (needsKey && isLocal()) {
     body.append(h('div', { class: 'notice warn' },
       h('strong', {}, local.downloading ? 'AI-modellen hentes' : 'Hent AI-modellen for at starte'),
-      h('span', {}, `Første gang: Vælg en af de to gratis AI-modeller og hent den på wifi (${gb(currentModel().size)}). Den bruges kun inde i denne app og får ikke adgang til andre apps eller filer. `),
+      h('span', {}, `Første gang: Vælg en af de to gratis AI-modeller og hent den på wifi (${gb(currentModel().size)}). Modellen gemmes kun i appen og analyserer de varebilleder, du selv vælger. `),
       h('button', { class: 'btn small quiet', id: 'btn-open-model', style: 'margin-top:10px', onclick: () => openModelScreen('home') }, local.downloading ? 'Se download' : 'Hent AI-model')));
   } else if (needsKey) {
     body.append(h('div', { class: 'notice warn' },
@@ -1187,6 +1187,8 @@ function viewResult() {
   if (isLocal() && localAi()) {
     out.push(h('button', { class: 'btn quiet small', id: 'btn-fix', style: 'margin-top:10px', onclick: () => { state.pendingIdent = r.ident; if (!state.photos.length) state.photos = (r.thumbs || []).map((t) => ({ dataUrl: t, thumb: t })); go('confirm'); } }, 'Forkert vare? Ret og søg igen'));
   }
+  if (!r.ident.model) out.push(h('p', { class: 'hint', style: 'margin-top:10px' }, 'Intet modelnummer fundet. Robotten søger efter lignende varer ud fra mærke og type. Tjek pris og detaljer før udgivelse.'));
+
   if (r.ident.sikkerhed && r.ident.sikkerhed < 0.6) {
     out.push(h('div', { class: 'notice warn', style: 'margin-top:12px' },
       h('strong', {}, 'Robotten er usikker på varen'),
