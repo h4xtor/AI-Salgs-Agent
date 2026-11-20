@@ -11,7 +11,7 @@
   ]);
   const BLOCKED_CATEGORIES = new Set([
     'firearm', 'weapon', 'ammunition', 'explosive', 'illegal_drugs',
-    'explicit_sexual', 'sexual_abuse', 'minor_sexual', 'pornography', 'illegal'
+    'explicit_sexual', 'sexual_content', 'adult_explicit', 'sexual_abuse', 'minor_sexual', 'pornography', 'illegal', 'other_restricted', 'illicit_drugs', 'illegal_drug'
   ]);
   const WEAPONS = /\b(?:pistol(?:er)?|revolver(?:e)?|skydevåben|riffel|rifle|gevær(?:er)?|handgun|firearm|ammunition|patroner|håndgranat|hand grenade)\b/i;
   const DRUGS = /\b(?:kokain|cocaine|heroin|cannabis|marihuana|marijuana|hashish|amfetamin|amphetamine|metamfetamin|methamphetamine|ecstasy|mdma|lsd|narkotika|illicit drugs?)\b/i;
