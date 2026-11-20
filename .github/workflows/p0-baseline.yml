@@ -23,7 +23,8 @@ jobs:
       - run: npm audit --audit-level=high
       - run: npx --no-install playwright install --with-deps chromium
       - run: npm test
-      - run: node --test tests/eval/score.test.js
+      - run: node --test tests/eval/score.test.js tests/eval/from-app.test.js
+      - run: node tests/lokal-flow/ocr-unit.js
       - run: npm ci --prefix backend
       - run: node --test backend/test-browser/admin.mjs
         env:
@@ -58,7 +59,15 @@ jobs:
       - run: npx --no-install cap sync android
       - name: Android unit tests and debug build
         working-directory: android
-        run: ./gradlew --no-daemon :app:testDebugUnitTest :app:assembleDebug
+        env:
+          TEST_API_ORIGIN: ${{ vars.SALGS_TEST_API_ORIGIN }}
+        run: ./gradlew --no-daemon :app:testDebugUnitTest :app:assembleDebug -PsalgsPreview=true "-PsalgsApiOrigin=$TEST_API_ORIGIN"
+      - uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f # v6
+        with:
+          name: aisalg-test
+          path: android/app/build/outputs/apk/debug/app-debug.apk
+          if-no-files-found: error
+          retention-days: 7
       - uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f # v6
         if: always()
         with:

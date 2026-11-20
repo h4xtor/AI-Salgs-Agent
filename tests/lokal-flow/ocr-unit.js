@@ -1,4 +1,4 @@
-const O = require('/home/claude/salgsrobot/www/ocr.js');
+const O = require('../../www/ocr.js');
 let pass = 0, fail = 0; const ok = (c, m) => { if (c) { pass++; console.log('  ✓', m); } else { fail++; console.log('  ✗', m); } };
 const L = (...t) => t.map((text) => ({ text }));
 ok(O.findCode('AT-FS750/48', L('Allied Telesis', 'Model: AT-FS750/48')).status === 'exact', 'eksakt modelnummer fundet');

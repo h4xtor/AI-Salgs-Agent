@@ -1,12 +1,16 @@
 const { chromium } = require('playwright');
 const path = require('node:path');
 const { serveApp } = require('../browser');
+const { installAccountFixture, signInFixture } = require('../account-fixture');
 const { serveMock } = require('./mock');
 const { makeImages } = require('./mkimg');
 let API;
 let pass = 0, fail = 0;
 const ok = (c, msg) => { if (c) { pass++; console.log('  ✓', msg); } else { fail++; console.log('  ✗ FEJL:', msg); } };
-const setMode = (page, m) => page.evaluate(([u, m]) => fetch(u + '/__mode', { method: 'POST', body: JSON.stringify(m) }), [API, m]);
+const setMode = (page, m) => page.evaluate(([u, m]) => {
+  window.__priceOutage = m.fail === 'research';
+  return fetch(u + '/__mode', { method: 'POST', body: JSON.stringify(m) });
+}, [API, m]);
 const getLog = async (page) => (await (await fetch(API + '/__log')).json());
 
 (async () => {
@@ -21,9 +25,20 @@ const getLog = async (page) => (await (await fetch(API + '/__log')).json());
     const errors = [];
     page.on('pageerror', (e) => errors.push(e.message));
     page.on('console', (m) => { if (m.type() === 'error') errors.push(m.text() + ' @ ' + JSON.stringify(m.location())); });
+    page.on('dialog', (d) => d.accept());
     seed = seed || { provider: 'anthropic' };
     if (seed) await page.addInitScript((s) => { if (!localStorage.getItem('sr.settings')) localStorage.setItem('sr.settings', JSON.stringify(s)); }, seed);
+    await page.addInitScript(installAccountFixture);
+    await page.addInitScript(() => {
+      window.__priceFixture = ({ model }) => [100, 110, 120, 135, 40].map((price, i) => ({
+        id: 'price-' + i, match: 'model', kilde: 'eBay DE', titel: model + ' #' + i,
+        pris: price, valuta: 'USD', url: 'https://www.ebay.de/itm/12345678900' + i,
+        type: 'udbudt', stand: i < 3 ? 'ny' : 'brugt', checkedAt: new Date().toISOString(),
+      }));
+    });
     await page.goto(web.url);
+    await signInFixture(page);
+    await page.waitForSelector('#btn-camera');
     return { ctx, page, errors };
   };
   const seed = { provider: 'anthropic', anthropic: { key: 'test-key', model: 'claude-sonnet-5-5', baseUrl: API }, platforms: { ebay: true, dba: true, gul: true, tradera: true } };
@@ -52,7 +67,7 @@ const getLog = async (page) => (await (await fetch(API + '/__log')).json());
   console.log('\n[2b] Sky: svar og rettet model på tjek-skærmen bruges (Codex-review)');
   t = await mk(seed);
   await setMode(t.page, { missing: true });
-  await t.page.setInputFiles('#file-camera', '/home/claude/sr-test/img-a.jpg');
+  await t.page.setInputFiles('#file-camera', photoA);
   await t.page.waitForSelector('.shot');
   await t.page.click('#btn-run');
   await t.page.waitForSelector('#btn-confirm', { timeout: 20000 });
@@ -63,7 +78,7 @@ const getLog = async (page) => (await (await fetch(API + '/__log')).json());
   await t.page.waitForSelector('#price-input', { timeout: 20000 });
   const after = (await getLog()).slice(nLog);
   ok(after.some((e) => (e.userText || '').includes('48 porte, 1U')), 'brugerens svar kommer med i sky-annoncen');
-  ok(after.some((e) => e.tools && e.tools.length && (e.userText || '').includes('AT-FS750/48-XX')), 'sky-prissøgningen bruger den rettede model');
+  ok(await t.page.evaluate(() => window.__accountCalls.some((call) => call.path === '/v1/listings/prices' && call.data.model === 'AT-FS750/48-XX')), 'prisopslaget bruger den rettede model');
   ok(!after.some((e) => e.tools && e.tools.length && /AT-FS750\/48 sold/.test(e.userText || '')), 'de gamle søgeord sendes ikke længere');
   await setMode(t.page, {});
   ok(t.errors.length === 0, 'ingen JS-fejl');
@@ -87,17 +102,17 @@ const getLog = async (page) => (await (await fetch(API + '/__log')).json());
   ok((await t.page.textContent('.item-name')).includes('AT-FS750/48'), 'varen genkendes');
   ok(await t.page.inputValue('#price-input') === '730', 'startpris = 730 kr (normalt salg = midtpris 726): ' + await t.page.inputValue('#price-input'));
   const stats = await t.page.textContent('.stats');
-  ok(stats.includes('af 3 solgte') && stats.includes('726'), 'viser midtpris 726 af 3 solgte: ' + stats.trim());
-  ok(await t.page.locator('details.comps li').count() === 6 - 1, '5 gyldige sammenligninger (ugyldig pris frafiltreret)');
+  ok(stats.includes('af 3 annoncer') && stats.includes('726'), 'viser midtpris 726 af 3 aktuelle annoncer: ' + stats.trim());
+  ok(await t.page.locator('details.comps li').count() === 5, '5 sammenligninger fra prisopslaget kan inspiceres');
   ok((await t.page.textContent('#panel-price')).includes('Pris: 110 USD'), 'eBay-pris 110 USD: ' + (await t.page.textContent('#panel-price')));
   ok((await t.page.textContent('#panel-price')).includes('bud fra ca. 100 USD') && !(await t.page.textContent('#panel-price')).includes('null'), 'eBay-minimumsbud 110 USD, ingen "null"-tekst');
   ok(await t.page.inputValue('#l-title') .then(v => v.startsWith('Allied Telesis AT-FS750/48')), 'eBay-overskrift udfyldt');
   const lg = await getLog();
   const lastAnth = lg.filter(l => l.url === '/v1/messages');
   const flow = lg.slice(logBefore).filter(l => l.url === '/v1/messages');
-  ok(flow.length === 3, 'præcis tre AI-kald i flowet: syn, priser, annoncer (' + flow.length + ')');
+  ok(flow.length === 2, 'to AI-kald til syn og annoncetekst (' + flow.length + ')');
   ok(flow[0].images === 2 && flow[0].imgOk, 'billederne sendes som JPEG base64 til visionskaldet');
-  ok(flow.some(l => (l.tools || []).includes('web_search_20250305')), 'prissøgningen bruger web_search-værktøjet');
+  ok(await t.page.evaluate(() => window.__accountCalls.some((call) => call.path === '/v1/listings/prices')), 'prissøgning går direkte gennem den godkendte backend');
   ok(flow[0].headers.ver === '2023-06-01' && flow[0].headers.dangerous === 'true' && flow[0].model === 'claude-sonnet-5-5', 'rigtige headers og model');
 
   console.log('\n[4] Prisskilt og faner');
@@ -126,6 +141,7 @@ const getLog = async (page) => (await (await fetch(API + '/__log')).json());
 
   console.log('\n[5] Historik overlever genstart');
   await t.page.reload();
+  await signInFixture(t.page);
   ok(await t.page.locator('.hist-item').count() === 1, 'seneste vare ligger i historikken');
   ok((await t.page.textContent('.hist-price')).includes('999'), 'gemt pris (ændret) huskes: ' + (await t.page.textContent('.hist-price')));
   await t.page.click('.hist-item');
@@ -134,15 +150,15 @@ const getLog = async (page) => (await (await fetch(API + '/__log')).json());
   ok(t.errors.length === 0, 'ingen JS-fejl i konsollen' + (t.errors.length ? ': ' + t.errors.join(' | ') : ''));
   await t.ctx.close();
 
-  console.log('\n[6] pause_turn (lang websøgning)');
+  console.log('\n[6] Sikkerhedskontrol før sky-AI');
   t = await mk(seed);
-  await setMode(t.page, { pause: true });
+  await t.page.evaluate(() => { window.__moderationStatus = 422; });
+  const beforeModeration = (await getLog()).length;
   await t.page.setInputFiles('#file-camera', photoA);
   await t.page.waitForSelector('.shot');
   await t.page.click('#btn-run');
-  await t.page.waitForSelector('#price-input', { timeout: 20000 });
-  ok(await t.page.inputValue('#price-input') !== '', 'resultat kommer, også når søgningen skal fortsættes');
-  ok((await getLog()).some(l => l.result === 'pause'), 'pause_turn blev ramt og fortsat');
+  await t.page.waitForSelector('text=Billedet blev afvist af sikkerhedskontrollen');
+  ok((await getLog()).length === beforeModeration, 'afvist billede sendes ikke til sky-AI');
   await setMode(t.page, {});
   await t.ctx.close();
 
@@ -198,7 +214,7 @@ const getLog = async (page) => (await (await fetch(API + '/__log')).json());
   await t.page.waitForSelector('#price-input', { timeout: 20000 });
   ok(await t.page.inputValue('#price-input') !== '', 'resultat via chat/completions');
   const oa = (await getLog()).filter(l => l.url === '/v1/chat/completions');
-  ok(oa.length >= 3 && oa[0].headers.auth === 'Bearer or-key' && oa[0].images === 1, 'Bearer-nøgle og billede sendt i image_url-format');
+  ok(oa.length >= 2 && oa[0].headers.auth === 'Bearer or-key' && oa[0].images === 1, 'Bearer-nøgle og billede sendt i image_url-format');
   ok(await t.page.locator('.tabs button').count() === 1, 'kun valgte sider får faner (kun eBay)');
   await t.ctx.close();
 

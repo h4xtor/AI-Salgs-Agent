@@ -1,6 +1,6 @@
 # Salgsassistent backend · PR2
 
-Et Fastify/Node 24 API med Postgres og et privat S3-kompatibelt lager. Android-klienten har endnu ingen produktionsintegration med API'et. Lokale indstillinger, annoncer og fotos overføres derfor først ved den særskilte klientintegration.
+Et Fastify/Node 24 API med Postgres og et privat S3-kompatibelt lager. Android bruger backend til login, prisopslag og den billedkontrol eller billedsøgning, brugeren accepterer. Klientens annoncehistorik og kladder ligger på enheden. Se [opsætning for Android og det nye salgsflow](../docs/SECURE-SMART-LISTINGS.md).
 
 ## Lokal opsætning og test
 

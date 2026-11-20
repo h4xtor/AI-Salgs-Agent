@@ -1,0 +1,87 @@
+/* Browser login stays separate from the marketplace WebViews. */
+(() => {
+  const cap = window.capacitorExports;
+  const native = cap?.Capacitor?.isNativePlatform();
+  const plugin = native ? cap.registerPlugin('SalgsAccount') : null;
+  const fixture = native ? null : window.__SALGS_ACCOUNT_FIXTURE;
+  const encode = (bytes) => btoa(String.fromCharCode(...bytes)).replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/, '');
+  const idPattern = /^[A-Za-z0-9_-]{43}$/;
+  let origin, flow, session, timer;
+
+  function lock() {
+    clearTimeout(timer);
+    const wasActive = !!session;
+    session = null;
+    if (wasActive) window.dispatchEvent(new Event('salgs:locked'));
+  }
+
+  async function request(path, data, method = 'POST', authenticated = true) {
+    if (authenticated && !window.SalgsAccount.active) throw Object.assign(new Error('Log ind igen.'), { status: 401 });
+    const headers = { accept: 'application/json' };
+    if (data !== undefined) headers['content-type'] = 'application/json';
+    if (authenticated) headers.authorization = 'Bearer ' + session.token;
+    let response;
+    try {
+      response = fixture ? await fixture.request({ path, method, data, headers }) :
+        await cap.CapacitorHttp.request({ url: origin + path, method, headers, data,
+          disableRedirects: true, connectTimeout: 6000, readTimeout: 22000, responseType: 'json' });
+    } catch {
+      throw new Error('Der er ingen forbindelse til Salgsassistent lige nu.');
+    }
+    if (response.status === 401 && authenticated && headers.authorization === 'Bearer ' + session?.token) lock();
+    if (response.status < 200 || response.status >= 300) {
+      throw Object.assign(new Error('Salgsassistent kunne ikke gennemføre handlingen.'),
+        { status: response.status, code: response.data?.error });
+    }
+    return response.data;
+  }
+
+  window.SalgsAccount = {
+    get active() { return !!session && session.until > Date.now(); },
+    get id() { return this.active ? session.account : null; },
+    get pending() { return !!flow && flow.until > Date.now(); },
+    get pairing() { return this.pending ? flow.pairing : ''; },
+    async initialize() {
+      if (fixture) return true;
+      const configured = (await plugin?.configuration())?.origin;
+      const url = configured ? new URL(configured) : null;
+      if (!url || url.origin !== configured || url.protocol !== 'https:' || url.hostname === 'localhost') return false;
+      origin = url.origin;
+      return true;
+    },
+    async start() {
+      const verifier = encode(crypto.getRandomValues(new Uint8Array(32)));
+      const digest = await crypto.subtle.digest('SHA-256', new TextEncoder().encode(verifier));
+      const { id } = await request('/v1/app-login', { challenge: encode(new Uint8Array(digest)) }, 'POST', false);
+      if (!idPattern.test(id)) throw new Error('Login kunne ikke startes.');
+      const pairing = String(new DataView(digest).getUint32(0) % 1000000).padStart(6, '0');
+      flow = { id, verifier, pairing, until: Date.now() + 10 * 60 * 1000 };
+    },
+    async open() {
+      if (!this.pending) throw new Error('Login er udløbet. Start igen.');
+      await (fixture || plugin).openLogin({ id: flow.id });
+    },
+    async finish() {
+      if (!this.pending) throw new Error('Login er udløbet. Start igen.');
+      const { id, verifier } = flow;
+      const data = await request('/v1/app-login/exchange', { id, verifier }, 'POST', false);
+      if (!/^mob_[A-Za-z0-9_-]{43}$/.test(data.token) || !/^a:[a-f0-9]{64}$/.test(data.account) ||
+          !Number.isSafeInteger(data.expiresIn) || data.expiresIn < 1 || data.expiresIn > 28800) throw new Error('Login kunne ikke verificeres.');
+      flow = null;
+      session = { token: data.token, account: data.account, until: Date.now() + data.expiresIn * 1000 };
+      timer = setTimeout(lock, data.expiresIn * 1000);
+      return data.account;
+    },
+    async check() {
+      const data = await request('/v1/app-session', undefined, 'GET');
+      if (data?.active !== true) throw new Error('Login kunne ikke verificeres.');
+    },
+    async logout() {
+      const revocation = request('/v1/app-session', undefined, 'DELETE');
+      flow = null;
+      lock();
+      await revocation;
+    },
+    request,
+  };
+})();

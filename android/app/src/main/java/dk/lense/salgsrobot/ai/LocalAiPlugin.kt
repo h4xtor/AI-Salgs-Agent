@@ -12,9 +12,12 @@ import android.view.View
 import android.view.ViewGroup
 import android.view.WindowManager
 import android.webkit.WebResourceRequest
+import android.webkit.CookieManager
 import android.webkit.WebView
 import android.webkit.WebViewClient
 import android.widget.FrameLayout
+import androidx.webkit.WebViewCompat
+import androidx.webkit.WebViewFeature
 import com.getcapacitor.JSObject
 import com.getcapacitor.Plugin
 import com.getcapacitor.PluginCall
@@ -339,6 +342,7 @@ class LocalAiPlugin : Plugin() {
     // ---------------- salgsside-vindue ----------------
     private var publisherView: View? = null
     private var publisherWeb: WebView? = null
+    private var publisherCookies: CookieManager? = null
     private var publisherCall: PluginCall? = null
     private var backCallback: androidx.activity.OnBackPressedCallback? = null
 
@@ -348,17 +352,28 @@ class LocalAiPlugin : Plugin() {
         val url = call.getString("url") ?: return call.reject("Mangler adresse")
         val script = call.getString("script") ?: ""
         val title = call.getString("title") ?: "Salgsside"
+        val account = call.getString("account")?.takeIf { it.matches(Regex("a:[a-f0-9]{64}")) }
+            ?: return call.reject("Log ind i appen først")
         val allowed = listOf("https://www.ebay.com/", "https://www.dba.dk/", "https://www.guloggratis.dk/", "https://www.tradera.com/")
         if (allowed.none { url.startsWith(it) }) return call.reject("Siden er ikke tilladt")
         val sellerHost = android.net.Uri.parse(url).host
         val isSellerPage: (String?) -> Boolean = { target ->
             val uri = android.net.Uri.parse(target ?: "")
-            uri.scheme == "https" && uri.host == sellerHost
+            uri.scheme == "https" && uri.host == sellerHost && (uri.port == -1 || uri.port == 443) && uri.userInfo == null
         }
         call.setKeepAlive(true)
         main.post {
             val act = activity as? androidx.appcompat.app.AppCompatActivity ?: return@post call.reject("Appen er ikke åben")
             closePublisher(false)
+            val multiProfile = WebViewFeature.isFeatureSupported(WebViewFeature.MULTI_PROFILE)
+            if (!multiProfile) {
+                val prefs = context.getSharedPreferences("marketplace_session", Context.MODE_PRIVATE)
+                val firstOwner = prefs.getString("owner", null)
+                if (firstOwner != null && firstOwner != account) {
+                    return@post call.reject("Opdatér Android System WebView for at bruge salgssider med en anden konto.")
+                }
+                if (firstOwner == null) prefs.edit().putString("owner", account).apply()
+            }
             publisherCall = call
             val density = act.resources.displayMetrics.density
             val dp = { v: Int -> (v * density).toInt() }
@@ -388,8 +403,12 @@ class LocalAiPlugin : Plugin() {
             val refill = barButton("Udfyld igen")
             bar.addView(close); bar.addView(label); bar.addView(refill)
             val web = WebView(act)
-            android.webkit.CookieManager.getInstance().setAcceptCookie(true)
-            android.webkit.CookieManager.getInstance().setAcceptThirdPartyCookies(web, true)
+            publisherCookies = if (multiProfile) {
+                WebViewCompat.setProfile(web, "market-" + account.substring(2))
+                WebViewCompat.getProfile(web).cookieManager
+            } else CookieManager.getInstance()
+            publisherCookies?.setAcceptCookie(true)
+            publisherCookies?.setAcceptThirdPartyCookies(web, true)
             web.settings.javaScriptEnabled = true
             web.settings.domStorageEnabled = true
             web.settings.setSupportMultipleWindows(false)
@@ -401,7 +420,7 @@ class LocalAiPlugin : Plugin() {
             web.webViewClient = object : WebViewClient() {
                 override fun shouldOverrideUrlLoading(view: WebView, request: WebResourceRequest): Boolean {
                     val u = request.url.toString()
-                    return !(u.startsWith("https://") || u.startsWith("http://"))
+                    return !u.startsWith("https://")
                 }
                 override fun onPageFinished(view: WebView, finishedUrl: String) {
                     main.removeCallbacks(runFill)
@@ -434,9 +453,10 @@ class LocalAiPlugin : Plugin() {
 
     private fun closePublisher(notify: Boolean) {
         backCallback?.remove(); backCallback = null
-        publisherWeb?.let { try { android.webkit.CookieManager.getInstance().flush(); it.stopLoading(); (it.parent as? ViewGroup)?.removeView(it); it.destroy() } catch (_: Throwable) {} }
+        publisherWeb?.let { try { publisherCookies?.flush(); it.stopLoading(); (it.parent as? ViewGroup)?.removeView(it); it.destroy() } catch (_: Throwable) {} }
         publisherView?.let { (it.parent as? ViewGroup)?.removeView(it) }
         publisherWeb = null; publisherView = null
+        publisherCookies = null
         publisherCall?.let { if (notify) it.resolve(JSObject().apply { put("closed", true) }); bridge.releaseCall(it) }
         publisherCall = null
     }
