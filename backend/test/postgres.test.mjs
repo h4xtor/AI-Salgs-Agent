@@ -5,6 +5,7 @@ import { test } from 'node:test';
 import pg from 'pg';
 import { createAdminStore } from '../admin-store.mjs';
 import { purgeOnePendingUpload } from '../maintenance.mjs';
+import { createMobileStore } from '../mobile-store.mjs';
 import { createStore } from '../store.mjs';
 
 const adminUrl = process.env.SALGS_TEST_DATABASE_URL;
@@ -32,6 +33,7 @@ test('Postgres enforces ownership, serializes idempotent jobs and protects lease
   await owner.query('SET search_path TO ' + tag);
   await owner.query(await readFile(new URL('../sql/001-baseline.sql', import.meta.url), 'utf8'));
   await owner.query(await readFile(new URL('../sql/002-owner-admin.sql', import.meta.url), 'utf8'));
+  await owner.query(await readFile(new URL('../sql/003-mobile-auth.sql', import.meta.url), 'utf8'));
   await owner.query('GRANT USAGE ON SCHEMA ' + tag + ' TO salgs_api, salgs_worker, salgs_cleanup, salgs_admin');
 
   await owner.query('RESET ROLE');
@@ -50,6 +52,32 @@ test('Postgres enforces ownership, serializes idempotent jobs and protects lease
   const store = createStore(pool, workerPool);
   try {
     await store.assertRuntime();
+    await t.test('app sessions, single-use handoffs and concurrent quotas work in Postgres', async () => {
+      const mobile = createMobileStore(pool);
+      const token = 'mob_' + 'B'.repeat(43);
+      const { createHash } = await import('node:crypto');
+      const hash = (value) => createHash('sha256').update(value).digest('base64url');
+      await mobile.create('flow', 'challenge');
+      assert.equal(await mobile.pending('flow'), 'challenge');
+      assert.equal(await mobile.start('flow', 'browser', { state: 'state', nonce: 'nonce' }), true);
+      assert.equal(await mobile.callback('state', 'wrong-browser'), undefined);
+      const callbacks = await Promise.all([mobile.callback('state', 'browser'), mobile.callback('state', 'browser')]);
+      assert.equal(callbacks.filter(Boolean).length, 1);
+      await mobile.accept('flow', alice);
+      assert.equal(await mobile.exchange('flow', 'wrong', hash(token)), undefined);
+      const exchanges = await Promise.all([mobile.exchange('flow', 'challenge', hash(token)), mobile.exchange('flow', 'challenge', hash(token))]);
+      assert.deepEqual(exchanges.filter(Boolean), [alice]);
+      assert.equal(await mobile.verify('Bearer ' + token), alice);
+      await assert.rejects(adminPool.query('SELECT * FROM mobile_sessions'), { code: '42501' });
+      const accepted = await Promise.all(Array.from({ length: 8 }, () => mobile.limit(alice, 'price', 3)));
+      assert.equal(accepted.filter(Boolean).length, 3);
+      await mobile.revoke('Bearer ' + token);
+      assert.equal(await mobile.verify('Bearer ' + token), undefined);
+      await mobile.create('expired', 'challenge');
+      await pool.query("UPDATE mobile_sign_in SET expires_at = now() WHERE id = 'expired'");
+      await mobile.clean();
+      assert.equal((await pool.query("SELECT 1 FROM mobile_sign_in WHERE id = 'expired'")).rowCount, 0);
+    });
     const file = await store.reserveUpload(alice, 'uploads/' + tag + '.jpg');
     const pending = await store.reserveUpload(alice, 'uploads/pending-' + tag + '.jpg');
     assert.equal(await store.createJob(alice, [pending], 'pending000'), null);

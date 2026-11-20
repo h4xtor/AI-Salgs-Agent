@@ -1,10 +1,13 @@
 import { createRemoteJWKSet } from 'jose';
-import { createAdminOidc } from './admin-oidc.mjs';
+import { createAdminOidc, createMobileOidc } from './admin-oidc.mjs';
 import { createAdminStore } from './admin-store.mjs';
 import { principalKey, registerAdmin } from './admin.mjs';
 import { createApp } from './app.mjs';
 import { accessTokenVerifier } from './auth.mjs';
 import { httpsUrl, objectConfig, privatePool, required } from './config.mjs';
+import { createListingProviders } from './listing-providers.mjs';
+import { createTurnstileCheck, registerMobileLogin } from './mobile-login.mjs';
+import { createMobileStore } from './mobile-store.mjs';
 import { createPrivateObjects } from './objects.mjs';
 import { createStore } from './store.mjs';
 
@@ -20,7 +23,32 @@ try {
   objects = createPrivateObjects(objectConfig());
   pool = privatePool('DATABASE_URL');
   const store = createStore(pool);
-  app = createApp({ verify, store, objects, trustProxy: process.env.TRUSTED_PROXY || false });
+  let mobile, assist, mobileLogin;
+  if (Object.keys(process.env).some((key) => key.startsWith('APP_LOGIN_'))) {
+    const publicUrl = httpsUrl('APP_LOGIN_ORIGIN');
+    if (publicUrl.pathname !== '/') throw new Error('app login needs a public HTTPS origin');
+    const appIssuer = required('APP_LOGIN_ISSUER');
+    httpsUrl('APP_LOGIN_ISSUER');
+    const clientId = required('APP_LOGIN_CLIENT_ID');
+    if (appIssuer === process.env.ADMIN_ISSUER && clientId === process.env.ADMIN_CLIENT_ID) throw new Error('separate admin and app clients');
+    const oidc = await createMobileOidc({ issuer: appIssuer, clientId, clientSecret: required('APP_LOGIN_CLIENT_SECRET'),
+      redirectUri: publicUrl.origin + '/app-login/callback' });
+    mobile = createMobileStore(pool);
+    await mobile.clean();
+    mobileLogin = { store: mobile, oidc, origin: publicUrl.origin, siteKey: required('APP_LOGIN_TURNSTILE_SITE_KEY'),
+      challengePassed: createTurnstileCheck({ secret: required('APP_LOGIN_TURNSTILE_SECRET'), hostname: publicUrl.hostname }) };
+    const { EBAY_APP_ID: ebayId, EBAY_APP_SECRET: ebaySecret, EBAY_ENVIRONMENT: ebayEnvironment,
+      IMAGE_MODERATION_KEY: moderationKey, IMAGE_MODERATION_MODEL: moderationModel } = process.env;
+    if ((ebayId || ebaySecret || ebayEnvironment) && !(ebayId && ebaySecret && ['sandbox', 'approved-production'].includes(ebayEnvironment)) ||
+        Boolean(moderationKey) !== Boolean(moderationModel)) throw new Error('invalid provider configuration');
+    assist = createListingProviders({ ebayId, ebaySecret, ebayEnvironment, moderationKey, moderationModel });
+  }
+  app = createApp({ verify, store, objects, mobile, assist, trustProxy: process.env.TRUSTED_PROXY || false });
+  if (mobileLogin) {
+    registerMobileLogin(app, mobileLogin);
+    const timer = setInterval(() => mobile.clean().catch(() => console.error('App session cleanup failed')), 600_000).unref();
+    app.addHook('onClose', async () => clearInterval(timer));
+  }
   await store.assertRuntime();
   if (Object.keys(process.env).some((key) => key.startsWith('ADMIN_'))) {
     httpsUrl('ADMIN_ISSUER');
