@@ -292,6 +292,8 @@ async function identify(images, ocr) {
   if (!j.condition_guess && j.stand_gaet) j.condition_guess = ({ ny: 'new', 'som ny': 'like new', brugt: 'used', slidt: 'worn', defekt: 'broken' })[j.stand_gaet] || '';
   if (j.sikkerhed && !j.confidence) j.confidence = j.sikkerhed;
   if (Array.isArray(j.soegeord) && !j.search_en) j.search_en = j.soegeord[0];
+  const safety = window.SaleGuard.check(j);
+  if (!safety.allowed) throw new ApiError('restricted', safety.message);
   if (!j.model && !j.product) throw new ApiError('parse', 'AI kunne ikke se, hvad varen er. Prøv et skarpere billede i godt lys, gerne med mærke eller etiket.');
   const ident = Ocr.verify(normalizeIdent(j, String(j.product || '').trim()), ocr);
   ident.soegeord = [ident.searchQuery, ident.searchQueryDa].filter(Boolean);
@@ -346,7 +348,7 @@ async function writeListings(ident) {
     maxTokens: 2500,
     system: 'Du skriver salgsannoncer for private sælgere. Skriv kun fakta, der står i oplysningerne. Opfind aldrig tilbehør, garanti, alder eller tilstand. Ingen overdrivelser og ingen udråbstegn i titlen. Svar kun med gyldig JSON.',
     text: `Skriv annoncer til disse sider: ${wanted.map((k) => PLATFORMS[k].name).join(', ')}.
-Oplysninger om varen: ${JSON.stringify({ vare: ident.vare, maerke: ident.maerke, model: ident.model, kategori: ident.kategori, fakta: [...(ident.data || []), ...answeredFacts(ident)] })}
+Oplysninger om varen: ${JSON.stringify({ vare: ident.vare, maerke: ident.maerke, model: ident.model, kategori: ident.kategori, fakta: window.SaleGuard.cleanFacts([...(ident.data || []), ...answeredFacts(ident)], ident.itemType) })}
 Stand: ${state.stand || ident.stand_gaet || 'ikke oplyst'}.
 Sælgerens noter (skal med, hvis relevante): ${state.notes || 'ingen'}.
 Fragt: ${SHIPPING[settings.shipping]}. Skriv det som en kort linje til sidst i beskrivelsen.
@@ -358,7 +360,7 @@ Svar med JSON, kun nøglerne ${wanted.join(', ')}:
   const j = extractJson(text);
   const out = {};
   for (const k of wanted) {
-    if (j[k] && j[k].titel) out[k] = { titel: String(j[k].titel), beskrivelse: String(j[k].beskrivelse || '') };
+    if (j[k] && j[k].titel) { const clean = window.SaleGuard.cleanListing(j[k], ident.itemType); out[k] = { titel: String(clean.titel), beskrivelse: String(clean.beskrivelse || '') }; }
   }
   if (!Object.keys(out).length) throw new ApiError('parse', 'Annoncerne kunne ikke læses. Prøv igen.');
   return out;
@@ -465,7 +467,7 @@ function viewHome() {
   if (needsKey && isLocal()) {
     body.append(h('div', { class: 'notice warn' },
       h('strong', {}, local.downloading ? 'AI-modellen hentes' : 'Hent AI-modellen for at starte'),
-      h('span', {}, `Robotten kører en AI-model direkte på telefonen. Den skal hentes én gang (${gb(currentModel().size)}, brug wifi). `),
+      h('span', {}, `Første gang: Vælg en af de to gratis AI-modeller og hent den på wifi (${gb(currentModel().size)}). Den bruges kun inde i denne app og får ikke adgang til andre apps eller filer. `),
       h('button', { class: 'btn small quiet', id: 'btn-open-model', style: 'margin-top:10px', onclick: () => openModelScreen('home') }, local.downloading ? 'Se download' : 'Hent AI-model')));
   } else if (needsKey) {
     body.append(h('div', { class: 'notice warn' },
@@ -473,6 +475,8 @@ function viewHome() {
       h('span', {}, 'Robotten bruger en AI-tjeneste til at se billedet og søge priser. '),
       h('button', { class: 'btn small quiet', style: 'margin-top:10px', onclick: () => go('settings') }, 'Åbn indstillinger')));
   }
+
+  if (needsKey && isLocal()) body.append(h('p', { class: 'hint' }, 'Sådan virker det: 1. Tag et billede. 2. Vælg salgsside og godkend annoncen. Første gang logger du ind på salgssiden som normalt. Robotten gemmer ikke brugernavn eller adgangskode; salgssiden kan huske login med cookies.'));
 
   if (!state.photos.length) {
     body.append(
@@ -818,11 +822,15 @@ async function identifyLocal(images, ocr) {
   let text = await ask1();
   let j;
   try { j = extractJson(text); } catch (e) { j = salvageJson(text); }
+  let safety = window.SaleGuard.check(j);
+  if (!safety.allowed) throw new ApiError('restricted', safety.message);
   if (!j.model && !j.product) {
     logError('identify-retry', new Error('Ulæseligt svar: ' + String(text).slice(0, 300)));
     text = await localAsk({ system: P.IDENTIFY_SYSTEM, images, prompt: P.identifyPrompt({ stand: state.stand, notes: state.notes, short: true, ocrText: extra.ocrText.slice(0, 500) }), maxTokens: 700, temperature: 0.1 });
     try { j = extractJson(text); } catch (e) { j = salvageJson(text); }
   }
+  safety = window.SaleGuard.check(j);
+  if (!safety.allowed) throw new ApiError('restricted', safety.message);
   if (!j.model && !j.product) { logError('identify', new Error('Ulæseligt svar: ' + String(text).slice(0, 300))); throw new ApiError('parse', 'AI kunne ikke se, hvad varen er. Prøv et skarpere billede i godt lys, gerne med mærke eller etiket.'); }
   const product = String(j.product || '').trim();
   return Ocr.verify(normalizeIdent(j, product), ocr);
@@ -861,6 +869,8 @@ function normalizeIdent(j, product) {
     vare: String(j.product_da || product || model).trim(),
     product: product || model,
     itemType: String(j.item_type || 'other').toLowerCase(),
+    listingAllowed: j.listing_allowed !== false,
+    safetyCategory: String(j.safety_category || 'none'),
     maerke: String(j.brand || '').trim(),
     model,
     kategori: String(j.category || ''),
@@ -871,7 +881,7 @@ function normalizeIdent(j, product) {
     weightKg: (Number(j.weight_kg) > 0 && Number(j.weight_kg) < 500) ? Number(j.weight_kg) : (TYPE_WEIGHT[String(j.item_type || 'other').toLowerCase()] ?? 2),
     searchQuery: searchEn,
     searchQueryDa: String(j.search_da || j.product_da || searchEn).trim(),
-    missing: (Array.isArray(j.missing) ? j.missing : []).map(String).filter(Boolean).slice(0, 3),
+    missing: window.SaleGuard.cleanFacts((Array.isArray(j.missing) ? j.missing : []).map(String).filter(Boolean), j.item_type).slice(0, 3),
     answers: {},
     soegeord: [],
     sikkerhed: Number(j.confidence) || 0,
@@ -918,7 +928,7 @@ async function writeListingsLocal(ident, seen) {
   const langs = platformLangs();
   if (!langs.length) return {};
   const answered = answeredFacts(ident);
-  const item = { type: ident.itemType, product: ident.product, brand: ident.maerke, model: ident.model, category: ident.kategori, facts: [...ident.data, ...answered] };
+  const item = { type: ident.itemType, product: ident.product, brand: ident.maerke, model: ident.model, category: ident.kategori, facts: window.SaleGuard.cleanFacts([...ident.data, ...answered], ident.itemType) };
   const text = await localAsk({
     system: P.LISTING_SYSTEM,
     prompt: P.listingPrompt({ item, notes: state.notes, langs, seen: seen || [] }),
@@ -929,7 +939,7 @@ async function writeListingsLocal(ident, seen) {
   const out = {};
   const map = { ebay: 'en', dba: 'da', gul: 'da', tradera: 'sv' };
   for (const [pf, l] of Object.entries(map)) {
-    if (settings.platforms[pf] && j[l] && (j[l].title || j[l].titel)) out[pf] = finishListing(j[l], l, stand);
+    if (settings.platforms[pf] && j[l] && (j[l].title || j[l].titel)) out[pf] = finishListing(window.SaleGuard.cleanListing(j[l], ident.itemType), l, stand);
   }
   if (!Object.keys(out).length) throw new ApiError('parse', 'Annoncerne kunne ikke læses. Prøv igen.');
   return out;
@@ -1073,6 +1083,9 @@ function viewModel() {
   const st = local.status;
   const out = [topBar({ left: h('button', { class: 'icon-btn', 'aria-label': 'Tilbage', onclick: () => go(state.backFromModel || 'home') }, icon('back'), 'Tilbage'), right: h('span', { class: 'bar-title' }, 'AI-model') })];
   const body = h('div', { class: 'stack' });
+  body.append(h('div', { class: 'notice' },
+    h('strong', {}, 'Gratis AI – kun i Salgsrobot'),
+    'Vælg hurtig eller grundig model. Den downloades én gang og gemmes i appens private lager. Den kan ikke læse dine andre apps. Varebilleder analyseres lokalt med den valgte model; prissøgning kræver internet.'));
   if (!localAi()) {
     body.append(h('div', { class: 'notice warn' }, h('strong', {}, 'Kun i appen'), 'Den lokale AI-model kan kun hentes og bruges i appen på telefonen.'));
     out.push(body); return out;
@@ -1111,11 +1124,12 @@ function viewError() {
   const e = state.error || new ApiError('unknown', 'Noget gik galt.');
   const needsSettings = ['auth', 'nokey', 'nomodel'].includes(e.kind);
   const needsModel = ['nomodelfile', 'loadfail'].includes(e.kind);
+  const restricted = e.kind === 'restricted';
   return [
     topBar({ title: 'Det lykkedes ikke', left: h('button', { class: 'icon-btn', 'aria-label': 'Tilbage', onclick: () => go('home') }, icon('back'), 'Tilbage') }),
     h('div', { class: 'stack' },
       h('div', { class: 'notice warn' }, h('strong', {}, 'Robotten stoppede'), e.message),
-      needsModel
+      restricted ? h('button', { class: 'btn go', onclick: () => { state.photos = []; saveDraft(); go('home'); } }, 'Tag billede af en anden vare') : needsModel
         ? h('button', { class: 'btn go', onclick: () => openModelScreen('home') }, 'Åbn AI-model')
         : needsSettings
           ? h('button', { class: 'btn go', onclick: () => go('settings') }, 'Åbn indstillinger')
@@ -1282,6 +1296,8 @@ function publishData(pf) {
 async function openPublisher(pf) {
   const r = state.result;
   if (!r || !r.listings[pf]) return;
+  const safety = window.SaleGuard.check({ ...r.ident, product: r.name });
+  if (!safety.allowed) { toast(safety.message); return; }
   if (r.ident.itemType === 'vehicle') { toast('Køretøjer udfyldes ikke automatisk endnu. Teksten er kopieret.'); try { await navigator.clipboard.writeText(`${r.listings[pf].titel}\n\n${r.listings[pf].beskrivelse}`); } catch (e) { /* ignorer */ } return; }
   if (!r.priceDkk) { toast('Skriv en pris på prisskiltet først.'); return; }
   const site = window.Publishers.SITES[pf === 'gul' ? 'gul' : pf];
@@ -1344,7 +1360,7 @@ function listingPanel(pf) {
       h('textarea', { id: 'l-desc', oninput: (e) => { l.beskrivelse = e.target.value; persistResult(); } }, l.beskrivelse)),
     h('button', { class: 'btn quiet', onclick: () => copy(l.beskrivelse, 'Beskrivelsen') }, icon('copy'), 'Kopiér beskrivelse'),
     h('button', { class: 'btn go', id: 'btn-publish', onclick: () => openPublisher(pf) }, icon('out'), `Lav opslaget på ${def.name}`),
-    h('p', { class: 'hint' }, 'Appen udfylder annoncen på siden. Du tjekker den og trykker selv på udgiv.'));
+    h('p', { class: 'hint' }, 'Første gang logger du selv ind på salgssiden. Appen gemmer ikke dine brugernavne eller adgangskoder; siden kan huske login med cookies. Du kontrollerer og udgiver selv annoncen.'));
 }
 
 async function regenerateListings() {
