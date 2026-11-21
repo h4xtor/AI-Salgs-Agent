@@ -28,7 +28,9 @@ function installAccountFixture({ onboarded = true } = {}) {
       if (path === '/v1/listings/visual') return reply({ comps: window.__visualResults || [], specs: window.__visualSpecs || [] }, window.__visualStatus || 200);
       if (path === '/v1/listings/prices') {
         if (window.__priceOutage) return reply({}, 503);
-        return reply({ comps: await window.__priceFixture?.(data) || [] });
+        const res = await window.__priceFixture?.(data);
+        if (res && Array.isArray(res.comps)) return reply(res);
+        return reply({ comps: res || [] });
       }
       return reply({}, 404);
     },

@@ -52,9 +52,9 @@ const getLog = async (page) => (await (await fetch(API + '/__log')).json());
 
   console.log('\n[2] Indstillinger via skærmen');
   await t.page.click('[aria-label="Indstillinger"]');
-  await t.page.fill('#s-key', 'abc-123');
+  await t.page.fill('#s-anthropic-key', 'abc-123');
   await t.page.locator('details >> text=Avanceret').click();
-  await t.page.fill('#s-base', API);
+  await t.page.fill('#s-openai-base', API);
   await t.page.screenshot({ path: path.join(__dirname, 'shots/02-settings.png'), fullPage: true });
   await t.page.click('#btn-test');
   await t.page.waitForSelector('#toast.show');
@@ -249,3 +249,4 @@ const getLog = async (page) => (await (await fetch(API + '/__log')).json());
   mock.server.close();
   process.exit(fail ? 1 : 0);
 })().catch((e) => { console.error('TESTFEJL', e); process.exit(2); });
+

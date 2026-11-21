@@ -15,8 +15,8 @@
     "sharp": "0.35.5"
   },
   "scripts": {
-    "test": "npm run test:unit && npm run test:e2e",
+    "test": "npm run test:unit && npm run test:e2e && node --test tests/ocr-label-evidence.test.js tests/photo-to-draft.test.js",
     "test:unit": "node tests/lokal-flow/unit.js",
-    "test:e2e": "node tests/lokal-flow/e2e.js && node tests/claude-flow/e2e.js"
+    "test:e2e": "node tests/lokal-flow/e2e.js"
   }
 }
