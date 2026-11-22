@@ -69,7 +69,8 @@ else {
 
 if ($CheckOnly) { Write-Host 'CheckOnly: nothing installed.'; exit 0 }
 
-$result = Invoke-Tool $adb @('-s', $Serial, 'install', '-r', $apkInfo.Path)
+# --user 0 targets the owner profile (works even when a secondary profile is the current user).
+$result = Invoke-Tool $adb @('-s', $Serial, 'install', '-r', '--user', '0', $apkInfo.Path)
 if ($result.ExitCode -ne 0 -or (($result.Output -join ' ') -notmatch '\bSuccess\b')) {
     throw "adb install failed: $($result.Output -join ' ')"
 }
