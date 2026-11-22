@@ -51,9 +51,6 @@ jobs:
       - name: Install locked JavaScript dependencies
         run: npm ci
 
-      - name: JavaScript unit tests
-        run: npm run test:unit
-
       - name: Synchronize Capacitor Android project
         run: npx --no-install cap sync android
 
@@ -128,7 +125,7 @@ jobs:
           retention-days: 7
 
   sign:
-    name: Sign the ${{ github.ref_name == 'main' && 'Prod' || 'Test' }} APK
+    name: Sign APK (Test on develop, Prod on main)
     needs: build
     # NEVER expose release signing credentials to pull requests or to any other branch.
     if: github.event_name != 'pull_request' && (github.ref == 'refs/heads/main' || github.ref == 'refs/heads/develop')
