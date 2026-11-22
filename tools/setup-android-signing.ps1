@@ -60,7 +60,25 @@ if (($repositoryInfo | ConvertFrom-Json).nameWithOwner -ne $Repository) {
 $secretNames = @("AISALG_KEYSTORE_FILE", "AISALG_KEYSTORE_PASSWORD", "AISALG_KEY_ALIAS", "AISALG_KEY_PASSWORD")
 $secretJson = & $gh secret list --repo $Repository --json name
 if ($LASTEXITCODE -ne 0) { throw "Cannot check existing GitHub Actions secrets." }
-$allSecretNames = @($secretJson | ConvertFrom-Json | ForEach-Object { $_.name })
+# gh returns [] when no secrets exist. Windows PowerShell 5.1 sometimes
+# passes an empty JSON array as a single empty object through the pipeline.
+# Under Set-StrictMode, accessing .name on that value throws. Enumerate safely.
+function Get-SecretNamesFromJson {
+    param([string[]]$JsonLines)
+    $jsonText = [string]::Join([Environment]::NewLine, $JsonLines)
+    if ([string]::IsNullOrWhiteSpace($jsonText)) {
+        throw "GitHub CLI returned empty JSON instead of a secret list."
+    }
+    $entries = ConvertFrom-Json -InputObject $jsonText
+    $names = New-Object 'System.Collections.Generic.List[string]'
+    foreach ($entry in $entries) {
+        if ($null -ne $entry -and $null -ne $entry.PSObject.Properties['name']) {
+            $names.Add([string]$entry.name)
+        }
+    }
+    return $names.ToArray()
+}
+$allSecretNames = @(Get-SecretNamesFromJson -JsonLines @($secretJson))
 $present = @($allSecretNames | Where-Object { $secretNames -contains $_ })
 $legacyNames = @("ANDROID_SIGNING_KEYSTORE_BASE64", "ANDROID_SIGNING_STORE_PASSWORD", "ANDROID_SIGNING_KEY_ALIAS", "ANDROID_SIGNING_KEY_PASSWORD")
 $legacyPresent = @($allSecretNames | Where-Object { $legacyNames -contains $_ })
@@ -186,7 +204,7 @@ try {
 
     $checkJson = & $gh secret list --repo $Repository --json name
     if ($LASTEXITCODE -ne 0) { throw "Could not recheck GitHub secret names." }
-    $uploaded = @($checkJson | ConvertFrom-Json | ForEach-Object { $_.name })
+    $uploaded = @(Get-SecretNamesFromJson -JsonLines @($checkJson))
     $missing = @($secretNames | Where-Object { $uploaded -notcontains $_ })
     if ($missing.Count -gt 0) { throw ("Secret metadata is missing: " + ($missing -join ", ")) }
 
