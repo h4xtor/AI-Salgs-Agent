@@ -31,11 +31,18 @@ Lokal tilstand bruger en fast lokal konto (`a:000…`), så kladder, historik og
 - `tools/model-test/` – lille program, der kører AI-modellen på en computer til test
 
 ## Byg APK
-1. `npm install`
-2. `npx cap sync android`
-3. `cd android && ./gradlew assembleDebug`
 
-Til den separate testudgave bruges `assembleDebug -PsalgsPreview=true`. Brug Android Studios Device Manager eller den eksisterende emulator `haxi34` på Windows. Emulatoren kan bruges til at installere APK’en og se skærmene. Kamera og de lokale modellers ydelse afprøves også på en fysisk telefon.
+Den samme kildekode bygger nu to adskilte apps: **Salgsrobot Prod** (`dk.lense.salgsrobot`) og **aisalg test** (`dk.lense.salgsrobot.preview`). Begge kan ligge på samme telefon. Test appen får ikke produktionens private appdata.
+
+1. `npm ci`
+2. `npx cap sync android`
+3. `cd android`
+4. Test: `./gradlew assemblePreviewDebug` (Windows: `.\\gradlew.bat :app:assemblePreviewDebug`)
+5. Produktion: `./gradlew assembleProdDebug` (Windows: `.\\gradlew.bat :app:assembleProdDebug`)
+
+Lokale debug-builds er signeret med Androids debug-nøgle. De **permanent signerede Prod- og Test-APK'er** oprettes derimod automatisk af GitHub Actions fra `main`, efter den faste signeringsnøgle og de fire repository-secrets er konfigureret. GitHub Actions uploader to forskellige APK-artifacts. Valgfri Firebase-distribution gælder **kun testudgaven**.
+
+Opsæt den permanente nøgle én gang på en betroet Windows-PC med `tools/setup-android-signing.ps1`. Gem nøglefil og password i sikre backups. Se [Android Prod/Test signering og distribution](docs/ANDROID-RELEASE-OPERATIONS.md) for hele proceduren samt adskilte backend-adresser, emulator, APK'er og rollback.
 
 Kør `npm ci`, `npx playwright install chromium` og `npm test` fra roden. Se [login, priskilder, billedkontrol og aisalg test](docs/SECURE-SMART-LISTINGS.md) for backend- og Android-opsætning.
 
