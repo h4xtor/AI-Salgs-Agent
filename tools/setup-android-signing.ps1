@@ -142,9 +142,28 @@ try {
 
     function Set-SigningSecret {
         param([string]$Name, [string]$SecretValue)
-        $SecretValue | & $gh secret set $Name --repo $Repository
-        if ($LASTEXITCODE -ne 0) {
-            throw "Failed to upload $Name. Use -ResumeExistingSecrets with THIS ORIGINAL keystore to recover."
+        # Use redirected UTF-8 stdin WITHOUT adding a newline to passwords.
+        # Do not put secret bytes into gh command-line arguments or temp files.
+        $info = New-Object System.Diagnostics.ProcessStartInfo
+        $info.FileName = $gh
+        $info.Arguments = "secret set $Name --repo $Repository"
+        $info.UseShellExecute = $false
+        $info.CreateNoWindow = $true
+        $info.RedirectStandardInput = $true
+        $info.StandardInputEncoding = New-Object System.Text.UTF8Encoding($false)
+        $process = New-Object System.Diagnostics.Process
+        $process.StartInfo = $info
+        try {
+            if (-not $process.Start()) { throw "Cannot start GitHub CLI." }
+            $process.StandardInput.Write($SecretValue)
+            $process.StandardInput.Close()
+            $process.WaitForExit()
+            if ($process.ExitCode -ne 0) {
+                throw "Failed to upload $Name. Use -ResumeExistingSecrets with THIS ORIGINAL keystore to recover."
+            }
+        }
+        finally {
+            $process.Dispose()
         }
     }
 
