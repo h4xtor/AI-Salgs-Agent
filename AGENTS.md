@@ -22,7 +22,7 @@ Do not use domain name or finalized branding. Keep working title Salgsassistent.
 ## Android Prod/Test release contract
 - **One source, two installable apps.** `www/` and `android/` are the shared source. `AI-Salgs-Agent Prod/` and `AI-Salgs-Agent Test/` contain documentation/configuration metadata, not independent source forks.
 - `prod` flavor: `dk.lense.salgsrobot`; `test` flavor: `dk.lense.salgsrobot.preview`, visible label `aisalg test`. Do not change either application ID casually.
-- Local Gradle: `:app:assembleProdDebug`, `:app:assembleTestDebug`. Release CI: separate unsigned builds and signed APKs; never give release signing secrets to pull-request jobs.
+- Local Gradle: `:app:assembleProdDebug`, `:app:assemblePreviewDebug`. Release CI: separate unsigned builds and signed APKs; never give release signing secrets to pull-request jobs.
 - Permanent signing key is owner-managed outside Git; four `AISALG_*` secrets are managed with `tools/setup-android-signing.ps1` on a trusted Windows PC. No agent should generate, replace, reveal or commit it.
 - Production never inherits the test API backend or Firebase tester distribution. Read `docs/ANDROID-RELEASE-OPERATIONS.md` before changing Android/CI/signing paths.
 - CI success is necessary but **not** evidence of working installations/updates on physical hardware. Record installed package IDs, certificate SHA-256 and test results.
