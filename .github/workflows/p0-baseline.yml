@@ -1,0 +1,76 @@
+name: P0 baseline
+on:
+  push:
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  browser:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38 # v6
+        with:
+          node-version: '24'
+          cache: npm
+      - run: npm ci
+      - run: npm audit --audit-level=high
+      - run: npx --no-install playwright install --with-deps chromium
+      - run: npm test
+      - run: node --test tests/eval/score.test.js tests/eval/from-app.test.js
+      - run: node tests/lokal-flow/ocr-unit.js
+      - run: npm ci --prefix backend
+      - run: node --test backend/test-browser/admin.mjs
+        env:
+          SALGS_ADMIN_SCREENSHOT_DIR: ${{ runner.temp }}/salgs-admin
+      - uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f # v6
+        if: always()
+        with:
+          name: browser-screenshots
+          path: |
+            tests/*/shots/*.png
+            ${{ runner.temp }}/salgs-admin/*.png
+          retention-days: 7
+  android:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38 # v6
+        with:
+          node-version: '24'
+          cache: npm
+      - uses: actions/setup-java@d1374f8ac74474200d16ef8ecee22c7ae7a51880 # v6
+        with:
+          distribution: temurin
+          java-version: '21'
+      - uses: android-actions/setup-android@be39fa834029ff78f1a44aa3bb0819b8fc2bd8fd # v4
+        with:
+          packages: 'platform-tools platforms;android-35 build-tools;35.0.0'
+      - run: npm ci
+      - run: npx --no-install cap sync android
+      - name: Android unit tests and debug build
+        working-directory: android
+        env:
+          TEST_API_ORIGIN: ${{ vars.SALGS_TEST_API_ORIGIN }}
+        run: ./gradlew --no-daemon :app:testPreviewDebugUnitTest :app:assemblePreviewDebug "-PsalgsTestApiOrigin=$TEST_API_ORIGIN"
+      - uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f # v6
+        with:
+          name: aisalg-test
+          path: android/app/build/outputs/apk/preview/debug/app-preview-debug.apk
+          if-no-files-found: error
+          retention-days: 7
+      - uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f # v6
+        if: always()
+        with:
+          name: android-test-results
+          path: android/app/build/test-results/testPreviewDebugUnitTest/
+          retention-days: 7

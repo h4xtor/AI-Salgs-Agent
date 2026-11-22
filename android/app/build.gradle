@@ -1,16 +1,28 @@
 apply plugin: 'com.android.application'
 apply plugin: 'org.jetbrains.kotlin.android'
 
+// The legacy salgsApiOrigin setting remains a TEST-only fallback. Production
+// must never silently inherit a test backend endpoint.
+def testApiOrigin = providers.gradleProperty('salgsTestApiOrigin').getOrElse(
+    providers.gradleProperty('salgsApiOrigin').getOrElse('')
+)
+def prodApiOrigin = providers.gradleProperty('salgsProdApiOrigin').getOrElse('')
+[testApiOrigin, prodApiOrigin].each { origin ->
+    if (origin && !(origin ==~ /https:\/\/[a-zA-Z0-9.-]+(:[0-9]{1,5})?/)) {
+        throw new GradleException('API origin must be an HTTPS origin without a path')
+    }
+}
+
 android {
     namespace "dk.lense.salgsrobot"
     compileSdk rootProject.ext.compileSdkVersion
     defaultConfig {
-        // Testkode: AI Salg test. Hovedkoden bruger dk.lense.aisalg.
-        applicationId "dk.lense.aisalg.test"
+        applicationId "dk.lense.salgsrobot"
         minSdkVersion rootProject.ext.minSdkVersion
         targetSdkVersion rootProject.ext.targetSdkVersion
         versionCode 8
         versionName "2.5.1"
+        manifestPlaceholders = [appLabel: "@string/app_name", activityLabel: "@string/title_activity_main"]
         testInstrumentationRunner "androidx.test.runner.AndroidJUnitRunner"
         ndk { abiFilters "arm64-v8a" }
         aaptOptions {
@@ -20,29 +32,32 @@ android {
         }
     }
     kotlinOptions { jvmTarget = '21' }
+    buildFeatures { buildConfig true }
     packagingOptions {
         jniLibs { useLegacyPackaging = true }
     }
-    // Én fast signeringsnøgle til AI Salg og AI Salg test.
-    // Værdierne kommer kun fra miljøvariabler (GitHub-secrets), aldrig fra filer i koden.
-    def keystorePath = System.getenv("AISALG_KEYSTORE_FILE")
-    def hasFixedKey = keystorePath && file(keystorePath).exists()
-    if (hasFixedKey) {
-        signingConfigs {
-            fast {
-                storeFile file(keystorePath)
-                storePassword System.getenv("AISALG_KEYSTORE_PASSWORD")
-                keyAlias System.getenv("AISALG_KEY_ALIAS")
-                keyPassword System.getenv("AISALG_KEY_PASSWORD")
-            }
+    flavorDimensions "audience"
+    productFlavors {
+        prod {
+            dimension "audience"
+            applicationId "dk.lense.salgsrobot"
+            manifestPlaceholders = [appLabel: "@string/app_name", activityLabel: "@string/title_activity_main"]
+            buildConfigField 'String', 'SALGS_API_ORIGIN', "\"${prodApiOrigin}\""
+        }
+        preview {
+            dimension "audience"
+            applicationId "dk.lense.salgsrobot.preview"
+            versionNameSuffix "-test"
+            manifestPlaceholders = [appLabel: "aisalg test", activityLabel: "aisalg test"]
+            buildConfigField 'String', 'SALGS_API_ORIGIN', "\"${testApiOrigin}\""
         }
     }
     buildTypes {
         debug {
-            if (hasFixedKey) signingConfig signingConfigs.fast
+            // Local debugging uses the Android debug key; only CI release APKs
+            // are signed with the long-lived private release key.
         }
         release {
-            if (hasFixedKey) signingConfig signingConfigs.fast
             minifyEnabled false
             proguardFiles getDefaultProguardFile('proguard-android.txt'), 'proguard-rules.pro'
         }
@@ -60,6 +75,7 @@ dependencies {
     implementation "androidx.appcompat:appcompat:$androidxAppCompatVersion"
     implementation "androidx.coordinatorlayout:coordinatorlayout:$androidxCoordinatorLayoutVersion"
     implementation "androidx.core:core-splashscreen:$coreSplashScreenVersion"
+    implementation "androidx.webkit:webkit:$androidxWebkitVersion"
     implementation project(':capacitor-android')
     implementation "com.google.ai.edge.litertlm:litertlm-android:0.19.1"
     implementation "org.jetbrains.kotlinx:kotlinx-coroutines-android:1.11.0"

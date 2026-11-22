@@ -1,9 +1,13 @@
-const sharp = require('/opt/npm-tools/node_modules/sharp');
-(async () => {
-  for (const [n, c] of [['a', '#4a6fa5'], ['b', '#a55a4a']]) {
-    await sharp({ create: { width: 3000, height: 2000, channels: 3, background: c } })
-      .composite([{ input: Buffer.from('<svg width="3000" height="2000"><rect x="400" y="600" width="2200" height="700" fill="#ddd"/><text x="500" y="1000" font-size="160" fill="#222">AT-FS750/48</text></svg>'), top: 0, left: 0 }])
-      .jpeg({ quality: 90 }).toFile(`/home/claude/sr-test/img-${n}.jpg`);
-  }
-  console.log('billeder lavet');
-})();
+const sharp = require('sharp');
+
+async function makeImages() {
+  const label = Buffer.from('<svg width="3000" height="2000"><rect x="400" y="600" width="2200" height="700" fill="#ddd"/><path d="M550 750h190v60H550zM550 850h290v60H550zM550 950h400v60H550z" fill="#222"/></svg>');
+  return Promise.all(['#4a6fa5', '#a55a4a'].map(async (background, index) => ({
+    name: 'img-' + index + '.jpg',
+    mimeType: 'image/jpeg',
+    buffer: await sharp({ create: { width: 3000, height: 2000, channels: 3, background } })
+      .composite([{ input: label }]).jpeg({ quality: 90 }).toBuffer(),
+  })));
+}
+
+module.exports = { makeImages };

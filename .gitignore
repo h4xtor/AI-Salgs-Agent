@@ -14,3 +14,12 @@ android/app/src/main/assets/capacitor.plugins.json
 build/
 .gradle/
 *.litertlm
+tests/*/shots/
+# Android signing material, local credentials and token files (never commit)
+*.p12
+*.pfx
+*.jceks
+*.pem
+.env
+.env.*
+!*.env.example

@@ -1,0 +1,11 @@
+{
+  "schemaVersion": 1,
+  "environment": "prod",
+  "displayName": "Salgsrobot",
+  "applicationId": "dk.lense.salgsrobot",
+  "gradleDebugTask": ":app:assembleProdDebug",
+  "gradleReleaseTask": ":app:assembleProdRelease",
+  "signedArtifactPrefix": "aisalg-prod-signed",
+  "automaticPublicDistribution": false,
+  "sourceOfTruth": "android/app/build.gradle"
+}

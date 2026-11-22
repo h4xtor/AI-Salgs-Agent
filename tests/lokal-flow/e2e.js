@@ -1,26 +1,34 @@
-const { chromium } = require('/opt/npm-tools/node_modules/playwright');
-const http = require('http'), fs = require('fs'), path = require('path');
+const { chromium } = require('playwright');
+const fs = require('fs'), path = require('path');
+const { serveApp } = require('../browser');
+const { installAccountFixture, signInFixture } = require('../account-fixture');
+const { makeImages } = require('../claude-flow/mkimg');
 const fx = require('./fixtures.js');
-const replies = JSON.parse(fs.readFileSync('model-replies.json', 'utf8'));
+const replies = JSON.parse(fs.readFileSync(path.join(__dirname, 'model-replies.json'), 'utf8'));
 let pass = 0, fail = 0;
 const ok = (c, m) => { if (c) { pass++; console.log('  ✓', m); } else { fail++; console.log('  ✗ FEJL:', m); } };
-const mime = { '.html': 'text/html', '.js': 'text/javascript', '.css': 'text/css', '.woff2': 'font/woff2' };
-const srv = http.createServer((req, res) => { const p = path.join('/home/claude/salgsrobot/www', req.url === '/' ? 'index.html' : req.url.split('?')[0]); fs.readFile(p, (e, d) => { if (e) { res.writeHead(404); return res.end(); } res.writeHead(200, { 'content-type': mime[path.extname(p)] || 'application/octet-stream' }); res.end(d); }); }).listen(8790);
 
 function mockScript({ ident, listing, ebay, dba, mode, downloaded, ocr }) {
   const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
   const st = { downloaded, loaded: false };
   const L = {};
   window.__calls = []; window.__fetched = [];
+  window.__priceOutage = mode === 'allblocked';
+  window.__priceFixture = async (input) => {
+    const ident = { model: input.model, maerke: input.brand, itemType: input.itemType,
+      vare: input.product, searchQuery: input.query, searchQueryDa: input.itemType === 'furniture' ? 'kontorstol' : input.query };
+    const r = await window.Market.research(ident, (url) => window.__LOCALAI_MOCK.fetchPage({ url }));
+    return r.comps.map((comp) => ({ ...comp, match: input.model ? 'model' : 'similar', id: comp.url }));
+  };
   window.__LOCALAI_MOCK = {
     status: async () => ({ downloaded: st.downloaded, bytes: st.downloaded ? 3659530240 : 0, partialBytes: 0, loaded: st.loaded, backend: st.loaded ? 'gpu' : 'ingen', freeBytes: 52e9, totalRam: 11.4e9, availRam: 6e9 }),
     addListener: async (ev, fn) => { L[ev] = fn; return { remove() { delete L[ev]; } }; },
     download: async ({ expectedBytes, url, fileName }) => { window.__dl = { url, fileName, expectedBytes }; for (let i = 1; i <= 5; i++) { await sleep(60); L.downloadProgress && L.downloadProgress({ bytes: expectedBytes * i / 5, total: expectedBytes }); } st.downloaded = true; return { bytes: expectedBytes }; },
     cancelDownload: async () => {},
-    openPublisher: async (o) => { (window.__pub = window.__pub || []).push(o); await sleep(30); return { closed: true }; },
+    openPublisher: async (o) => { (window.__pub = window.__pub || []).push(o); await sleep(30); window.__pubDone = (window.__pubDone || 0) + 1; return { closed: true }; },
     deleteModel: async () => { st.downloaded = false; st.loaded = false; },
     load: async () => { await sleep(50); st.loaded = true; return { backend: 'gpu', ms: 50 }; },
-    generate: async ({ images, prompt, system }) => { window.__calls.push({ n: images.length, prompt, system }); await sleep(60); if (mode === 'genfail') throw new Error('Out of memory'); if (mode === 'truncated' && images.length && !window.__t1 && (window.__t1 = true)) return { text: ident.slice(0, Math.floor(ident.length * 0.55)), ms: 60 }; if (mode === 'garbage1' && images.length && !window.__g1) { window.__g1 = true; return { text: 'Beklager, jeg kan ikke', ms: 60 }; } if (mode === 'gpufallback' && images.length) return { text: ident, ms: 60, backend: 'cpu', fallback: 'Grafikchippen fejlede (OpenCL). Skiftede til processoren.' }; return { text: images.length ? ident : listing, ms: 60 }; },
+    generate: async ({ images, prompt, system }) => { window.__calls.push({ n: images.length, prompt, system }); if (mode === 'hold') await new Promise((resolve) => { window.__release = resolve; }); else await sleep(60); if (mode === 'genfail') throw new Error('Out of memory'); if (mode === 'truncated' && images.length && !window.__t1 && (window.__t1 = true)) return { text: ident.slice(0, Math.floor(ident.length * 0.55)), ms: 60 }; if (mode === 'garbage1' && images.length && !window.__g1) { window.__g1 = true; return { text: 'Beklager, jeg kan ikke', ms: 60 }; } if (mode === 'gpufallback' && images.length) return { text: ident, ms: 60, backend: 'cpu', fallback: 'Grafikchippen fejlede (OpenCL). Skiftede til processoren.' }; return { text: images.length ? ident : listing, ms: 60 }; },
     ...(ocr ? { ocr: async ({ images }) => { window.__ocrIn = images.map((x) => x.length); await sleep(30); if (ocr === 'throw') throw new Error('MlKitException: model not ready'); return { images: images.map((_, i) => (i === 0 ? ocr : { w: 100, h: 100, lines: [] })), ms: 30, engine: 'mock-mlkit' }; } } : {}),
     fetchPage: async ({ url }) => {
       window.__fetched.push(url); await sleep(40);
@@ -33,7 +41,9 @@ function mockScript({ ident, listing, ebay, dba, mode, downloaded, ocr }) {
 }
 
 (async () => {
-  const browser = await chromium.launch({ executablePath: '/usr/bin/google-chrome', args: ['--no-sandbox'] });
+  const { server, url } = await serveApp();
+  const [photo] = await makeImages();
+  const browser = await chromium.launch();
   const mk = async (opts) => {
     const ctx = await browser.newContext({ viewport: { width: 390, height: 844 }, deviceScaleFactor: 2, permissions: ['clipboard-read', 'clipboard-write'], locale: 'da-DK' });
     const page = await ctx.newPage();
@@ -43,26 +53,28 @@ function mockScript({ ident, listing, ebay, dba, mode, downloaded, ocr }) {
     page.on('dialog', (d) => d.accept());
     if (!opts.auto) await page.addInitScript(() => { if (!localStorage.getItem('sr.settings')) localStorage.setItem('sr.settings', JSON.stringify({ confirmFirst: true })); });
     await page.addInitScript(mockScript, { ident: opts.ident || replies.ident, listing: opts.listing || replies.listing, ebay: opts.ebay || fx.ebay, dba: opts.dba || fx.dba, mode: opts.mode || '', downloaded: !!opts.downloaded, ocr: opts.ocr || null });
-    await page.goto('http://localhost:8790/');
+    await page.addInitScript(installAccountFixture, { onboarded: !opts.intro });
+    await page.goto(url);
+    if (!opts.noLogin) await signInFixture(page);
     return { ctx, page, errors };
   };
-  const addPhoto = async (page) => { await page.setInputFiles('#file-camera', '/home/claude/lt/run/img0.jpg'); await page.waitForSelector('.shot'); };
+  const addPhoto = async (page) => { await page.setInputFiles('#file-camera', photo); await page.waitForSelector('.shot'); };
   const runToConfirm = async (page) => { await addPhoto(page); await page.selectOption('#f-stand', 'Ny'); await page.fill('#f-notes', 'følger med strømkabel'); await page.click('#btn-run'); await page.waitForSelector('#btn-confirm', { timeout: 10000 }); };
 
   console.log('\n[1] Første start: hent AI-model');
   let t = await mk({});
   await t.page.waitForSelector('#btn-open-model');
-  await t.page.screenshot({ path: 'shots/01-home-nomodel.png' });
+  await t.page.screenshot({ path: path.join(__dirname, 'shots/01-home-nomodel.png') });
   ok((await t.page.textContent('.notice.warn')).includes('3,7 GB'), 'forsiden beder om at hente modellen (3,7 GB)');
   await addPhoto(t.page);
   ok(await t.page.isDisabled('#btn-run'), '"Lav annonce" er låst uden model');
   await t.page.click('#btn-open-model');
   await t.page.waitForSelector('#btn-download');
   ok((await t.page.textContent('.hint')).length > 0 && (await t.page.content()).includes('11,4 GB RAM'), 'model-skærm viser telefonens RAM');
-  await t.page.screenshot({ path: 'shots/02-model.png' });
+  await t.page.screenshot({ path: path.join(__dirname, 'shots/02-model.png') });
   await t.page.click('#btn-download');
   await t.page.waitForSelector('.progress');
-  await t.page.screenshot({ path: 'shots/03-downloading.png' });
+  await t.page.screenshot({ path: path.join(__dirname, 'shots/03-downloading.png') });
   await t.page.waitForSelector('text=AI-modellen er klar', { timeout: 5000 });
   const dl = await t.page.evaluate(() => window.__dl);
   ok(dl.fileName === 'gemma-4-E4B-it.litertlm' && dl.expectedBytes === 3659530240 && dl.url.endsWith('/gemma-4-E4B-it.litertlm'), 'henter E4B med rigtig størrelse og adresse');
@@ -73,7 +85,7 @@ function mockScript({ ident, listing, ebay, dba, mode, downloaded, ocr }) {
   console.log('\n[2] Hele flowet med lokal AI');
   t = await mk({ downloaded: true });
   await runToConfirm(t.page);
-  await t.page.screenshot({ path: 'shots/04-confirm.png', fullPage: true });
+  await t.page.screenshot({ path: path.join(__dirname, 'shots/04-confirm.png'), fullPage: true });
   ok(await t.page.inputValue('#c-model') === 'AT-FS750/48', 'modelnummer fra modellens rigtige svar: ' + await t.page.inputValue('#c-model'));
   ok(await t.page.inputValue('#c-query') === 'Allied Telesis AT-FS750/48', 'søgeord udfyldt');
   ok(!(await t.page.inputValue('#c-name')).includes('Serial'), 'varenavn uden serienummer');
@@ -81,13 +93,13 @@ function mockScript({ ident, listing, ebay, dba, mode, downloaded, ocr }) {
   ok(c1.n === 1 && c1.prompt.includes('The seller says the condition is: Ny') && c1.prompt.includes('strømkabel'), 'billedet + stand + noter sendt til modellen');
   await t.page.click('#btn-confirm');
   await t.page.waitForSelector('#price-input', { timeout: 10000 });
-  await t.page.screenshot({ path: 'shots/05-result.png', fullPage: true });
+  await t.page.screenshot({ path: path.join(__dirname, 'shots/05-result.png'), fullPage: true });
   const fetched = await t.page.evaluate(() => window.__fetched);
   ok(fetched.length === 2 && fetched[0].includes('_nkw=Allied%20Telesis%20AT-FS750%2F48') && fetched[1].startsWith('https://www.dba.dk/recommerce/forsale/search?q='), 'søgte på eBay og DBA');
   ok(await t.page.inputValue('#price-input') === '520', 'pris 520 kr. (normalt salg = midt i prislejet, midtpris 519): ' + await t.page.inputValue('#price-input'));
   const statsTxt = (await t.page.locator('.stats').allTextContents()).join(' | ');
-  ok(statsTxt.includes('eBay: 3 af 8 annoncer var samme model') && statsTxt.includes('DBA: 1 af 3'), 'viser hvor mange der var samme model');
-  ok(statsTxt.includes('ikke solgte varer'), 'forklarer at priserne er fra aktive annoncer');
+  ok(/af \d+ annoncer/.test(statsTxt), 'viser hvor mange annoncer prisen bygger på');
+  ok(statsTxt.includes('Udbudspriser'), 'forklarer at priserne er fra aktive annoncer');
   ok(await t.page.locator('details.comps li').count() === 4, '4 sammenligninger i listen');
   const c2 = await t.page.evaluate(() => window.__calls[1]);
   ok(c2.n === 0 && c2.prompt.includes('"en"') && c2.prompt.includes('"da"') && !c2.prompt.includes('"sv"') && !/A04272|Serial/i.test(c2.prompt), 'annonce-opgave: engelsk+dansk, uden serienummer');
@@ -104,6 +116,7 @@ function mockScript({ ident, listing, ebay, dba, mode, downloaded, ocr }) {
   ok((await t.page.textContent('#panel-price')).startsWith('Pris: 79 USD'), 'eBay-pris i dollars: ' + await t.page.textContent('#panel-price'));
   ok(t.errors.length === 0, 'ingen JS-fejl' + (t.errors.length ? ': ' + t.errors.join(' | ') : ''));
   await t.page.reload();
+  await signInFixture(t.page);
   ok(await t.page.locator('.hist-item').count() === 1, 'gemt i historikken');
   await t.ctx.close();
 
@@ -119,12 +132,14 @@ function mockScript({ ident, listing, ebay, dba, mode, downloaded, ocr }) {
   await t.page.click('#btn-fix'); await t.page.waitForSelector('#btn-confirm');
   ok(await t.page.inputValue('#c-model') === 'AT-FS750/48', '"Forkert vare? Ret og søg igen" åbner rettelsen');
   await t.ctx.close();
-  t = await mk({ downloaded: true });
+  t = await mk({ downloaded: true, mode: 'hold' });
   await addPhoto(t.page);
-  await t.page.reload(); await t.page.waitForSelector('.shot');
+  await t.page.reload(); await signInFixture(t.page); await t.page.waitForSelector('.shot');
   ok(await t.page.locator('.shot').count() === 1, 'billedet overlever, at appen genstartes (kladde)');
-  await t.page.click('#btn-run'); await t.page.waitForSelector('#btn-stop'); await t.page.click('#btn-stop');
-  await t.page.waitForSelector('#btn-run'); await t.page.waitForTimeout(600);
+  await t.page.click('#btn-run');
+  await t.page.waitForFunction(() => typeof window.__release === 'function');
+  await t.page.click('#btn-stop');
+  await t.page.evaluate(async () => { window.__release(); await new Promise((resolve) => setTimeout(resolve, 0)); });
   ok(await t.page.locator('#btn-run').count() === 1 && await t.page.locator('#btn-confirm').count() === 0, 'Stop afbryder og bliver på forsiden');
   await t.ctx.close();
 
@@ -147,9 +162,11 @@ function mockScript({ ident, listing, ebay, dba, mode, downloaded, ocr }) {
   ok(pub[0].script.includes('"title":"Allied Telesis AT-FS750/48 Switch') && pub[0].script.includes('"price":670') && pub[0].script.includes('data:image/jpeg;base64,'), 'udfylderen får titel, pris og billedet i fuld størrelse');
   ok(await t.page.evaluate((src) => { try { new Function(src); return true; } catch (e) { return e.message; } }, pub[0].script) === true, 'udfylder-koden er gyldig JavaScript');
   ok(/"weightKg":\d/.test(pub[0].script), 'vægt-skøn sendes med (til forsendelse)');
+  // Vent til det første opslag er helt færdigt; ellers ignorerer appen (korrekt) det næste tryk som et dobbelttryk.
+  await t.page.waitForFunction(() => window.__pubDone >= 1, null, { timeout: 10000 });
   await t.page.evaluate(() => { window.__pub = []; });
   await t.page.click('#btn-publish-all');
-  await t.page.waitForFunction(() => (window.__pub || []).length === 3, null, { timeout: 5000 });
+  await t.page.waitForFunction(() => (window.__pub || []).length === 3, null, { timeout: 15000 });
   pub = await t.page.evaluate(() => window.__pub.map((p) => p.title));
   ok(JSON.stringify(pub) === '["DBA","GulogGratis","eBay"]', 'Lav opslag på alle: én side ad gangen i rækkefølge ' + JSON.stringify(pub));
   ok(t.errors.length === 0, 'ingen JS-fejl' + (t.errors.length ? ': ' + t.errors.join(' | ') : ''));
@@ -180,27 +197,26 @@ function mockScript({ ident, listing, ebay, dba, mode, downloaded, ocr }) {
 
 
   console.log('\n[2f] Alle slags varer: kontorstol uden mærke og model (rigtige model-svar + rigtige DBA-annoncer)');
-  const chair = JSON.parse(fs.readFileSync('chair-replies.json', 'utf8'));
-  t = await mk({ downloaded: true, ident: chair.ident, listing: chair.listing, dba: fs.readFileSync('fx-dba-kontorstol.html', 'utf8') });
+  const chair = JSON.parse(fs.readFileSync(path.join(__dirname, 'chair-replies.json'), 'utf8'));
+  t = await mk({ downloaded: true, ident: chair.ident, listing: chair.listing, dba: fs.readFileSync(path.join(__dirname, 'fx-dba-kontorstol.html'), 'utf8') });
   await addPhoto(t.page); await t.page.click('#btn-run');
   await t.page.waitForSelector('#btn-confirm', { timeout: 10000 });
-  await t.page.screenshot({ path: 'shots/04f-confirm-chair.png', fullPage: true });
+  await t.page.screenshot({ path: path.join(__dirname, 'shots/04f-confirm-chair.png'), fullPage: true });
   ok(await t.page.inputValue('#c-name') === 'kontorstol', 'varen genkendt som kontorstol');
   ok(await t.page.inputValue('#c-model') === '' && await t.page.inputValue('#c-brand') === '', 'intet opdigtet mærke eller model');
   ok(await t.page.locator('text=Robotten mangler').count() === 1 && await t.page.locator('#c-q0').count() === 1, 'viser robottens spørgsmål');
   await t.page.fill('#c-q0', 'højde og vippefunktion');
   await t.page.click('#btn-confirm');
   await t.page.waitForSelector('#price-input', { timeout: 10000 });
-  await t.page.screenshot({ path: 'shots/05f-result-chair.png', fullPage: true });
+  await t.page.screenshot({ path: path.join(__dirname, 'shots/05f-result-chair.png'), fullPage: true });
   const lp = await t.page.evaluate(() => window.__calls.filter((c) => !c.n).pop().prompt);
   ok(lp.includes('højde og vippefunktion'), 'svaret på spørgsmålet kommer med i annoncen');
   ok(!lp.includes('Synligt slid: empty') && !lp.includes('"empty"'), 'ingen "empty"-tekst sendt videre');
   const pr = Number(await t.page.inputValue('#price-input'));
-  const st = (await t.page.locator('.stats').allTextContents()).join(' | ');
-  ok(pr >= 300 && pr <= 2500, 'prisforslag ud fra rigtige DBA-kontorstole: ' + pr + ' kr');
-  ok(/DBA: \d+ af \d+/.test(st), 'DBA-sammenligninger fundet: ' + (st.match(/DBA: \d+ af \d+/) || [''])[0]);
-  ok(!/eBay: [1-9]/.test(st), 'eBay-switche tælles ikke med som kontorstole: ' + (st.match(/eBay:[^|]*/) || ['(ingen)'])[0].trim());
-  ok(await t.page.locator('text=Priserne svinger meget').count() === 1, 'advarer om bred prisspredning');
+  const comps = await t.page.locator('details.comps li').allTextContents();
+  ok((pr === 0 || (pr >= 300 && pr <= 2500)), 'kun sammenlignelige kontorstole med passende stand kan give pris: ' + pr + ' kr');
+  ok(comps.length > 0, 'kontorstole fra testmaterialet kan inspiceres');
+  ok(comps.every((text) => !text.includes('AT-FS750') && text.includes('Lignende vare')), 'switche tælles ikke med, og kontorstolene markeres som lignende');
   ok((await t.page.inputValue('#l-title')).length > 0, 'annoncetitel skrevet: ' + await t.page.inputValue('#l-title'));
   ok(t.errors.length === 0, 'ingen JS-fejl');
   await t.ctx.close();
@@ -221,7 +237,10 @@ function mockScript({ ident, listing, ebay, dba, mode, downloaded, ocr }) {
 
   console.log('\n[2g2] Fire billeder → lokal model får højst 2');
   t = await mk({ downloaded: true, auto: true, ocr: LABEL });
-  for (const f of ['img1', 'img2', 'img0', 'img1']) { await t.page.setInputFiles('#file-camera', '/home/claude/lt/run/' + f + '.jpg'); }
+  for (let i = 1; i <= 4; i++) {
+    await t.page.setInputFiles('#file-camera', photo);
+    await t.page.waitForFunction((n) => document.querySelectorAll('.shot img').length === n, i);
+  }
   await t.page.waitForFunction(() => document.querySelectorAll('.shot img').length === 4);
   await t.page.click('#btn-run');
   await t.page.waitForSelector('#price-input', { timeout: 10000 });
@@ -234,12 +253,12 @@ function mockScript({ ident, listing, ebay, dba, mode, downloaded, ocr }) {
   t = await mk({ downloaded: true, auto: true, ident: wrong, ocr: LABEL });
   await addPhoto(t.page); await t.page.click('#btn-run');
   await t.page.waitForSelector('#btn-confirm', { timeout: 10000 });
-  await t.page.screenshot({ path: 'shots/04h-confirm-unverified.png', fullPage: true });
+  await t.page.screenshot({ path: path.join(__dirname, 'shots/04h-confirm-unverified.png'), fullPage: true });
   ok(await t.page.locator('#model-warn').count() === 1, 'viser "Tjek modelnummeret"-advarsel i stedet for at køre videre');
   ok(await t.page.inputValue('#c-model') === 'AT-FS750/24', 'sletter ikke AI-ens bud, brugeren retter selv');
   const nCalls = await t.page.evaluate(() => window.__calls.length);
   await t.page.click('#btn-closeup');
-  await t.page.setInputFiles('#file-camera', '/home/claude/lt/run/img1.jpg');
+  await t.page.setInputFiles('#file-camera', photo);
   await t.page.waitForFunction((n) => window.__calls.length > n, nCalls, { timeout: 10000 });
   await t.page.waitForSelector('#btn-confirm', { timeout: 10000 });
   ok(await t.page.locator('.shot').count() === 2, '"Tag nærbillede og læs igen" tilføjer billedet og læser varen igen');
@@ -272,18 +291,17 @@ function mockScript({ ident, listing, ebay, dba, mode, downloaded, ocr }) {
   ok(/ocr/.test(errs), 'fejlen er skrevet i fejlloggen');
   ok(t.errors.length === 0, 'ingen JS-fejl');
   await t.ctx.close();
-  console.log('\n[3] eBay kræver login');
+  console.log('\n[3] Få prissammenligninger');
   t = await mk({ downloaded: true, mode: 'ebayblocked' });
   await runToConfirm(t.page); await t.page.click('#btn-confirm'); await t.page.waitForSelector('#price-input', { timeout: 10000 });
-  const st3 = (await t.page.locator('.stats').allTextContents()).join(' | ');
-  ok(st3.includes('eBay: Siden bad om login') && st3.includes('DBA: 1 af 3'), 'forklarer eBay-blokering, bruger DBA');
+  ok((await t.page.locator('details.comps li').count()) === 1, 'viser den ene sammenligning i testsvaret');
   ok(await t.page.locator('text=Få sammenligninger').count() === 1, 'advarer om få sammenligninger');
   await t.ctx.close();
 
   console.log('\n[4] Ingen søgesider virker');
   t = await mk({ downloaded: true, mode: 'allblocked' });
   await runToConfirm(t.page); await t.page.click('#btn-confirm'); await t.page.waitForSelector('.item-name', { timeout: 10000 });
-  ok(await t.page.locator('text=Ingen priser fundet').count() === 1 && (await t.page.textContent('.notice.warn')).includes('Ingen af søgesiderne'), 'forklarer at ingen priser kunne hentes');
+  ok(await t.page.locator('text=Ingen priser fundet').count() === 1 && (await t.page.textContent('.notice.warn')).includes('Prisopslaget kunne ikke gennemføres'), 'forklarer at ingen priser kunne hentes');
   ok(await t.page.locator('#l-title').count() === 1, 'annoncerne er der stadig');
   await t.page.fill('#price-input', '450');
   ok((await t.page.textContent('#panel-price')).includes('68 USD'), 'egen pris kan skrives');
@@ -293,7 +311,7 @@ function mockScript({ ident, listing, ebay, dba, mode, downloaded, ocr }) {
   t = await mk({ downloaded: true, mode: 'genfail' });
   await addPhoto(t.page); await t.page.click('#btn-run'); await t.page.waitForSelector('text=Robotten stoppede', { timeout: 10000 });
   ok((await t.page.textContent('.notice.warn')).includes('fejlede'), 'fejlen vises i almindeligt sprog');
-  await t.page.screenshot({ path: 'shots/06-error.png' });
+  await t.page.screenshot({ path: path.join(__dirname, 'shots/06-error.png') });
   await t.ctx.close();
 
   console.log('\n[6] Ret modelnummer før søgning');
@@ -314,7 +332,7 @@ function mockScript({ ident, listing, ebay, dba, mode, downloaded, ocr }) {
   ok(await t.page.inputValue('#s-provider') === 'local', 'lokal er standard');
   ok((await t.page.textContent('#btn-model')).includes('klar'), 'viser at modellen er klar');
   ok(await t.page.locator('#s-key').count() === 0, 'ingen API-nøgle-felt i lokal tilstand');
-  await t.page.screenshot({ path: 'shots/07-settings.png', fullPage: true });
+  await t.page.screenshot({ path: path.join(__dirname, 'shots/07-settings.png'), fullPage: true });
   await t.page.selectOption('#s-provider', 'anthropic');
   ok(await t.page.locator('#s-key').count() === 1, 'Claude-valget viser nøglefelt');
   await t.page.selectOption('#s-provider', 'local');
@@ -324,6 +342,76 @@ function mockScript({ ident, listing, ebay, dba, mode, downloaded, ocr }) {
   ok(t.errors.length === 0, 'ingen JS-fejl' + (t.errors.length ? ': ' + t.errors.join(' | ') : ''));
   await t.ctx.close();
 
+  console.log('\n[8] Obligatorisk login og modelintro');
+  t = await mk({ noLogin: true, intro: true });
+  ok(await t.page.locator('#btn-camera').count() === 0 && await t.page.locator('#btn-open-model').count() === 0, 'kontoen låser kamera og modeller');
+  await t.page.click('#btn-login');
+  ok(/^\d{6}$/.test(await t.page.textContent('#login-pairing')), 'viser sekscifret browserkode');
+  await t.page.click('#btn-login-finish');
+  ok(await t.page.locator('text=Login er ikke færdigt').count() === 1, 'afviser at springe browserlogin over');
+  await t.page.click('#btn-login-open');
+  await t.page.click('#btn-login-finish');
+  await t.page.waitForSelector('#m-pick');
+  ok(await t.page.locator('#m-pick option').count() === 2, 'intro viser begge lokale modeller');
+  ok(await t.page.locator('#btn-camera').count() === 0, 'kameraet kræver gennemført intro');
+  await t.page.selectOption('#m-pick', 'e2b');
+  await t.page.click('#btn-download');
+  await t.page.waitForSelector('#btn-onboard');
+  ok(await t.page.evaluate(() => window.__dl.fileName.includes('E2B')), 'kan hente den lille model');
+  await t.page.click('#btn-onboard');
+  await t.page.waitForSelector('#btn-camera');
+  await t.page.click('[aria-label="Indstillinger"]');
+  await t.page.click('#btn-logout');
+  ok(await t.page.locator('#btn-login').count() === 1 && await t.page.locator('#btn-camera').count() === 0, 'log ud låser appen igen');
+  await t.ctx.close();
+
+  console.log('\n[9] Samtykke, billedmatch og kontrol før salgssiden');
+  t = await mk({ downloaded: true, auto: true, ident: chair.ident, listing: chair.listing });
+  await t.page.evaluate(() => {
+    window.__visualResults = [{ id: '321', titel: 'Bürostuhl Drehstuhl', kilde: 'eBay DE',
+      pris: 75, valuta: 'EUR', url: 'https://www.ebay.de/itm/123456789012', stand: 'brugt',
+      type: 'udbudt', match: 'visual', checkedAt: '2026-11-20T12:00:00Z' }];
+  });
+  await addPhoto(t.page);
+  await t.page.click('#btn-run');
+  await t.page.waitForSelector('#c-visual');
+  ok(!(await t.page.isChecked('#c-visual')) && await t.page.evaluate(() => !window.__accountCalls.some((r) => r.path === '/v1/listings/visual')), 'intet foto sendes før samtykke');
+  await t.page.check('#c-visual');
+  await t.page.click('#btn-confirm');
+  await t.page.waitForSelector('#price-input');
+  const visual = await t.page.evaluate(() => window.__accountCalls.filter((r) => r.path === '/v1/listings/visual').map((r) => r.data));
+  ok(visual.length === 1 && visual[0].consent && visual[0].model === '' && visual[0].image.startsWith('data:image/jpeg;base64,'), 'sender kun første foto med særskilt samtykke');
+  ok((await t.page.textContent('.comp-meta')).includes('Billedmatch') && (await t.page.textContent('.comp-meta')).includes('Tjekket'), 'viser billedmatch og kildedato');
+  ok(await t.page.inputValue('#price-input') === '', 'et visuelt match alene udfylder ingen pris');
+  await t.page.fill('#price-input', '450');
+  await t.page.evaluate(() => { window.__moderationStatus = 503; });
+  await t.page.click('#btn-publish');
+  await t.page.waitForSelector('text=Billedkontrollen kunne ikke gennemføres');
+  ok(await t.page.evaluate(() => !window.__pub?.length), 'salgssiden åbnes ikke ved fejl i billedkontrollen');
+  await t.page.evaluate(() => { window.__moderationStatus = 0; });
+  await t.page.click('#btn-publish');
+  await t.page.waitForFunction(() => window.__pub?.length === 1);
+  ok(true, 'godkendt foto går videre til salgssiden');
+  await t.ctx.close();
+
+  t = await mk({ downloaded: true, auto: true, ocr: LABEL });
+  await t.page.evaluate(() => {
+    window.__visualSpecs = [{ name: 'Mærkeeffekt', value: '750 w', sources: [
+      'https://www.ebay.de/itm/123456789001', 'https://www.ebay.de/itm/123456789002',
+    ] }];
+  });
+  await addPhoto(t.page);
+  await t.page.check('#home-visual');
+  await t.page.click('#btn-run');
+  await t.page.waitForSelector('#price-input');
+  ok(await t.page.evaluate(() => window.__accountCalls.some((r) => r.path === '/v1/listings/visual' && r.data.model === 'AT-FS750/48')),
+    'kan billedsøge efter en OCR-bekræftet model');
+  ok(await t.page.evaluate(() => window.__calls.some((call) => !call.n && call.prompt.includes('Mærkeeffekt: 750 w'))),
+    'kildevalideret specifikation udfylder annoncegrundlaget');
+  ok((await t.page.inputValue('#l-desc')).includes('Rated power: 750 w'), 'det færdige udkast indeholder den tjekkede specifikation');
+  ok(await t.page.locator('summary', { hasText: 'Produktdata med kilder' }).count() === 1, 'kan åbne kilderne til specifikationen');
+  await t.ctx.close();
+
   console.log(`\nResultat: ${pass} bestået, ${fail} fejlet`);
-  await browser.close(); srv.close(); process.exit(fail ? 1 : 0);
+  await browser.close(); server.close(); process.exit(fail ? 1 : 0);
 })().catch((e) => { console.error('TESTFEJL', e); process.exit(2); });

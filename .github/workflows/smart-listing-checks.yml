@@ -1,0 +1,30 @@
+name: Smart listing checks
+
+on:
+  pull_request:
+    paths:
+      - 'www/app.js'
+      - 'www/local-prompts.js'
+      - 'www/sale-guard.js'
+      - 'www/index.html'
+      - 'tests/lokal-flow/sale-guard-unit.js'
+  push:
+    branches:
+      - 'feature/smart-listings-onboarding-20261120'
+
+jobs:
+  node:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+      - name: JavaScript syntax
+        run: |
+          node --check www/app.js
+          node --check www/local-prompts.js
+          node --check www/sale-guard.js
+          node --check tests/lokal-flow/sale-guard-unit.js
+      - name: Guard and prompt regression tests
+        run: node tests/lokal-flow/sale-guard-unit.js
