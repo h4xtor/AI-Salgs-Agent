@@ -9,8 +9,9 @@ const replies = JSON.parse(fs.readFileSync(path.join(__dirname, 'model-replies.j
 let pass = 0, fail = 0;
 const ok = (c, m) => { if (c) { pass++; console.log('  ✓', m); } else { fail++; console.log('  ✗ FEJL:', m); } };
 const LOCAL_ACCOUNT = 'a:' + '0'.repeat(64);
+const LABEL = { w: 1659, h: 2212, lines: [{ text: 'Brand: Allied Telesis', conf: 0.9, box: [300, 400, 500, 80] }, { text: 'Model AT-FS750/48', conf: 0.95, box: [320, 1500, 520, 60] }, { text: 'Power 100-240VAC~, 50-60Hz, 1.5A', conf: 0.9, box: [320, 1580, 700, 60] }] };
 
-function phoneMock({ ident, listing, ebay, dba, downloaded, onboarded, legacy, configuration }) {
+function phoneMock({ ident, listing, ebay, dba, downloaded, onboarded, legacy, configuration, ocr }) {
   const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
   const st = { downloaded, loaded: false };
   const L = {};
@@ -29,6 +30,7 @@ function phoneMock({ ident, listing, ebay, dba, downloaded, onboarded, legacy, c
     openPublisher: async (o) => { window.__pub.push(o); await sleep(30); window.__pubDone++; return { closed: true }; },
     deleteModel: async () => { st.downloaded = false; st.loaded = false; },
     load: async () => { await sleep(30); st.loaded = true; return { backend: 'gpu', ms: 30 }; },
+    ocr: async ({ images }) => ({ images: images.map((_, i) => (i === 0 ? ocr : { w: 100, h: 100, lines: [] })), ms: 30, engine: 'mock-mlkit' }),
     generate: async ({ images, prompt, system }) => { window.__calls.push({ n: images.length, prompt, system }); await sleep(40); return { text: images.length ? ident : listing, ms: 40 }; },
     fetchPage: async ({ url }) => {
       window.__fetched.push(url); await sleep(30);
@@ -53,7 +55,7 @@ function phoneMock({ ident, listing, ebay, dba, downloaded, onboarded, legacy, c
     await page.addInitScript(phoneMock, {
       ident: opts.ident || replies.ident, listing: opts.listing || replies.listing, ebay: fx.ebay, dba: fx.dba,
       downloaded: opts.downloaded !== false, onboarded: opts.onboarded !== false, legacy: !!opts.legacy,
-      configuration: opts.configuration,
+      configuration: opts.configuration, ocr: LABEL,
     });
     await page.goto(url);
     return { ctx, page, errors, dialogs };
@@ -84,8 +86,9 @@ function phoneMock({ ident, listing, ebay, dba, downloaded, onboarded, legacy, c
     await t.page.waitForSelector('#price-input', { timeout: 15000 });
     const fetched = await t.page.evaluate(() => window.__fetched);
     ok(fetched.some((u) => u.startsWith('https://www.ebay.com/')) && fetched.some((u) => u.startsWith('https://www.dba.dk/')), 'søgte priser direkte på eBay og DBA: ' + fetched.length + ' sider');
+    await t.page.click('#btn-use-price');
     const price = await t.page.inputValue('#price-input');
-    ok(Number(price) > 0, 'prisforslag udfyldt: ' + price + ' kr.');
+    ok(Number(price) > 0, 'prisforslag kan bruges med ét tryk: ' + price + ' kr.');
     ok((await t.page.inputValue('#l-title')).startsWith('Allied Telesis AT-FS750/48'), 'annoncen har den rigtige vare');
     ok(t.dialogs.length === 0, 'ingen spørgsmål om at sende billeder til Google');
     ok(t.errors.length === 0, 'ingen JS-fejl' + (t.errors.length ? ': ' + t.errors.join(' | ') : ''));
