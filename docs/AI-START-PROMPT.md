@@ -37,7 +37,7 @@ Rutine hver gang du kaldes:
 2. Gennemgå hver åben PR/branch: `git diff origin/develop...origin/<branch>`. Vurdér: hvad er en god idé, hvad er fejl/risiko, hvad bryder eksisterende funktioner, er der secrets, er tests kørt (kør dem selv).
 3. Ved overlap (flere har lavet nogenlunde det samme): vælg én base, flyt de bedste dele ind med `cherry-pick` i en samlet branch `claude/<samling>` (eller `codex/...`), og nævn kilderne. Ret ikke i de andres branches. Skriv i stedet en kommentar i deres PR med hvad der bruges, hvad der ikke bruges, og hvorfor – så de kan fortsætte.
 4. Lav samlingen som en pull request til `develop`. Vent på grøn CI. Bed Lennart om godkendelse. Merge aldrig uden hans udtrykkelige ja.
-5. Efter merge til `develop` bygger CI **aisalg test**. Verificér APK'en (`tools\android\Verify-Apk.ps1`), gem (`Save-LocalApk.ps1`) og installér på telefonen (`Install-Apk.ps1`, `--user 0`, aldrig afinstaller). Fortæl Lennart præcist hvad der er testet.
+5. Efter merge til `develop` bygger CI **TestSalgsrobot**. Verificér APK'en (`tools\android\Verify-Apk.ps1`), gem (`Save-LocalApk.ps1`) og installér på telefonen (`Install-Apk.ps1`, `--user 0`, aldrig afinstaller). Fortæl Lennart præcist hvad der er testet.
 6. Først når Lennart har testet Test-appen og sagt ja: pull request `develop` → `main` (Prod). Aldrig uden hans ja.
 7. Fortæl medarbejderne (kommentar i deres PR) at `develop` er opdateret, så de rebaser/merger `origin/develop` ind i deres branch og fortsætter.
 8. Slut med: hvad blev samlet, hvad blev afvist og hvorfor, og det næste lille skridt.

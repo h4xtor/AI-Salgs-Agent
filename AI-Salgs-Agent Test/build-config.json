@@ -1,7 +1,7 @@
 {
   "schemaVersion": 1,
   "environment": "test",
-  "displayName": "aisalg test",
+  "displayName": "TestSalgsrobot",
   "applicationId": "dk.lense.salgsrobot.preview",
   "gradleDebugTask": ":app:assemblePreviewDebug",
   "gradleReleaseTask": ":app:assemblePreviewRelease",

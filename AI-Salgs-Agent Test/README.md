@@ -3,7 +3,7 @@
 Dette er den reserverede mappe til **test-/previewmiljøet** i AI-Salgs-Agent.
 
 ## Formål
-- Dokumentation og fremtidig miljøspecifik konfiguration til Android-testappen **aisalg test**.
+- Dokumentation og fremtidig miljøspecifik konfiguration til Android-testappen **TestSalgsrobot**.
 - APK-builds til emulatorer, fysiske testtelefoner og afprøvning hos testbrugere.
 - Testdistribution må ikke påvirke en installeret produktionsapp eller rigtige brugerdata.
 

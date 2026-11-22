@@ -1,6 +1,6 @@
 name: Auto Salg AI - Android Prod and Test APKs
 
-# develop -> builds, tests and signs ONLY the Test app (aisalg test, dk.lense.salgsrobot.preview)
+# develop -> builds, tests and signs ONLY the Test app (TestSalgsrobot, dk.lense.salgsrobot.preview)
 # main    -> builds, tests and signs ONLY the Prod app (Salgsrobot, dk.lense.salgsrobot)
 # pull requests -> compile + test only. They never see signing secrets.
 on:
@@ -280,4 +280,4 @@ jobs:
             "dist/aisalg-test-${GITHUB_RUN_NUMBER}.apk" \
             --app "$FIREBASE_TEST_ANDROID_APP_ID" \
             --testers "$FIREBASE_TESTER_EMAILS" \
-            --release-notes "aisalg test build $GITHUB_RUN_NUMBER • $GITHUB_SHA"
+            --release-notes "TestSalgsrobot build $GITHUB_RUN_NUMBER • $GITHUB_SHA"
