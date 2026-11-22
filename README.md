@@ -24,3 +24,12 @@ Testudgaven **aisalg test** kan installeres ved siden af Salgsrobot. Den kræver
 Til den separate testudgave bruges `assembleDebug -PsalgsPreview=true`. Brug Android Studios Device Manager eller den eksisterende emulator `haxi34` på Windows. Emulatoren kan bruges til at installere APK’en og se skærmene. Kamera og de lokale modellers ydelse afprøves også på en fysisk telefon.
 
 Kør `npm ci`, `npx playwright install chromium` og `npm test` fra roden. Se [login, priskilder, billedkontrol og aisalg test](docs/SECURE-SMART-LISTINGS.md) for backend- og Android-opsætning.
+
+## Samarbejde i GitHub
+
+1. Start i et GitHub-issue. Notér hvilken agent der ejer opgaven, hvilken branch den bruger, og hvilke filer den arbejder i.
+2. Hent den nyeste kode med `git fetch origin`. Opret separat branch og worktree, f.eks. `git worktree add -b codex/issue-123 ../salgsassistent-123 origin/main`. Brug `claude/` eller et andet agentpræfiks når relevant. Bygger ændringen på en åben PR, bruges dens branch som base, og afhængigheden angives i PR'en.
+3. Commit og push til opgavens egen branch. Opret en lille draft-PR med link til issuet, ændrede flows, kørte tests, risici og rollback. Diskutér kontrakter og del handoffs i GitHub.
+4. Ændr kun `main` via en gennemgået PR. Merge først efter relevante checks og ejerens godkendelse. Lad andre agenters branches og historik være, medmindre deres ejer har aftalt en ændring.
+
+Repoets nuværende GitHub-plan håndhæver ikke branchereglen server-side. Indtil branch protection er tilgængelig, følges proceduren ovenfor af alle med push-adgang. Den samlede arbejdsplan står i [issue #1](https://github.com/h4xtor/AI-Salgs-Agent/issues/1).
