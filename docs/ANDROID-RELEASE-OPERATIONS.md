@@ -40,18 +40,20 @@ Required **repository** Actions secrets:
 | `AISALG_KEY_ALIAS` | Alias of the private signing key |
 | `AISALG_KEY_PASSWORD` | Key password (equal to the store password for newly created PKCS12 key) |
 
-CI decodes `AISALG_KEYSTORE_FILE` into a temporary runner-only file and signs **both** release APKs with the same certificate. No keystore or passwords appear in source or artifacts. Existing secrets are never replaced without the explicit `-ResumeExistingSecrets` flag and the original key. **Never rotate a published Android signing key by generating a new one.**
+CI decodes `AISALG_KEYSTORE_FILE` into a temporary runner-only file and signs the Test APK (on `develop`) and the Prod APK (on `main`) with the **same** certificate. No keystore or passwords appear in source or artifacts. Existing secrets are never replaced without the explicit `-ResumeExistingSecrets` flag and the original key. **Never rotate a published Android signing key by generating a new one.**
 
 Keep an independently encrypted or offline backup of the keystore **and** its password in your password manager. A backup located on the same PC alone is not disaster recovery. The key cannot be downloaded from the encrypted GitHub secret after setup.
 
 ## CI and distribution
 
 `.github/workflows/android-delivery.yml`:
-1. On pull requests, builds Prod/Test debug APKs and unsigned releases and runs Test Android unit tests. These untrusted build artifacts are **not signed by the release key**.
-2. On a push to `main` or a trusted `workflow_dispatch` from `main`, the build job completes; only then the signing job is eligible to access all four secrets.
-3. Signs and verifies `aisalg-prod-<run>.apk` (package `dk.lense.salgsrobot`) and `aisalg-test-<run>.apk` (package `dk.lense.salgsrobot.preview`) with `apksigner`.
-4. Uploads separate `aisalg-prod-signed-<run>` and `aisalg-test-signed-<run>` GitHub Actions artifacts. **Prod is not automatically published** to Google Play or testers.
-5. Optionally distributes **only the Test APK** to Firebase App Distribution testers when all three TEST secrets below exist. Without them, both signed APKs still exist as workflow artifacts.
+1. On pull requests (and every push), builds Prod/Test debug APKs and unsigned releases, runs JavaScript unit tests and the Android unit tests of both flavors. Pull-request artifacts are **never signed** and the job never sees signing secrets.
+2. On a push (or `workflow_dispatch`) to **`develop`**, only the **Test** app is signed: `aisalg-test-<run>.apk` (package `dk.lense.salgsrobot.preview`), uploaded as artifact `aisalg-test-signed-<run>` (30 days). On a push to **`main`**, only the **Prod** app is signed: `aisalg-prod-<run>.apk` (package `dk.lense.salgsrobot`), artifact `aisalg-prod-signed-<run>` (90 days). Other branches are never signed.
+3. The signing job runs `apksigner verify`, checks the package ID, records versionCode and certificate SHA-256 in a `.json` file next to the APK and, when the repository variable `AISALG_CERT_SHA256` is set, fails if the signer is not the permanent certificate.
+4. **Prod is never published automatically** to Google Play or testers.
+5. Only the **Test** APK (from `develop`) can be sent to Firebase App Distribution testers, and only when all three TEST secrets below exist. Without them the signed APK is still a workflow artifact, installable with `tools/deploy/android-adb-latest.ps1` or `tools/android/Install-Apk.ps1`.
+
+Folder, branch and rollback rules: `docs/WORKFLOW-AND-ROLLBACK.md`.
 
 Optional TEST-only repo secrets:
 - `FIREBASE_TEST_ANDROID_APP_ID` — Firebase App Distribution app configured for `dk.lense.salgsrobot.preview`.

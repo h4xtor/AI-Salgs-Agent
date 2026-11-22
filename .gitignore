@@ -23,3 +23,10 @@ tests/*/shots/
 .env
 .env.*
 !*.env.example
+
+# Local-only working folders and APKs (never committed)
+/local-apk/
+/local-archive/
+/andre-ai-branches/
+/claude-worktrees/
+/apk/
