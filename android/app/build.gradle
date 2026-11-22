@@ -44,7 +44,7 @@ android {
             manifestPlaceholders = [appLabel: "@string/app_name", activityLabel: "@string/title_activity_main"]
             buildConfigField 'String', 'SALGS_API_ORIGIN', "\"${prodApiOrigin}\""
         }
-        test {
+        preview {
             dimension "audience"
             applicationId "dk.lense.salgsrobot.preview"
             versionNameSuffix "-test"
