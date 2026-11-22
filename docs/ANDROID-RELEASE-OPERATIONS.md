@@ -7,7 +7,7 @@ This repository uses **one shared app source** (`www/` + `android/`) and two Gra
 | Variant | Installed app label | Android application ID | Build tasks |
 | --- | --- | --- | --- |
 | Prod | Salgsrobot | `dk.lense.salgsrobot` | `:app:assembleProdDebug`, `:app:assembleProdRelease` |
-| Test | aisalg test | `dk.lense.salgsrobot.preview` | `:app:assembleTestDebug`, `:app:assembleTestRelease` |
+| Test | aisalg test | `dk.lense.salgsrobot.preview` | `:app:assemblePreviewDebug`, `:app:assemblePreviewRelease` |
 
 Both apps can be installed side by side, because their `applicationId` differs. Installing one will not update the other. Both flavors share the same repository source and may be signed by the **same fixed release keystore**. They do not share app-private Android data.
 
@@ -66,7 +66,7 @@ Important: Automatic distribution via Firebase is **not the same as wireless ADB
 npm ci
 npx cap sync android
 cd android
-.\gradlew.bat :app:assembleTestDebug
+.\gradlew.bat :app:assemblePreviewDebug
 .\gradlew.bat :app:assembleProdDebug
 ```
 
