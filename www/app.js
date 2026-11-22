@@ -781,7 +781,7 @@ function buildResult(ident, rs, ls, extra) {
   const similar = comps.filter((c) => !c.sandbox && c.match === 'similar' && c.stand === target);
   const stats = computeStats(ident.model ? exact : similar.length >= 3 ? similar : [], target);
   const strategy = settings.strategy;
-
+  const priceDkk = stats ? niceDkk(strategyPrice(stats, strategy)) : 0;
   return {
     id: 'r' + Date.now(),
     ts: Date.now(),
@@ -791,7 +791,7 @@ function buildResult(ident, rs, ls, extra) {
     stand: state.stand,
     notes: state.notes,
     shipping: settings.shipping,
-    ident, target, comps, stats, strategy, priceDkk: 0,
+    ident, target, comps, stats, strategy, priceDkk,
     listingEdits: {},
     nypris: rs.status === 'fulfilled' ? (rs.value.nypris || null) : null,
     note: rs.status === 'fulfilled' ? (rs.value.note || '') : '',
@@ -1632,8 +1632,6 @@ function viewResult() {
   }
 
   // prisskiltet
-  const suggestion = () => r.stats ? niceDkk(strategyPrice(r.stats, r.strategy)) : 0;
-  const suggestionText = h('span', { id: 'price-suggestion' }, suggestion() ? 'Forslag: ' + fmt(suggestion()) + ' kr.' : '');
   const priceInput = h('input', {
     id: 'price-input', class: 'tag-input', type: 'text', inputmode: 'numeric', 'aria-label': 'Pris i kroner', placeholder: '–',
     value: r.priceDkk || '',
@@ -1647,16 +1645,15 @@ function viewResult() {
           h('div', { class: 'tag-price' }, priceInput, h('span', { class: 'tag-cur' }, 'kr.'))))),
     h('div', { class: 'seg', role: 'group', 'aria-label': 'Prisstrategi' },
       Object.entries(STRATEGIES).map(([k, s]) => h('button', {
+        'data-strategy': k,
         'aria-pressed': String(r.strategy === k),
         onclick: () => {
           r.strategy = k;
-          suggestionText.textContent = suggestion() ? 'Forslag: ' + fmt(suggestion()) + ' kr.' : '';
-          persistResult(r);
-          for (const b of document.querySelectorAll('.seg button')) b.setAttribute('aria-pressed', String(b.textContent === s.label));
+          if (r.stats) setPrice(niceDkk(strategyPrice(r.stats, k)));
+          else persistResult(r);
+          for (const b of document.querySelectorAll('.seg button')) b.setAttribute('aria-pressed', String(b.dataset.strategy === k));
         },
-      }, s.label))),
-    r.stats ? h('div', { class: 'row' }, suggestionText,
-      h('button', { class: 'btn quiet small', id: 'btn-use-price', onclick: () => setPrice(suggestion()) }, 'Brug prisforslag')) : null,
+      }, s.label, r.stats ? h('small', { class: 'seg-price' }, fmt(niceDkk(strategyPrice(r.stats, k))) + ' kr.') : null))),
     h('div', { class: 'row', style: 'width:100%' },
       h('button', { class: 'btn quiet small', 'aria-label': 'Sænk prisen', onclick: () => stepPrice(-1) }, '− Billigere'),
       h('button', { class: 'btn quiet small', 'aria-label': 'Hæv prisen', onclick: () => stepPrice(1) }, '+ Dyrere'))));

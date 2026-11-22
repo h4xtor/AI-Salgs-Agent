@@ -86,7 +86,6 @@ function phoneMock({ ident, listing, ebay, dba, downloaded, onboarded, legacy, c
     await t.page.waitForSelector('#price-input', { timeout: 15000 });
     const fetched = await t.page.evaluate(() => window.__fetched);
     ok(fetched.some((u) => u.startsWith('https://www.ebay.com/')) && fetched.some((u) => u.startsWith('https://www.dba.dk/')), 'søgte priser direkte på eBay og DBA: ' + fetched.length + ' sider');
-    await t.page.click('#btn-use-price');
     const price = await t.page.inputValue('#price-input');
     ok(Number(price) > 0, 'prisforslag kan bruges med ét tryk: ' + price + ' kr.');
     ok((await t.page.inputValue('#l-title')).startsWith('Allied Telesis AT-FS750/48'), 'annoncen har den rigtige vare');

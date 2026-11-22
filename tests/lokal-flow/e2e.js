@@ -114,8 +114,6 @@ function mockScript({ ident, listing, ebay, dba, mode, downloaded, ocr }) {
   await t.page.screenshot({ path: path.join(__dirname, 'shots/05-result.png'), fullPage: true });
   const fetched = await t.page.evaluate(() => window.__fetched);
   ok(fetched.length === 2 && fetched[0].includes('_nkw=Allied%20Telesis%20AT-FS750%2F48') && fetched[1].startsWith('https://www.dba.dk/recommerce/forsale/search?q='), 'søgte på eBay og DBA');
-  ok(await t.page.inputValue('#price-input') === '', 'prisfeltet starter tomt');
-  await t.page.click('#btn-use-price');
   ok(await t.page.inputValue('#price-input') === '520', 'pris 520 kr. (normalt salg = midt i prislejet, midtpris 519): ' + await t.page.inputValue('#price-input'));
   const statsTxt = (await t.page.locator('.stats').allTextContents()).join(' | ');
   ok(/af \d+ annoncer/.test(statsTxt), 'viser hvor mange annoncer prisen bygger på');
@@ -146,11 +144,8 @@ function mockScript({ ident, listing, ebay, dba, mode, downloaded, ocr }) {
   t = await mk({ downloaded: true });
   await runToConfirm(t.page); await t.page.click('#btn-confirm'); await t.page.waitForSelector('#price-input', { timeout: 10000 });
   await t.page.click('.seg button:has-text("Hurtigt salg")');
-  await t.page.click('#btn-use-price');
   ok(await t.page.inputValue('#price-input') === '340', 'Hurtigt salg = nederste fjerdedel af prislejet (338 → 340): ' + await t.page.inputValue('#price-input'));
   await t.page.click('.seg button:has-text("God tid")');
-  ok(await t.page.inputValue('#price-input') === '340', 'strategiskift overskriver ikke en valgt pris');
-  await t.page.click('#btn-use-price');
   ok(await t.page.inputValue('#price-input') === '800', 'God tid = øverste fjerdedel (799 → 800): ' + await t.page.inputValue('#price-input'));
   const c2b = await t.page.evaluate(() => window.__calls[1]);
   ok(c2b.prompt.includes('følger med strømkabel') && c2b.prompt.includes('Titles other sellers use') && c2b.prompt.includes('not their specifications') && !/^Item: .*48-Port/m.test(c2b.prompt), 'annonce-AI får sælgerens note og andres titler kun som ordforråd, aldrig som varens fakta');
@@ -172,7 +167,6 @@ function mockScript({ ident, listing, ebay, dba, mode, downloaded, ocr }) {
   t = await mk({ downloaded: true, auto: true, ocr: LABEL });
   await addPhoto(t.page); await t.page.click('#btn-run');
   await t.page.waitForSelector('#price-input', { timeout: 10000 });
-  await t.page.click('#btn-use-price');
   const pv = await t.page.inputValue('#price-input');
   const tv = await t.page.inputValue('#l-title');
   ok(pv === '670' && tv.includes('Allied Telesis AT-FS750/48'), 'ét tryk gav vare, prisforslag og annonce uden mellemtrin (brugt-pulje, midtpris 665 → 670): ' + pv + ' | ' + tv);
@@ -184,7 +178,6 @@ function mockScript({ ident, listing, ebay, dba, mode, downloaded, ocr }) {
   await addPhoto(t.page); await t.page.click('#btn-run');
   await t.page.click('#btn-confirm');
   await t.page.waitForSelector('#btn-publish-all', { timeout: 10000 });
-  await t.page.click('#btn-use-price');
   await t.page.click('.tabs button:has-text("DBA")');
   const draftTitle = await t.page.inputValue('#l-title');
   await t.page.click('#btn-publish');
@@ -246,7 +239,6 @@ function mockScript({ ident, listing, ebay, dba, mode, downloaded, ocr }) {
   await t.page.click('.tabs button:has-text("DBA")');
   ok(lp.includes('højde og vippefunktion') && (await t.page.inputValue('#l-desc')).includes('højde og vippefunktion'), 'svaret på spørgsmålet når både den engelske AI og det danske udkast');
   ok(!lp.includes('Synligt slid: empty') && !lp.includes('"empty"'), 'ingen "empty"-tekst sendt videre');
-  await t.page.click('#btn-use-price');
   const pr = Number(await t.page.inputValue('#price-input'));
   const comps = await t.page.locator('details.comps li').allTextContents();
   ok((pr === 0 || (pr >= 300 && pr <= 2500)), 'kun sammenlignelige kontorstole med passende stand kan give pris: ' + pr + ' kr');

@@ -167,6 +167,7 @@ textarea.title-area { min-height: 76px; resize: none; line-height: 1.35; }
 
 .seg { display: grid; grid-template-columns: repeat(3, 1fr); gap: 6px; padding: 4px; border-radius: 14px; background: #dfe4ec; width: 100%; }
 .seg button { min-height: 44px; border: 0; border-radius: 10px; background: transparent; font-weight: 600; cursor: pointer; }
+.seg button .seg-price { display: block; font-size: 0.8em; font-weight: 600; opacity: 0.8; }
 .seg button[aria-pressed="true"] { background: var(--card); box-shadow: 0 1px 0 rgba(22, 33, 58, 0.18); font-weight: 800; }
 .stats { margin: 0; color: var(--ink-soft); font-size: 0.95rem; }
 .stats b { color: var(--ink); }

@@ -95,21 +95,19 @@ test('sharp label gives a copy-ready grounded draft and protects edits and price
   assert.match(draft.desc, /Kun strømkabel medfølger/);
   assert.match(draft.desc, /Brugt, god stand/);
   assert.doesNotMatch(draft.desc, /oplader|perfekt|999 kr/i);
-  assert.equal(draft.price, '');
-  assert.match(await page.locator('#panel-price').innerText(), /Ikke valgt/);
+  assert.ok(Number(draft.price) > 0);
+  assert.doesNotMatch(await page.locator('#panel-price').innerText(), /Ikke valgt/);
   if (process.env.SALGS_DRAFT_SCREENSHOT) await page.screenshot({ path: process.env.SALGS_DRAFT_SCREENSHOT, fullPage: true });
-  assert.match(await page.locator('#price-suggestion').innerText(), /kr/);
-  await page.locator('#btn-use-price').click();
+  await page.getByRole('button', { name: 'God tid' }).click();
   const selected = await page.inputValue('#price-input');
   assert.ok(Number(selected) > 0);
-  await page.getByRole('button', { name: 'God tid' }).click();
-  assert.equal(await page.inputValue('#price-input'), selected);
   await page.locator('#l-title').fill('Min egen titel');
   await page.locator('#l-desc').fill('Min egen tekst med kvittering.');
   await page.locator('#btn-regenerate-listings').click();
   await page.getByText('Udkastet er opdateret', { exact: true }).waitFor();
   assert.equal(await page.inputValue('#l-title'), 'Min egen titel');
   assert.equal(await page.inputValue('#l-desc'), 'Min egen tekst med kvittering.');
+  assert.equal(await page.inputValue('#price-input'), selected);
   await page.getByRole('button', { name: 'Kopiér opslag', exact: true }).click();
   assert.equal((await page.evaluate(() => navigator.clipboard.readText())).replace(/\r\n/g, '\n'), 'Min egen titel\n\nMin egen tekst med kvittering.');
   await page.locator('#btn-publish').click(); // Only the local fixture records the draft payload.
@@ -209,7 +207,7 @@ test('cloud uses the same seller-grounded Danish draft and keeps selected facts'
   assert.match(draft.title, /Northstar N14-82/);
   assert.match(draft.desc, /Lagerplads: 256 GB/);
   assert.doesNotMatch(draft.desc, /512 GB|oplader|perfekt|Stand: Ny/i);
-  assert.equal(draft.price, '');
+  assert.ok(Number(draft.price) > 0);
 });
 
 test('vision-only brand stays in review and a later manual detail correction wins', async t => {
