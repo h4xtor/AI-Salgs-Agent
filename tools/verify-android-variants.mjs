@@ -82,8 +82,8 @@ check('CI signs only on trusted pushes to main (Prod) and develop (Test)', () =>
 check('Test distribution never publishes Prod to Firebase', () => {
   assert.ok(workflow.includes('FIREBASE_TEST_ANDROID_APP_ID'));
   assert.ok(workflow.includes("if: env.VARIANT == 'preview'"), 'Firebase check must be limited to the Test variant');
-  assert.ok(workflow.includes('"dist/aisalg-test-${GITHUB_RUN_NUMBER}.apk"'));
-  assert.ok(!/appdistribution:distribute[^\n]*aisalg-prod/.test(workflow));
+  assert.ok(workflow.includes('"dist/testsalgsrobot-${GITHUB_RUN_NUMBER}.apk"'));
+  assert.ok(!/appdistribution:distribute[^\n]*dist\/salgsrobot-/.test(workflow));
 });
 
 check('Agent rules exist and describe the branch flow', () => {

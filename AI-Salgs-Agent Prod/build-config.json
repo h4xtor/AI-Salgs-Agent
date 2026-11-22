@@ -5,7 +5,7 @@
   "applicationId": "dk.lense.salgsrobot",
   "gradleDebugTask": ":app:assembleProdDebug",
   "gradleReleaseTask": ":app:assembleProdRelease",
-  "signedArtifactPrefix": "aisalg-prod-signed",
+  "signedArtifactPrefix": "salgsrobot-signed",
   "automaticPublicDistribution": false,
   "sourceOfTruth": "android/app/build.gradle"
 }

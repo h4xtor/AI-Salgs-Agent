@@ -3,8 +3,8 @@
 .SYNOPSIS
 Downloads the latest signed APK from GitHub Actions and installs it on a connected phone with ADB.
 .DESCRIPTION
--Environment test (default): latest successful run on `develop`, artifact aisalg-test-signed-<run>.
--Environment prod:           latest successful run on `main`,    artifact aisalg-prod-signed-<run>.
+-Environment test (default): latest successful run on `develop`, artifact testsalgsrobot-signed-<run>.
+-Environment prod:           latest successful run on `main`,    artifact salgsrobot-signed-<run>.
 The APK is checked by tools/android/Install-Apk.ps1 (valid signature, right package, SAME signer as the
 installed app, higher versionCode) and installed with `adb install -r`. It never uninstalls an app,
 never clears data and never opens ADB to the internet. Requires: gh (authenticated), adb, a paired phone.
@@ -38,7 +38,8 @@ New-Item -ItemType Directory -Path $temp -Force | Out-Null
 try {
     $apk = $null
     foreach ($run in $runs) {
-        $name = "aisalg-$Environment-signed-$($run.number)"
+        $prefix = if ($Environment -eq 'prod') { 'salgsrobot' } else { 'testsalgsrobot' }
+        $name = "$prefix-signed-$($run.number)"
         $dir = Join-Path $temp "$($run.databaseId)"
         New-Item -ItemType Directory -Path $dir -Force | Out-Null
         $previous = $ErrorActionPreference; $ErrorActionPreference = 'Continue'

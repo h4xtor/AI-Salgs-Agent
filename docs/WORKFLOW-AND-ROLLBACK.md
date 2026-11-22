@@ -40,7 +40,7 @@ Repositoryet er **privat på GitHub Free**. Målt via GitHub API den 22.11.2026:
 
 - Prod: `C:\Users\Lenna\Documents\AI-Salgs-Agent\local-apk`
 - Test: `C:\Users\Lenna\Documents\AI-Salgs-Agent-Test\local-apk`
-- Filnavn: `aisalg-<prod|test>-v<versionName>-c<versionCode>-<sha8>.apk` (+ `.json` med pakke, versionCode, certifikat-SHA-256).
+- Filnavn: `<salgsrobot|testsalgsrobot>-v<versionName>-c<versionCode>-<sha8>.apk` (+ `.json` med pakke, versionCode, certifikat-SHA-256).
 
 ```powershell
 .\tools\android\Verify-Apk.ps1  -Apk <fil.apk> -Environment test
