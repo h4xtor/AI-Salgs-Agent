@@ -37,7 +37,7 @@ Den samme kildekode bygger nu to adskilte apps: **Salgsrobot Prod** (`dk.lense.s
 1. `npm ci`
 2. `npx cap sync android`
 3. `cd android`
-4. Test: `./gradlew assembleTestDebug` (Windows: `.\\gradlew.bat :app:assembleTestDebug`)
+4. Test: `./gradlew assemblePreviewDebug` (Windows: `.\\gradlew.bat :app:assemblePreviewDebug`)
 5. Produktion: `./gradlew assembleProdDebug` (Windows: `.\\gradlew.bat :app:assembleProdDebug`)
 
 Lokale debug-builds er signeret med Androids debug-nøgle. De **permanent signerede Prod- og Test-APK'er** oprettes derimod automatisk af GitHub Actions fra `main`, efter den faste signeringsnøgle og de fire repository-secrets er konfigureret. GitHub Actions uploader to forskellige APK-artifacts. Valgfri Firebase-distribution gælder **kun testudgaven**.
