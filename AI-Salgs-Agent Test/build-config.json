@@ -1,0 +1,11 @@
+{
+  "schemaVersion": 1,
+  "environment": "test",
+  "displayName": "aisalg test",
+  "applicationId": "dk.lense.salgsrobot.preview",
+  "gradleDebugTask": ":app:assembleTestDebug",
+  "gradleReleaseTask": ":app:assembleTestRelease",
+  "signedArtifactPrefix": "aisalg-test-signed",
+  "firebaseAppSecret": "FIREBASE_TEST_ANDROID_APP_ID",
+  "sourceOfTruth": "android/app/build.gradle"
+}
