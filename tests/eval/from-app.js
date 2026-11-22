@@ -12,6 +12,7 @@
 const blankToNull = (v) => { const t = String(v == null ? '' : v).trim(); return t ? t : null; };
 
 function sizeFrom(ident) {
+  if (ident.details) return ident.fieldSource?.size === 'label' ? blankToNull(ident.details.size) : null;
   const hit = (ident.data || []).map(String).find((f) => /^Størrelse:\s*/i.test(f));
   return hit ? blankToNull(hit.replace(/^Størrelse:\s*/i, '')) : null;
 }
@@ -30,8 +31,8 @@ function toEvalRow(ident, meta) {
   };
   if (row.status !== 'ok' || !ident) return row;
   const src = ident.fieldSource || {};
-  const brand = src.brand === 'none' ? null : blankToNull(ident.maerke);
-  const model = blankToNull(ident.model);
+  const brand = ['none', 'user'].includes(src.brand) ? null : blankToNull(ident.maerke);
+  const model = src.model === 'user' ? null : blankToNull(ident.model);
   row.identification = {
     brand,
     model_code: model,
@@ -39,7 +40,7 @@ function toEvalRow(ident, meta) {
     // Ingen kalibreret confidence pr. felt endnu. Kilde (label/label-approx/label-only/ai) eksporteres i stedet.
     confidence: {},
     source: { brand: src.brand || (brand ? 'ai' : 'none'), model_code: src.model || (model ? 'ai' : 'none') },
-    needs_user_check: !!ident.modelUnverified,
+    needs_user_check: !!(ident.modelUnverified || ident.detailConflicts?.length || (ident.suggestedSize && !ident.details?.size)),
   };
   const cands = [model, blankToNull(ident.modelCorrectedFrom)].filter(Boolean);
   row.model_candidates = model ? [...new Set(cands)].slice(0, 3) : [];

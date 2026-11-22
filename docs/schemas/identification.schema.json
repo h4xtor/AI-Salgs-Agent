@@ -60,12 +60,13 @@
       "enum": [
         "label",
         "label-approx",
+        "label-conflict",
         "label-only",
         "ai",
         "user",
         "none"
       ],
-      "description": "label = tekstlæser og AI ens tegn for tegn (eneste der kører automatisk videre). label-approx = næsten ens (O/0, én tegnfejl, afkortet) – mærkatens stavemåde bruges, brugeren bekræfter. label-only = kun tekstlæseren så koden – brugeren bekræfter. ai = kun AI'en – brugeren bekræfter. user = rettet af brugeren."
+      "description": "label = tekstlæser og AI ens tegn for tegn (eneste der kører automatisk videre). label-approx = næsten ens (O/0, én tegnfejl, afkortet) – mærkatens stavemåde bruges, brugeren bekræfter. label-conflict = mærkaterne eller AI og mærkat er uenige, og brugeren skal tjekke. label-only = kun tekstlæseren så koden – brugeren bekræfter. ai = kun AI'en – brugeren bekræfter. user = rettet af brugeren."
     },
     "model_code_corrected_from": {
       "type": "string",
