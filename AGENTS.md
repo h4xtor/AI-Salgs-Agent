@@ -42,6 +42,7 @@ git -C C:\Users\Lenna\Documents\AI-Salgs-Agent-Test worktree add .\andre-ai-bran
     - **Git-forfatter:** Alle AI'er deler samme Windows-/GitHub-konto, så Git-feltet *Author* viser ikke, hvem der skrev hvad. Sæt derfor navnet pr. commit, fx `git -c user.name="<AI> (<model>)" commit ...`. Ret ikke den globale Git-konfiguration.
     - **PR-beskrivelsen** starter med AI-navn + model og hvilke idéer der er hentet fra andre (branch + commit).
     - Mangler en AI sin model, skal den spørge Lennart i stedet for at gætte. Skriv aldrig en anden AI's navn på dit arbejde.
+13. **Fælles workspace:** Lennart starter alle AI'er (online og offline) med workspace `C:\Users\Lenna\Documents\AI-Salgs-Agent-Test\andre-ai-branches`. Er du startet dér, så arbejd ikke i den mappe: opret eller fortsæt din egen worktree og branch `<ai>/<opgave>` som beskrevet i `docs/AI-WORKSPACE-START.md`, og arbejd kun dér. Opgavefiler kan ligge i `andre-ai-branches\opgaver\` (lokalt, uden for Git).
 
 > **Håndhævelse:** Windows-mapperne kan ikke afgøre, *hvilken* AI der kører, hvis alle bruger samme Windows- og GitHub-konto. Reglerne ovenfor er derfor aftaler, understøttet af CI, signeringsjobbet (kun `main`/`develop`) og gennemgang af hver PR. Se `docs/WORKFLOW-AND-ROLLBACK.md` for hvad GitHub kan og ikke kan låse på dette abonnement.
 
