@@ -92,9 +92,9 @@ jobs:
           set -euo pipefail
           chmod +x android/gradlew
           cd android
-          ./gradlew :app:assembleProdDebug :app:assembleTestDebug \
-            :app:assembleProdRelease :app:assembleTestRelease \
-            :app:testTestDebugUnitTest --no-daemon --stacktrace \
+          ./gradlew :app:assembleProdDebug :app:assemblePreviewDebug \
+            :app:assembleProdRelease :app:assemblePreviewRelease \
+            :app:testPreviewDebugUnitTest --no-daemon --stacktrace \
             "-PsalgsTestApiOrigin=$TEST_API_ORIGIN" \
             "-PsalgsProdApiOrigin=$PROD_API_ORIGIN"
 
@@ -104,9 +104,9 @@ jobs:
           name: android-untrusted-${{ github.run_number }}
           path: |
             android/app/build/outputs/apk/prod/debug/*.apk
-            android/app/build/outputs/apk/test/debug/*.apk
+            android/app/build/outputs/apk/preview/debug/*.apk
             android/app/build/outputs/apk/prod/release/*-unsigned.apk
-            android/app/build/outputs/apk/test/release/*-unsigned.apk
+            android/app/build/outputs/apk/preview/release/*-unsigned.apk
           if-no-files-found: error
           retention-days: 14
 
@@ -115,7 +115,7 @@ jobs:
         if: always()
         with:
           name: android-unit-results-${{ github.run_number }}
-          path: android/app/build/test-results/testTestDebugUnitTest/
+          path: android/app/build/test-results/testPreviewDebugUnitTest/
           retention-days: 7
 
   sign:
@@ -205,7 +205,7 @@ jobs:
           }
 
           sign_variant prod dk.lense.salgsrobot "dist/aisalg-prod-${GITHUB_RUN_NUMBER}.apk"
-          sign_variant test dk.lense.salgsrobot.preview "dist/aisalg-test-${GITHUB_RUN_NUMBER}.apk"
+          sign_variant preview dk.lense.salgsrobot.preview "dist/aisalg-test-${GITHUB_RUN_NUMBER}.apk"
 
       - name: Upload installable Prod APK (NOT public distribution)
         uses: actions/upload-artifact@v4
