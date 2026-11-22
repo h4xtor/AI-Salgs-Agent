@@ -61,16 +61,16 @@ jobs:
         working-directory: android
         env:
           TEST_API_ORIGIN: ${{ vars.SALGS_TEST_API_ORIGIN }}
-        run: ./gradlew --no-daemon :app:testDebugUnitTest :app:assembleDebug -PsalgsPreview=true "-PsalgsApiOrigin=$TEST_API_ORIGIN"
+        run: ./gradlew --no-daemon :app:testTestDebugUnitTest :app:assembleTestDebug -PsalgsTestApiOrigin "-PsalgsApiOrigin=$TEST_API_ORIGIN"
       - uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f # v6
         with:
           name: aisalg-test
-          path: android/app/build/outputs/apk/debug/app-debug.apk
+          path: android/app/build/outputs/apk/test/debug/app-test-debug.apk
           if-no-files-found: error
           retention-days: 7
       - uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f # v6
         if: always()
         with:
           name: android-test-results
-          path: android/app/build/test-results/testDebugUnitTest/
+          path: android/app/build/test-results/testTestDebugUnitTest/
           retention-days: 7
