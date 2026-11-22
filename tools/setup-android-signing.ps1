@@ -60,7 +60,14 @@ if (($repositoryInfo | ConvertFrom-Json).nameWithOwner -ne $Repository) {
 $secretNames = @("AISALG_KEYSTORE_FILE", "AISALG_KEYSTORE_PASSWORD", "AISALG_KEY_ALIAS", "AISALG_KEY_PASSWORD")
 $secretJson = & $gh secret list --repo $Repository --json name
 if ($LASTEXITCODE -ne 0) { throw "Cannot check existing GitHub Actions secrets." }
-$present = @($secretJson | ConvertFrom-Json | ForEach-Object { $_.name } | Where-Object { $secretNames -contains $_ })
+$allSecretNames = @($secretJson | ConvertFrom-Json | ForEach-Object { $_.name })
+$present = @($allSecretNames | Where-Object { $secretNames -contains $_ })
+$legacyNames = @("ANDROID_SIGNING_KEYSTORE_BASE64", "ANDROID_SIGNING_STORE_PASSWORD", "ANDROID_SIGNING_KEY_ALIAS", "ANDROID_SIGNING_KEY_PASSWORD")
+$legacyPresent = @($allSecretNames | Where-Object { $legacyNames -contains $_ })
+if ($legacyPresent.Count -gt 0 -and -not $ExistingKeystore) {
+    throw ("Legacy Android signing secrets exist (" + ($legacyPresent -join ", ") +
+        "). Refusing to create a different key. Find the ORIGINAL keystore and rerun with -ExistingKeystore.")
+}
 if ($present.Count -gt 0 -and -not $ResumeExistingSecrets) {
     throw ("Existing signing secrets detected: " + ($present -join ", ") +
         ". Nothing was changed. Only use -ResumeExistingSecrets with the ORIGINAL keystore.")
