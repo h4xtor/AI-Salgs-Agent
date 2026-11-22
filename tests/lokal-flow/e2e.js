@@ -25,7 +25,7 @@ function mockScript({ ident, listing, ebay, dba, mode, downloaded, ocr }) {
     addListener: async (ev, fn) => { L[ev] = fn; return { remove() { delete L[ev]; } }; },
     download: async ({ expectedBytes, url, fileName }) => { window.__dl = { url, fileName, expectedBytes }; for (let i = 1; i <= 5; i++) { await sleep(60); L.downloadProgress && L.downloadProgress({ bytes: expectedBytes * i / 5, total: expectedBytes }); } st.downloaded = true; return { bytes: expectedBytes }; },
     cancelDownload: async () => {},
-    openPublisher: async (o) => { (window.__pub = window.__pub || []).push(o); await sleep(30); return { closed: true }; },
+    openPublisher: async (o) => { (window.__pub = window.__pub || []).push(o); await sleep(30); window.__pubDone = (window.__pubDone || 0) + 1; return { closed: true }; },
     deleteModel: async () => { st.downloaded = false; st.loaded = false; },
     load: async () => { await sleep(50); st.loaded = true; return { backend: 'gpu', ms: 50 }; },
     generate: async ({ images, prompt, system }) => { window.__calls.push({ n: images.length, prompt, system }); if (mode === 'hold') await new Promise((resolve) => { window.__release = resolve; }); else await sleep(60); if (mode === 'genfail') throw new Error('Out of memory'); if (mode === 'truncated' && images.length && !window.__t1 && (window.__t1 = true)) return { text: ident.slice(0, Math.floor(ident.length * 0.55)), ms: 60 }; if (mode === 'garbage1' && images.length && !window.__g1) { window.__g1 = true; return { text: 'Beklager, jeg kan ikke', ms: 60 }; } if (mode === 'gpufallback' && images.length) return { text: ident, ms: 60, backend: 'cpu', fallback: 'Grafikchippen fejlede (OpenCL). Skiftede til processoren.' }; return { text: images.length ? ident : listing, ms: 60 }; },
@@ -162,9 +162,11 @@ function mockScript({ ident, listing, ebay, dba, mode, downloaded, ocr }) {
   ok(pub[0].script.includes('"title":"Allied Telesis AT-FS750/48 Switch') && pub[0].script.includes('"price":670') && pub[0].script.includes('data:image/jpeg;base64,'), 'udfylderen får titel, pris og billedet i fuld størrelse');
   ok(await t.page.evaluate((src) => { try { new Function(src); return true; } catch (e) { return e.message; } }, pub[0].script) === true, 'udfylder-koden er gyldig JavaScript');
   ok(/"weightKg":\d/.test(pub[0].script), 'vægt-skøn sendes med (til forsendelse)');
+  // Vent til det første opslag er helt færdigt; ellers ignorerer appen (korrekt) det næste tryk som et dobbelttryk.
+  await t.page.waitForFunction(() => window.__pubDone >= 1, null, { timeout: 10000 });
   await t.page.evaluate(() => { window.__pub = []; });
   await t.page.click('#btn-publish-all');
-  await t.page.waitForFunction(() => (window.__pub || []).length === 3, null, { timeout: 5000 });
+  await t.page.waitForFunction(() => (window.__pub || []).length === 3, null, { timeout: 15000 });
   pub = await t.page.evaluate(() => window.__pub.map((p) => p.title));
   ok(JSON.stringify(pub) === '["DBA","GulogGratis","eBay"]', 'Lav opslag på alle: én side ad gangen i rækkefølge ' + JSON.stringify(pub));
   ok(t.errors.length === 0, 'ingen JS-fejl' + (t.errors.length ? ': ' + t.errors.join(' | ') : ''));
