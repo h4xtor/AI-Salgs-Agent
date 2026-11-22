@@ -1,10 +1,16 @@
 apply plugin: 'com.android.application'
 apply plugin: 'org.jetbrains.kotlin.android'
 
-def preview = providers.gradleProperty('salgsPreview').map { it == 'true' }.getOrElse(false)
-def apiOrigin = providers.gradleProperty('salgsApiOrigin').getOrElse('')
-if (apiOrigin && !(apiOrigin ==~ /https:\/\/[a-zA-Z0-9.-]+(:[0-9]{1,5})?/)) {
-    throw new GradleException('salgsApiOrigin must be an HTTPS origin without a path')
+// The legacy salgsApiOrigin setting remains a TEST-only fallback. Production
+// must never silently inherit a test backend endpoint.
+def testApiOrigin = providers.gradleProperty('salgsTestApiOrigin').getOrElse(
+    providers.gradleProperty('salgsApiOrigin').getOrElse('')
+)
+def prodApiOrigin = providers.gradleProperty('salgsProdApiOrigin').getOrElse('')
+[testApiOrigin, prodApiOrigin].each { origin ->
+    if (origin && !(origin ==~ /https:\/\/[a-zA-Z0-9.-]+(:[0-9]{1,5})?/)) {
+        throw new GradleException('API origin must be an HTTPS origin without a path')
+    }
 }
 
 android {
@@ -31,13 +37,26 @@ android {
     packagingOptions {
         jniLibs { useLegacyPackaging = true }
     }
+    flavorDimensions "audience"
+    productFlavors {
+        prod {
+            dimension "audience"
+            applicationId "dk.lense.salgsrobot"
+            manifestPlaceholders = [appLabel: "@string/app_name", activityLabel: "@string/title_activity_main"]
+            buildConfigField 'String', 'SALGS_API_ORIGIN', "\"${prodApiOrigin}\""
+        }
+        test {
+            dimension "audience"
+            applicationId "dk.lense.salgsrobot.preview"
+            versionNameSuffix "-test"
+            manifestPlaceholders = [appLabel: "aisalg test", activityLabel: "aisalg test"]
+            buildConfigField 'String', 'SALGS_API_ORIGIN', "\"${testApiOrigin}\""
+        }
+    }
     buildTypes {
         debug {
-            if (preview) {
-                applicationIdSuffix ".preview"
-                versionNameSuffix "-preview"
-                manifestPlaceholders = [appLabel: "aisalg test", activityLabel: "aisalg test"]
-            }
+            // Local debugging uses the Android debug key; only CI release APKs
+            // are signed with the long-lived private release key.
         }
         release {
             minifyEnabled false
