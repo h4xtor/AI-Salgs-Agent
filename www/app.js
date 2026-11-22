@@ -1,7 +1,7 @@
 'use strict';
 
 /* =====================================================================
-   Salgsrobot – tag et billede, få en færdig annonce
+   AI Salg test – tag et billede, få en færdig annonce
    ===================================================================== */
 
 const $ = (sel, el = document) => el.querySelector(sel);
@@ -456,7 +456,7 @@ function viewHome() {
   const needsKey = isLocal() ? !modelReady() : !settings[settings.provider].key;
   const out = [
     topBar({
-      title: 'Salgsrobot',
+      title: 'AI Salg test',
       right: h('button', { class: 'icon-btn', 'aria-label': 'Indstillinger', onclick: () => go('settings') }, icon('gear')),
     }),
   ];

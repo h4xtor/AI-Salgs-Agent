@@ -5,7 +5,8 @@ android {
     namespace "dk.lense.salgsrobot"
     compileSdk rootProject.ext.compileSdkVersion
     defaultConfig {
-        applicationId "dk.lense.salgsrobot"
+        // Testkode: AI Salg test. Hovedkoden bruger dk.lense.aisalg.
+        applicationId "dk.lense.aisalg.test"
         minSdkVersion rootProject.ext.minSdkVersion
         targetSdkVersion rootProject.ext.targetSdkVersion
         versionCode 8
@@ -22,8 +23,26 @@ android {
     packagingOptions {
         jniLibs { useLegacyPackaging = true }
     }
+    // Én fast signeringsnøgle til AI Salg og AI Salg test.
+    // Værdierne kommer kun fra miljøvariabler (GitHub-secrets), aldrig fra filer i koden.
+    def keystorePath = System.getenv("AISALG_KEYSTORE_FILE")
+    def hasFixedKey = keystorePath && file(keystorePath).exists()
+    if (hasFixedKey) {
+        signingConfigs {
+            fast {
+                storeFile file(keystorePath)
+                storePassword System.getenv("AISALG_KEYSTORE_PASSWORD")
+                keyAlias System.getenv("AISALG_KEY_ALIAS")
+                keyPassword System.getenv("AISALG_KEY_PASSWORD")
+            }
+        }
+    }
     buildTypes {
+        debug {
+            if (hasFixedKey) signingConfig signingConfigs.fast
+        }
         release {
+            if (hasFixedKey) signingConfig signingConfigs.fast
             minifyEnabled false
             proguardFiles getDefaultProguardFile('proguard-android.txt'), 'proguard-rules.pro'
         }
