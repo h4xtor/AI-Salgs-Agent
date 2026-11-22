@@ -71,6 +71,6 @@ api.listen(8787, () => console.log('mock api :8787'));
 
 const mime = { '.html': 'text/html', '.js': 'text/javascript', '.css': 'text/css', '.woff2': 'font/woff2' };
 http.createServer((req, res) => {
-  const p = path.join('/home/claude/salgsrobot/www', req.url === '/' ? 'index.html' : req.url.split('?')[0]);
+  const p = path.join(__dirname, '..', '..', 'www', req.url === '/' ? 'index.html' : req.url.split('?')[0]);
   fs.readFile(p, (e, d) => { if (e) { res.writeHead(404); return res.end(); } res.writeHead(200, { 'content-type': mime[path.extname(p)] || 'application/octet-stream' }); res.end(d); });
 }).listen(8788, () => console.log('static :8788'));

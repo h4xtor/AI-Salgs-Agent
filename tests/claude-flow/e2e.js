@@ -1,4 +1,12 @@
-const { chromium } = require('/opt/npm-tools/node_modules/playwright');
+const path = require('path');
+const { chromium } = require('playwright');
+// Testbilleder laves af mkimg.js i ./img (kan overstyres med SR_TEST_DIR).
+const IMG_DIR = process.env.SR_TEST_DIR || path.join(__dirname, 'img');
+const IMG_A = path.join(IMG_DIR, 'img-a.jpg');
+const IMG_B = path.join(IMG_DIR, 'img-b.jpg');
+// Browser: Playwrights egen Chromium som standard. Saet CHROME_PATH for at bruge en bestemt browser.
+const LAUNCH = { args: ['--no-sandbox'] };
+if (process.env.CHROME_PATH) LAUNCH.executablePath = process.env.CHROME_PATH;
 const API = 'http://localhost:8787', WEB = 'http://localhost:8788/';
 let pass = 0, fail = 0;
 const ok = (c, msg) => { if (c) { pass++; console.log('  ✓', msg); } else { fail++; console.log('  ✗ FEJL:', msg); } };
@@ -6,7 +14,7 @@ const setMode = (page, m) => page.evaluate(([u, m]) => fetch(u + '/__mode', { me
 const getLog = async (page) => (await (await fetch(API + '/__log')).json());
 
 (async () => {
-  const browser = await chromium.launch({ executablePath: '/usr/bin/google-chrome', args: ['--no-sandbox'] });
+  const browser = await chromium.launch(LAUNCH);
   const mk = async (seed) => {
     const ctx = await browser.newContext({ viewport: { width: 390, height: 844 }, deviceScaleFactor: 2, permissions: ['clipboard-read', 'clipboard-write'], locale: 'da-DK' });
     const page = await ctx.newPage();
@@ -44,7 +52,7 @@ const getLog = async (page) => (await (await fetch(API + '/__log')).json());
   console.log('\n[2b] Sky: svar og rettet model på tjek-skærmen bruges (Codex-review)');
   t = await mk(seed);
   await setMode(t.page, { missing: true });
-  await t.page.setInputFiles('#file-camera', '/home/claude/sr-test/img-a.jpg');
+  await t.page.setInputFiles('#file-camera', IMG_A);
   await t.page.waitForSelector('.shot');
   await t.page.click('#btn-run');
   await t.page.waitForSelector('#btn-confirm', { timeout: 20000 });
@@ -63,9 +71,9 @@ const getLog = async (page) => (await (await fetch(API + '/__log')).json());
 
   console.log('\n[3] Hele flowet: billeder → resultat');
   t = await mk(seed);
-  await t.page.setInputFiles('#file-camera', '/home/claude/sr-test/img-a.jpg');
+  await t.page.setInputFiles('#file-camera', IMG_A);
   await t.page.waitForSelector('.shot');
-  await t.page.setInputFiles('#file-gallery', ['/home/claude/sr-test/img-b.jpg']);
+  await t.page.setInputFiles('#file-gallery', [IMG_B]);
   await t.page.waitForFunction(() => document.querySelectorAll('.shot').length === 2);
   ok(true, '2 billeder tilføjet');
   await t.page.selectOption('#f-stand', 'Ny');
@@ -129,7 +137,7 @@ const getLog = async (page) => (await (await fetch(API + '/__log')).json());
   console.log('\n[6] pause_turn (lang websøgning)');
   t = await mk(seed);
   await setMode(t.page, { pause: true });
-  await t.page.setInputFiles('#file-camera', '/home/claude/sr-test/img-a.jpg');
+  await t.page.setInputFiles('#file-camera', IMG_A);
   await t.page.waitForSelector('.shot');
   await t.page.click('#btn-run');
   await t.page.waitForSelector('#price-input', { timeout: 20000 });
@@ -141,7 +149,7 @@ const getLog = async (page) => (await (await fetch(API + '/__log')).json());
   console.log('\n[7] Fejlvej: afvist nøgle');
   t = await mk(seed);
   await setMode(t.page, { fail: '401' });
-  await t.page.setInputFiles('#file-camera', '/home/claude/sr-test/img-a.jpg');
+  await t.page.setInputFiles('#file-camera', IMG_A);
   await t.page.waitForSelector('.shot');
   await t.page.click('#btn-run');
   await t.page.waitForSelector('.notice.warn', { timeout: 10000 });
@@ -156,7 +164,7 @@ const getLog = async (page) => (await (await fetch(API + '/__log')).json());
   console.log('\n[8] Delvis fejl: annoncerne fejler, priserne virker');
   t = await mk(seed);
   await setMode(t.page, { fail: 'listings' });
-  await t.page.setInputFiles('#file-camera', '/home/claude/sr-test/img-a.jpg');
+  await t.page.setInputFiles('#file-camera', IMG_A);
   await t.page.waitForSelector('.shot');
   await t.page.click('#btn-run');
   await t.page.waitForSelector('#price-input', { timeout: 20000 });
@@ -171,7 +179,7 @@ const getLog = async (page) => (await (await fetch(API + '/__log')).json());
   console.log('\n[9] Delvis fejl: prissøgning fejler');
   t = await mk(seed);
   await setMode(t.page, { fail: 'research' });
-  await t.page.setInputFiles('#file-camera', '/home/claude/sr-test/img-a.jpg');
+  await t.page.setInputFiles('#file-camera', IMG_A);
   await t.page.waitForSelector('.shot');
   await t.page.click('#btn-run');
   await t.page.waitForSelector('.item-name', { timeout: 20000 });
@@ -184,7 +192,7 @@ const getLog = async (page) => (await (await fetch(API + '/__log')).json());
 
   console.log('\n[10] OpenAI-kompatibel (OpenRouter)');
   t = await mk({ provider: 'openai', openai: { key: 'or-key', model: 'google/gemini-x:online', baseUrl: API + '/v1' }, platforms: { ebay: true, dba: false, gul: false, tradera: false } });
-  await t.page.setInputFiles('#file-camera', '/home/claude/sr-test/img-a.jpg');
+  await t.page.setInputFiles('#file-camera', IMG_A);
   await t.page.waitForSelector('.shot');
   await t.page.click('#btn-run');
   await t.page.waitForSelector('#price-input', { timeout: 20000 });
@@ -196,7 +204,7 @@ const getLog = async (page) => (await (await fetch(API + '/__log')).json());
 
   console.log('\n[11] Billedgrænse og fjernelse');
   t = await mk(seed);
-  await t.page.setInputFiles('#file-gallery', Array(5).fill('/home/claude/sr-test/img-a.jpg'));
+  await t.page.setInputFiles('#file-gallery', Array(5).fill(IMG_A));
   await t.page.waitForFunction(() => document.querySelectorAll('.shot').length === 4);
   ok(await t.page.locator('.shot').count() === 4, 'højst 4 billeder');
   await t.page.click('.shot button >> nth=0');
@@ -205,7 +213,7 @@ const getLog = async (page) => (await (await fetch(API + '/__log')).json());
 
   console.log('\n[12] Androids tilbage-knap');
   t = await mk(seed);
-  await t.page.setInputFiles('#file-camera', '/home/claude/sr-test/img-a.jpg');
+  await t.page.setInputFiles('#file-camera', IMG_A);
   await t.page.waitForSelector('.shot');
   await t.page.click('#btn-run');
   await t.page.waitForSelector('#price-input', { timeout: 20000 });
