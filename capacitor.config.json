@@ -1,6 +1,6 @@
 {
-  "appId": "dk.lense.salgsrobot",
-  "appName": "Salgsrobot",
+  "appId": "dk.lense.aisalg.test",
+  "appName": "AI Salg test",
   "webDir": "www",
   "server": { "androidScheme": "https" },
   "plugins": {
