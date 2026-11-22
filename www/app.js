@@ -315,6 +315,7 @@ function targetCondition(ident) {
 async function research(ident, allowVisual) {
   const safety = window.SaleGuard.check(ident);
   if (!safety.allowed) throw new ApiError('restricted', safety.message);
+  if (!account.server) return researchWithoutServer(ident);
   const field = (value, length) => String(value || '').trim().slice(0, length);
   const input = {
     brand: field(ident.maerke, 80), model: field(ident.model, 80), itemType: field(ident.itemType, 40),
@@ -356,7 +357,51 @@ async function research(ident, allowVisual) {
   }
 }
 
+// Lokal tilstand (ingen server): priser hentes direkte fra eBay og DBA via telefonens usynlige browser,
+// som i 2.5.1. Uden telefonbrowser (fx på en computer) bruges sky-AI'ens websøgning, hvis en sky-AI er valgt.
+async function researchWithoutServer(ident) {
+  const ai = localAi();
+  if (ai && ai.fetchPage) {
+    const fetchPage = (url) => ai.fetchPage({ url, timeoutMs: 25000, settleMs: 1500 });
+    const r = await window.Market.research(ident, fetchPage);
+    const anyOk = Object.values(r.sources).some((src) => src.ok);
+    if (!anyOk) throw new ApiError('scrape', 'Ingen af søgesiderne kunne læses: ' + Object.entries(r.sources).map(([k, v]) => `${k === 'ebay' ? 'eBay' : 'DBA'}: ${v.error}`).join(', '));
+    const comps = r.comps.map((c) => ({ ...c, match: ident.model ? 'model' : 'similar', id: c.url || c.titel }));
+    return { comps, sources: r.sources, nypris: null, note: '' };
+  }
+  if (!isLocal()) return researchWebSearch(ident);
+  throw new ApiError('price', 'Prissøgning kræver telefonen. Du kan skrive din egen pris.');
+}
+
+async function researchWebSearch(ident) {
+  const target = targetCondition(ident);
+  const text = await ask({
+    images: [],
+    search: true,
+    maxTokens: 3000,
+    system: 'Du er prisanalytiker for brugte varer. Du må ALDRIG opfinde priser eller links. Brug kun tal, du faktisk har set på en side eller i et søgeresultat. Svar til sidst med gyldig JSON.',
+    text: `Find ud af, hvad "${ident.vare}" koster lige nu på det brugte marked, og hvad den koster ny. Brug websøgning (3-5 søgninger). Prioritér SOLGTE eBay-auktioner og annoncer på eBay, DBA.dk, GulogGratis.dk, Tradera og lignende. Tag kun med, hvis det er præcis samme model. Sælgerens vare er i stand: ${target}.
+Forslag til søgninger: ${(ident.soegeord || []).join('; ') || ident.vare}.
+Svar til sidst med JSON i dette format:
+{"comps":[{"kilde":"eBay","titel":"...","pris":123.45,"valuta":"USD","url":"https://...","type":"solgt|udbudt","stand":"ny|brugt"}],"nypris":{"pris":0,"valuta":"DKK","kilde":"","url":""},"note":"kort om markedet, fx få solgte"}
+Hvis du intet finder, svar {"comps":[],"nypris":null,"note":"hvad du ledte efter"}.`,
+  });
+  const j = extractJson(text);
+  const comps = (Array.isArray(j.comps) ? j.comps : [])
+    .map((c) => ({
+      kilde: String(c.kilde || ''), titel: String(c.titel || ''), pris: Number(c.pris),
+      valuta: String(c.valuta || '').toUpperCase(), url: /^https:\/\//.test(c.url || '') ? c.url : '',
+      type: c.type === 'solgt' ? 'solgt' : 'udbudt', stand: c.stand === 'ny' ? 'ny' : 'brugt',
+    }))
+    .filter((c) => Number.isFinite(c.pris) && c.pris > 0)
+    .map((c) => ({ ...c, match: ident.model ? 'model' : 'similar', id: c.url || c.titel }));
+  return { comps, nypris: j.nypris && Number(j.nypris.pris) > 0 ? j.nypris : null, note: String(j.note || '') };
+}
+
 async function checkImages(images) {
+  // Billedkontrollen ligger på serveren. I lokal tilstand forlader billederne kun telefonen til den AI, brugeren selv har valgt;
+  // det lokale sikkerhedsfilter (SaleGuard) kører stadig før prissøgning og salgsside.
+  if (!account.server) return;
   try {
     const result = await account.request('/v1/listings/check', { images, consent: true });
     if (result?.allowed === true) return;
@@ -384,6 +429,7 @@ function appendWebSpecs(description, ident, platform) {
 }
 
 function visualChoice(id, checked = false) {
+  if (!account.server) return null; // billedsøgning kræver serveren
   return h('div', {},
     h('label', { class: 'check' }, h('input', { type: 'checkbox', id, checked }), 'Krydstjek varen med billedsøgning'),
     h('p', { class: 'hint' }, 'Det første foto sikkerhedstjekkes hos Google. Ved godkendelse kan det bruges til billedsøgning hos Google og eBay.'));
@@ -570,7 +616,7 @@ window.history.replaceState({ s: 'home' }, '');
 
 function render() {
   const views = { home: viewHome, working: viewWorking, result: viewResult, settings: viewSettings, error: viewError, confirm: viewConfirm, model: viewModel };
-  const view = !account.active ? viewLogin() : !onboarded ? viewModel(true) : views[screen]();
+  const view = account.mode === 'pending' ? [topBar({ title: 'Salgsassistent' })] : !account.active ? viewLogin() : !onboarded ? viewModel(true) : views[screen]();
   app.replaceChildren(...view);
 }
 
@@ -668,7 +714,8 @@ const STEP_DEFS = {
 };
 
 function viewWorking() {
-  const defs = STEP_DEFS[state.stepSet || 'cloud'];
+  const phoneSearch = !account.server && !!(localAi() && localAi().fetchPage);
+  const defs = STEP_DEFS[state.stepSet || 'cloud'].map((d) => d[0] === 'price' && phoneSearch ? ['price', 'Søger priser på eBay og DBA', 'Læser priser direkte fra annoncerne'] : d);
   return [
     topBar({ title: 'Arbejder' }),
     h('p', { class: 'hint' }, isLocal() ? 'AI-modellen kører på telefonen. Det kan tage et minut eller to. Lad appen stå åben.' : 'Det kan tage op til et minut. Lad appen stå åben.'),
@@ -737,7 +784,7 @@ function stopRun() { runId++; running = false; toast('Stoppet'); go('home'); }
 async function runPipeline() {
   if (running || !state.photos.length || !account.active || !onboarded) return;
   state.visualRequested = !!$('#home-visual')?.checked;
-  if (!isLocal() && !window.confirm('Du bruger en AI i skyen. Salgsassistent sender varebillederne til Google til sikkerhedskontrol. Godkendte fotos sendes derefter til den AI-udbyder, du har valgt. Fortsæt?')) return;
+  if (!isLocal() && account.server && !window.confirm('Du bruger en AI i skyen. Salgsassistent sender varebillederne til Google til sikkerhedskontrol. Godkendte fotos sendes derefter til den AI-udbyder, du har valgt. Fortsæt?')) return;
   if (isLocal()) return runLocalIdentify();
   running = true;
   const id = ++runId;
@@ -1504,7 +1551,7 @@ async function publish(sites) {
   if (!r.priceDkk) { toast('Skriv en pris på prisskiltet først.'); return; }
   const images = data[0].d.images;
   if (!images.length) { toast('Tag et nyt varefoto for at åbne salgssiden.'); return; }
-  if (!window.confirm('Inden salgssiden åbnes, sender Salgsassistent varefotos til Google til sikkerhedskontrol. Fortsæt?')) return;
+  if (account.server && !window.confirm('Inden salgssiden åbnes, sender Salgsassistent varefotos til Google til sikkerhedskontrol. Fortsæt?')) return;
   publishing = true;
   const owner = account.id;
   try {
@@ -1633,7 +1680,7 @@ function viewSettings() {
         h('button', { class: 'btn quiet small', onclick: async () => { try { await navigator.clipboard.writeText(errorReport()); toast('Fejlloggen er kopieret'); } catch (x) { toast('Kunne ikke kopiere'); } } }, 'Kopiér fejllog')),
       localAi() && localAi().resetEngine ? h('button', { class: 'btn quiet', onclick: async () => { await localAi().resetEngine(); local.loaded = false; toast('AI-motoren er nulstillet'); } }, 'Nulstil AI-motoren') : null,
       h('button', { class: 'btn quiet', id: 'btn-clear', onclick: () => { if (confirm('Slette alle gemte varer på telefonen?')) { history = []; saveHistory(); toast('Historikken er ryddet'); } } }, 'Ryd historik'),
-      h('button', { class: 'btn quiet', id: 'btn-logout', onclick: () => account.logout().catch(() => toast('Appen er låst. Serverens session udløber automatisk.')) }, 'Log ud af Salgsassistent')),
+      account.server ? h('button', { class: 'btn quiet', id: 'btn-logout', onclick: () => account.logout().catch(() => toast('Appen er låst. Serverens session udløber automatisk.')) }, 'Log ud af Salgsassistent') : null),
   ];
 }
 
@@ -1654,7 +1701,7 @@ $('#file-gallery').addEventListener('change', (e) => { addFiles(e.target.files);
 render();
 account.initialize().then((ready) => {
   login.ready = ready;
-  if (!ready) login.message = 'Loginserveren er ikke sat op i denne udgave.';
+  if (account.mode === 'local') onLogin(account.LOCAL_ACCOUNT); // lokal tilstand: intet login, appen åbner direkte
   render();
 }).catch(() => {
   login.message = 'Login kunne ikke åbnes.';

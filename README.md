@@ -2,7 +2,21 @@
 
 Tag et varefoto. Salgsassistent læser mærkaten, foreslår en pris med kilder og skriver et kort annonceudkast. Åbn din salgsside, tjek udkastet og udgiv selv.
 
-Testudgaven **aisalg test** kan installeres ved siden af Salgsrobot. Den kræver en tilkoblet testserver til app-login og online opslag.
+Testudgaven **aisalg test** kan installeres ved siden af Salgsrobot. Uden serveradresse kører den i lokal tilstand; med en testserver kræver den app-login.
+
+## To tilstande
+Appen vælger selv tilstand ved opstart ud fra build-indstillingen `salgsApiOrigin`.
+
+| | Lokal tilstand (standard) | Server-tilstand |
+|---|---|---|
+| Hvornår | APK bygget uden `-PsalgsApiOrigin` | APK bygget med `-PsalgsApiOrigin=https://…` |
+| Login | Intet login, appen åbner direkte | Login via Google/Apple/Microsoft gennem serveren |
+| AI | Lokal Gemma E2B/E4B (gratis) eller egen sky-nøgle | Samme |
+| Priser | Telefonens usynlige browser læser offentlige søgesider på eBay og DBA (som 2.5.1) | eBay Browse API via serveren |
+| Billedkontrol og billedsøgning | Ikke tilgængelig; det lokale sikkerhedsfilter kører stadig | Google-billedkontrol, eBay/Google billedsøgning |
+| Salgssider | Udfyldes, du trykker selv Udgiv | Samme |
+
+Lokal tilstand bruger en fast lokal konto (`a:000…`), så kladder, historik og salgssidernes login virker, og data fra 2.5.1 bevares. Test: `node tests/lokal-flow/local-mode-e2e.js`.
 
 ## Sådan genkendes en vare (2.5)
 1. **Konto og lokal AI.** Målet for loginopsætningen er eksisterende Google-, Apple- eller Microsoft-konti via den valgte loginudbyder. E-mailregistrering, e-mail-links og anonym adgang skal være slået fra hos udbyderen. Første gang vælger du den gratis Gemma E2B eller E4B til engangsdownload i appen.

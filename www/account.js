@@ -6,7 +6,9 @@
   const fixture = native ? null : window.__SALGS_ACCOUNT_FIXTURE;
   const encode = (bytes) => btoa(String.fromCharCode(...bytes)).replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/, '');
   const idPattern = /^[A-Za-z0-9_-]{43}$/;
-  let origin, flow, session, timer;
+  // Lokal tilstand: ingen server er sat op i denne udgave. Appen kører helt på telefonen uden login.
+  const LOCAL_ACCOUNT = 'a:' + '0'.repeat(64);
+  let origin, flow, session, timer, mode = 'pending';
 
   function lock() {
     clearTimeout(timer);
@@ -16,6 +18,7 @@
   }
 
   async function request(path, data, method = 'POST', authenticated = true) {
+    if (mode === 'local') throw Object.assign(new Error('Denne funktion kræver Salgsassistent-serveren.'), { status: 0, code: 'local_mode' });
     if (authenticated && !window.SalgsAccount.active) throw Object.assign(new Error('Log ind igen.'), { status: 401 });
     const headers = { accept: 'application/json' };
     if (data !== undefined) headers['content-type'] = 'application/json';
@@ -38,15 +41,27 @@
   }
 
   window.SalgsAccount = {
+    LOCAL_ACCOUNT,
+    // 'local' = ingen server, alt kører på telefonen. 'server' = login, billedkontrol og prisopslag via backend.
+    get mode() { return mode; },
+    get server() { return mode === 'server'; },
     get active() { return !!session && session.until > Date.now(); },
     get id() { return this.active ? session.account : null; },
     get pending() { return !!flow && flow.until > Date.now(); },
     get pairing() { return this.pending ? flow.pairing : ''; },
     async initialize() {
-      if (fixture) return true;
-      const configured = (await plugin?.configuration())?.origin;
-      const url = configured ? new URL(configured) : null;
-      if (!url || url.origin !== configured || url.protocol !== 'https:' || url.hostname === 'localhost') return false;
+      if (fixture) { mode = 'server'; return true; }
+      let configured = '';
+      try { configured = (await plugin?.configuration())?.origin || ''; } catch { configured = ''; }
+      let url = null;
+      try { url = configured ? new URL(configured) : null; } catch { url = null; }
+      if (!url || url.origin !== configured || url.protocol !== 'https:' || url.hostname === 'localhost') {
+        // Ingen gyldig serveradresse: lokal tilstand med en fast lokal konto, så kladder, historik og salgssider virker.
+        mode = 'local';
+        session = { token: null, account: LOCAL_ACCOUNT, until: Infinity };
+        return false;
+      }
+      mode = 'server';
       origin = url.origin;
       return true;
     },
@@ -74,10 +89,12 @@
       return data.account;
     },
     async check() {
+      if (mode === 'local') return;
       const data = await request('/v1/app-session', undefined, 'GET');
       if (data?.active !== true) throw new Error('Login kunne ikke verificeres.');
     },
     async logout() {
+      if (mode === 'local') return;
       const revocation = request('/v1/app-session', undefined, 'DELETE');
       flow = null;
       lock();
