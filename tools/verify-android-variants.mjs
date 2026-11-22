@@ -25,8 +25,8 @@ check('Two mutually exclusive Android flavors', () => {
   assert.match(gradle, /flavorDimensions\s+"audience"/);
   assert.match(gradle, /productFlavors\s*\{/);
   assert.match(gradle, /prod\s*\{\s*dimension\s+"audience"\s*applicationId\s+"dk\.lense\.salgsrobot"/);
-  assert.match(gradle, /test\s*\{\s*dimension\s+"audience"\s*applicationId\s+"dk\.lense\.salgsrobot\.preview"/);
-  assert.match(gradle, /test\s*\{[\s\S]*?manifestPlaceholders = \[appLabel: "aisalg test"/);
+  assert.match(gradle, /preview\s*\{\s*dimension\s+"audience"\s*applicationId\s+"dk\.lense\.salgsrobot\.preview"/);
+  assert.match(gradle, /preview\s*\{[\s\S]*?manifestPlaceholders = \[appLabel: "aisalg test"/);
 });
 
 check('Independent backend endpoints', () => {
@@ -44,12 +44,12 @@ check('Manifest placeholders and per-app file provider authorities', () => {
 check('CI compiles both Android flavors', () => {
   for (const task of [
     ':app:assembleProdDebug',
-    ':app:assembleTestDebug',
+    ':app:assemblePreviewDebug',
     ':app:assembleProdRelease',
-    ':app:assembleTestRelease',
-    ':app:testTestDebugUnitTest'
+    ':app:assemblePreviewRelease',
+    ':app:testPreviewDebugUnitTest'
   ]) assert.ok(workflow.includes(task), 'Missing: ' + task);
-  assert.ok(baseline.includes(':app:assembleTestDebug'));
+  assert.ok(baseline.includes(':app:assemblePreviewDebug'));
 });
 
 check('CI signs only on trusted main and verifies both app IDs', () => {
