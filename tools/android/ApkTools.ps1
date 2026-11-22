@@ -57,12 +57,12 @@ function Get-ApkInfo {
 
     $badging = Invoke-Tool $aapt @('dump', 'badging', $Path)
     if ($badging.ExitCode -ne 0) { throw "aapt could not read $Path : $($badging.Output -join ' ')" }
-    $packageLine = @($badging.Output | Where-Object { $_ -like 'package:*' })[0]
+    $packageLine = $badging.Output | Where-Object { $_ -like 'package:*' } | Select-Object -First 1
     if (-not $packageLine) { throw "No package line in aapt output for $Path" }
     $package = [regex]::Match($packageLine, "name='([^']+)'").Groups[1].Value
     $versionCode = [int64][regex]::Match($packageLine, "versionCode='(\d+)'").Groups[1].Value
     $versionName = [regex]::Match($packageLine, "versionName='([^']*)'").Groups[1].Value
-    $labelLine = @($badging.Output | Where-Object { $_ -like "application-label:*" })[0]
+    $labelLine = $badging.Output | Where-Object { $_ -like 'application-label:*' } | Select-Object -First 1
     $label = if ($labelLine) { [regex]::Match($labelLine, "'([^']*)'").Groups[1].Value } else { '' }
 
     $verify = Invoke-Tool $apksigner @('verify', '--print-certs', $Path)
@@ -102,8 +102,10 @@ function Get-InstalledPackageInfo {
     <# Reads versionCode and signer of an app installed on a device by pulling its base APK. Returns $null if not installed. #>
     param([Parameter(Mandatory = $true)][string]$Serial, [Parameter(Mandatory = $true)][string]$Package)
     $adb = Find-AndroidTool 'adb.exe'
-    $pathResult = Invoke-Tool $adb @('-s', $Serial, 'shell', 'pm', 'path', $Package)
-    $baseLine = @($pathResult.Output | Where-Object { $_ -match '^package:.*base\.apk' })[0]
+    # --user 0 = the owner profile. Without it pm fails ("Shell does not have permission to access
+    # user 150") when a secondary profile such as Secure Folder is the current user.
+    $pathResult = Invoke-Tool $adb @('-s', $Serial, 'shell', 'pm', 'path', '--user', '0', $Package)
+    $baseLine = $pathResult.Output | Where-Object { $_ -match '^package:.*base\.apk' } | Select-Object -First 1
     if (-not $baseLine) { return $null }
     $remote = ($baseLine -replace '^package:', '').Trim()
     $temp = Join-Path ([IO.Path]::GetTempPath()) ("installed-" + [Guid]::NewGuid().ToString("N") + ".apk")
