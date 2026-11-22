@@ -50,5 +50,15 @@ din branch → **pull request til `develop`** (åbn den som draft tidligt) → g
 - Slette filer, branches eller data uden at spørge. Rigtige betalinger. Genstart af Windows.
 - Opfundne priser, modelnumre eller testresultater. Skriv aldrig at noget virker uden at have kørt det.
 
+## Hvis du arbejder direkte fra GitHub (ingen lokale mapper)
+Gælder cloud-AI'er og web-AI'er, der kloner repoet i stedet for at bruge Lennarts mapper. Når Lennart siger "arbejd på test", så gør du dette:
+1. Hent repoet og se, hvad andre laver: `gh repo clone h4xtor/AI-Salgs-Agent`, derefter `git fetch --all --prune`, `git branch -r` og `gh pr list --state open`.
+2. Har du allerede en branch `<ai>/...`? Fortsæt der. Ellers opret din egen ud fra `develop`: `git switch -c <ai>/<opgave> origin/develop`. Du har ikke brug for en worktree.
+3. Arbejd og commit kun på din egen branch (mærket med navn og model, regel 12). Skift aldrig til at committe på `develop` eller `main`.
+4. Push din branch: `git push -u origin <ai>/<opgave>`, og åbn en draft-PR mod `develop`: `gh pr create --draft --base develop`. Brug PR-skabelonen.
+5. Kan du kun redigere via GitHubs webside: opret først branchen `<ai>/<opgave>` ud fra `develop` dér, og åbn derefter en PR. Rediger aldrig direkte på `develop` eller `main`.
+6. Kør `npm ci`, `npm test` og `node tools/verify-android-variants.mjs`, hvis du kan, og skriv i PR'en hvad der faktisk blev kørt. Kan du ikke køre dem, så skriv det.
+7. Ord som "test" betyder udviklingsflowet (`develop` og TestSalgsrobot). Prod/`main` ændres kun af en PR `develop` → `main`, som Lennart godkender.
+
 ## Slut hver session med en kort status
 Færdigt / I gang / Næste skridt / Blokeret af. (Også i PR'en.)
