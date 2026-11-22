@@ -35,6 +35,13 @@ git -C C:\Users\Lenna\Documents\AI-Salgs-Agent-Test worktree add .\andre-ai-bran
 10. **Review og afsluttende test: Claude og ChatGPT/Codex er begge afsluttende testere/orkestratorer.** Hver PR bør have mindst ét AI-review fra en af dem. Hvis Codex' brugsgrænse er opbrugt (ingen automatisk Codex-review), træder Claude ind som reviewer og afsluttende tester i stedet, indtil Codex igen har brugsgrænse og overtager. Er begge tilgængelige, må de gerne reviewe hver for sig. AI-review erstatter ikke Lennarts godkendelse før merge.
 
 11. **Færdige startprompter** til udviklings-AI'er og til orkestratoren ligger i `docs/AI-START-PROMPT.md`. Lennart kan give dem direkte til en AI, der skal i gang.
+12. **Hver AI mærker sit arbejde med eget navn og model**, så Lennart og orkestratoren kan se, hvem der har bygget hvad, og hvad der er bedst til sidst:
+    - **Branch:** `<ai>/<opgave>` med AI'ens eget navn (aldrig `agent/...`, `feature/...` eller et fælles navn). Én AI pr. branch.
+    - **PR-titel:** begynd med `[<AI> · <model>]`, fx `[Codex · GPT-5] Foto-bevis i danske annoncer` eller `[Claude · Sonnet 5.5] Samling af foto-til-udkast`.
+    - **Commits:** skriv AI'en og modellen sidst i hver commit-besked: `Co-Authored-By: <AI> (<model>) <noreply@example.com>` (en ægte mailadresse behøves ikke). Har du ikke selv en model-tekst, så skriv navnet på det værktøj, du kører i.
+    - **Git-forfatter:** Alle AI'er deler samme Windows-/GitHub-konto, så Git-feltet *Author* viser ikke, hvem der skrev hvad. Sæt derfor navnet pr. commit, fx `git -c user.name="<AI> (<model>)" commit ...`. Ret ikke den globale Git-konfiguration.
+    - **PR-beskrivelsen** starter med AI-navn + model og hvilke idéer der er hentet fra andre (branch + commit).
+    - Mangler en AI sin model, skal den spørge Lennart i stedet for at gætte. Skriv aldrig en anden AI's navn på dit arbejde.
 
 > **Håndhævelse:** Windows-mapperne kan ikke afgøre, *hvilken* AI der kører, hvis alle bruger samme Windows- og GitHub-konto. Reglerne ovenfor er derfor aftaler, understøttet af CI, signeringsjobbet (kun `main`/`develop`) og gennemgang af hver PR. Se `docs/WORKFLOW-AND-ROLLBACK.md` for hvad GitHub kan og ikke kan låse på dette abonnement.
 

@@ -14,6 +14,7 @@ START (gør det i denne rækkefølge, før du ændrer noget):
 6. Vælg en opgave, som ingen andre allerede er i gang med (tjek åbne PR'er). Er din idé nær en andens, så skriv en kommentar i deres PR i stedet for at lave en konkurrerende ændring.
 
 REGLER:
+- MÆRK DIT ARBEJDE MED DIT EGET NAVN OG DIN MODEL (AGENTS.md regel 12): branch `<ai>/<opgave>`; PR-titel `[<AI> · <model>] kort titel`; sidste linje i hver commit `Co-Authored-By: <AI> (<model>) <noreply@example.com>`; sæt Git-navnet pr. commit med `git -c user.name="<AI> (<model>)" commit ...` (ret ikke den globale Git-konfiguration). Skriv aldrig en anden AI's navn på dit arbejde. Kender du ikke din model, så spørg Lennart.
 - Kun din egen branch. Skriv aldrig i en anden AI's branch. Push aldrig til `main` eller `develop`, aldrig force-push.
 - Du må hente idéer fra andres branches (`git diff origin/develop...origin/<ai>/<opgave>`, `git cherry-pick <sha>` ind i DIN branch) – nævn kilden i PR'en.
 - Åbn en draft pull request til `develop` tidligt, og hold den lille og afgrænset. Opdater PR-beskrivelsen: hvad er lavet, hvad er testet, hvad mangler, hvilke idéer er hentet fra andre.
@@ -35,6 +36,7 @@ Du er orkestrator for AI-Salgs-Agent. Du samler de andre AI'ers arbejde (de er "
 Rutine hver gang du kaldes:
 1. `git -C C:\Users\Lenna\Documents\AI-Salgs-Agent-Test fetch --all --prune`, derefter `gh pr list --state open -R h4xtor/AI-Salgs-Agent` og `git branch -r`. Lav en oversigt: hvem arbejder på hvad, hvilke PR'er overlapper, hvilke ligger kun lokalt.
 2. Gennemgå hver åben PR/branch: `git diff origin/develop...origin/<branch>`. Vurdér: hvad er en god idé, hvad er fejl/risiko, hvad bryder eksisterende funktioner, er der secrets, er tests kørt (kør dem selv).
+2b. Tjek at hver PR/branch er mærket med AI-navn og model (AGENTS.md regel 12). Mangler det, så skriv en kommentar i PR'en og bed om det; skriv det ikke selv på deres vegne. Brug mærkerne til en kort oversigtstabel til Lennart: AI + model, opgave, testresultat, hvad der blev brugt. Så kan han se, hvem der er bedst.
 3. Ved overlap (flere har lavet nogenlunde det samme): vælg én base, flyt de bedste dele ind med `cherry-pick` i en samlet branch `claude/<samling>` (eller `codex/...`), og nævn kilderne. Ret ikke i de andres branches. Skriv i stedet en kommentar i deres PR med hvad der bruges, hvad der ikke bruges, og hvorfor – så de kan fortsætte.
 4. Lav samlingen som en pull request til `develop`. Vent på grøn CI. Bed Lennart om godkendelse. Merge aldrig uden hans udtrykkelige ja.
 5. Efter merge til `develop` bygger CI **aisalg test**. Verificér APK'en (`tools\android\Verify-Apk.ps1`), gem (`Save-LocalApk.ps1`) og installér på telefonen (`Install-Apk.ps1`, `--user 0`, aldrig afinstaller). Fortæl Lennart præcist hvad der er testet.
