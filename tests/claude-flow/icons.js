@@ -1,6 +1,6 @@
-const sharp = require('/opt/npm-tools/node_modules/sharp');
+const sharp = require('sharp');
 const fs = require('fs');
-const res = '/home/claude/salgsrobot/android/app/src/main/res';
+const res = require('path').join(__dirname, '..', '..', 'android', 'app', 'src', 'main', 'res');
 const NAVY = '#16213a', YEL = '#ffc72c';
 // Prisskilt (viewBox 0 0 100 100). Tegnet i den sikre midterzone.
 const tag = (rot = -14) => `<g transform="rotate(${rot} 50 50)"><path d="M16 50 L30 33 H82 V67 H30 Z" fill="${YEL}"/><circle cx="31" cy="50" r="3.2" fill="${NAVY}"/><path d="M45 44 h6 v12 h-6 z M55 44 h14 v3.6 H55 z M55 52.4 h14 V56 H55 z" fill="${NAVY}" opacity="0"/><text x="58" y="56.5" font-family="Arial, Helvetica, sans-serif" font-weight="900" font-size="17" text-anchor="middle" fill="${NAVY}">kr</text></g>`;
