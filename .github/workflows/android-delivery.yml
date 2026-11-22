@@ -1,9 +1,12 @@
-name: Auto Salg AI - separate Android Prod and Test APKs
+name: Auto Salg AI - Android Prod and Test APKs
 
+# develop -> builds, tests and signs ONLY the Test app (aisalg test, dk.lense.salgsrobot.preview)
+# main    -> builds, tests and signs ONLY the Prod app (Salgsrobot, dk.lense.salgsrobot)
+# pull requests -> compile + test only. They never see signing secrets.
 on:
   pull_request:
   push:
-    branches: [main]
+    branches: [main, develop]
   workflow_dispatch:
 
 permissions:
@@ -15,30 +18,30 @@ concurrency:
 
 jobs:
   build:
-    name: Compile and verify Prod + Test
+    name: Compile and test Prod + Test
     runs-on: ubuntu-24.04
     timeout-minutes: 45
     steps:
       - name: Check out source
-        uses: actions/checkout@v4
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         with:
           persist-credentials: false
 
       - name: Set up Node.js
-        uses: actions/setup-node@v4
+        uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38 # v6
         with:
-          node-version: "22"
+          node-version: "24"
           cache: npm
 
       - name: Set up Java
-        uses: actions/setup-java@v4
+        uses: actions/setup-java@d1374f8ac74474200d16ef8ecee22c7ae7a51880 # v6
         with:
           distribution: temurin
           java-version: "21"
           cache: gradle
 
       - name: Set up Android SDK
-        uses: android-actions/setup-android@v4
+        uses: android-actions/setup-android@be39fa834029ff78f1a44aa3bb0819b8fc2bd8fd # v4
         with:
           packages: platform-tools
 
@@ -51,23 +54,22 @@ jobs:
       - name: Synchronize Capacitor Android project
         run: npx --no-install cap sync android
 
-      - name: Check variant separation contract
+      - name: Check variant, workflow and signing contract
         run: node tools/verify-android-variants.mjs
 
-      - name: Syntax-check local PowerShell key setup
+      - name: Syntax-check PowerShell tools
         shell: pwsh
         run: |
-          $tokens = $null
-          $errors = $null
-          [System.Management.Automation.Language.Parser]::ParseFile(
-            (Resolve-Path tools/setup-android-signing.ps1).Path,
-            [ref]$tokens,
-            [ref]$errors
-          ) | Out-Null
-          if ($errors.Count -gt 0) {
-            $errors | ForEach-Object { Write-Error $_.Message }
-            throw 'PowerShell setup script contains syntax errors'
+          $failed = $false
+          foreach ($file in Get-ChildItem -Path tools -Recurse -Filter *.ps1) {
+            $errors = $null
+            [System.Management.Automation.Language.Parser]::ParseFile($file.FullName, [ref]$null, [ref]$errors) | Out-Null
+            if ($errors.Count -gt 0) {
+              $errors | ForEach-Object { Write-Error "$($file.Name): $($_.Message)" }
+              $failed = $true
+            }
           }
+          if ($failed) { throw 'PowerShell tools contain syntax errors' }
 
       - name: Set monotonically increasing CI version
         shell: bash
@@ -76,6 +78,8 @@ jobs:
           GRADLE_FILE="android/app/build.gradle"
           BASE_VERSION="$(sed -nE 's/^[[:space:]]*versionName "([^"]+)".*/\1/p' "$GRADLE_FILE" | head -n 1)"
           test -n "$BASE_VERSION"
+          # run_number only ever grows for this workflow, so every CI APK (Test and Prod) has a
+          # higher versionCode than the previous one and can update over it.
           VERSION_CODE=$((100000 + GITHUB_RUN_NUMBER))
           VERSION_NAME="${BASE_VERSION}+ci.${GITHUB_RUN_NUMBER}"
           sed -i -E "s/^[[:space:]]*versionCode [0-9]+$/        versionCode $VERSION_CODE/" "$GRADLE_FILE"
@@ -83,7 +87,7 @@ jobs:
           grep -F "versionCode $VERSION_CODE" "$GRADLE_FILE"
           grep -F "versionName \"$VERSION_NAME\"" "$GRADLE_FILE"
 
-      - name: Compile both unsigned releases and debug variants
+      - name: Compile both flavors, run Android unit tests
         shell: bash
         env:
           TEST_API_ORIGIN: ${{ vars.SALGS_TEST_API_ORIGIN }}
@@ -94,12 +98,12 @@ jobs:
           cd android
           ./gradlew :app:assembleProdDebug :app:assemblePreviewDebug \
             :app:assembleProdRelease :app:assemblePreviewRelease \
-            :app:testPreviewDebugUnitTest --no-daemon --stacktrace \
+            :app:testPreviewDebugUnitTest :app:testProdDebugUnitTest --no-daemon --stacktrace \
             "-PsalgsTestApiOrigin=$TEST_API_ORIGIN" \
             "-PsalgsProdApiOrigin=$PROD_API_ORIGIN"
 
       - name: Store unsigned APKs and debug artifacts
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f # v6
         with:
           name: android-untrusted-${{ github.run_number }}
           path: |
@@ -111,31 +115,35 @@ jobs:
           retention-days: 14
 
       - name: Store Android test results
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f # v6
         if: always()
         with:
           name: android-unit-results-${{ github.run_number }}
-          path: android/app/build/test-results/testPreviewDebugUnitTest/
+          path: |
+            android/app/build/test-results/testPreviewDebugUnitTest/
+            android/app/build/test-results/testProdDebugUnitTest/
           retention-days: 7
 
   sign:
-    name: Sign and publish separate installable APK artifacts
+    name: Sign APK (Test on develop, Prod on main)
     needs: build
-    # NEVER expose release signing credentials to pull requests.
-    if: github.ref == 'refs/heads/main' && (github.event_name == 'push' || github.event_name == 'workflow_dispatch')
+    # NEVER expose release signing credentials to pull requests or to any other branch.
+    if: github.event_name != 'pull_request' && (github.ref == 'refs/heads/main' || github.ref == 'refs/heads/develop')
     runs-on: ubuntu-24.04
     timeout-minutes: 20
     environment: android-beta
     env:
-      # This GitHub secret is the BASE64 CONTENTS of the PKCS12/JKS keystore,
-      # not a path. The setup script puts the actual path into a local file.
+      # This GitHub secret is the BASE64 CONTENTS of the PKCS12/JKS keystore, not a path.
       AISALG_KEYSTORE_FILE: ${{ secrets.AISALG_KEYSTORE_FILE }}
       AISALG_KEYSTORE_PASSWORD: ${{ secrets.AISALG_KEYSTORE_PASSWORD }}
       AISALG_KEY_ALIAS: ${{ secrets.AISALG_KEY_ALIAS }}
       AISALG_KEY_PASSWORD: ${{ secrets.AISALG_KEY_PASSWORD }}
-      FIREBASE_TEST_ANDROID_APP_ID: ${{ secrets.FIREBASE_TEST_ANDROID_APP_ID }}
-      FIREBASE_TESTER_EMAILS: ${{ secrets.FIREBASE_TESTER_EMAILS }}
-      FIREBASE_SERVICE_ACCOUNT_JSON: ${{ secrets.FIREBASE_SERVICE_ACCOUNT_JSON }}
+      # Public SHA-256 fingerprint of the permanent certificate (repository VARIABLE, not secret).
+      EXPECTED_CERT_SHA256: ${{ vars.AISALG_CERT_SHA256 }}
+      # develop -> preview (Test).  main -> prod (Prod).
+      VARIANT: ${{ github.ref == 'refs/heads/main' && 'prod' || 'preview' }}
+      EXPECTED_PACKAGE: ${{ github.ref == 'refs/heads/main' && 'dk.lense.salgsrobot' || 'dk.lense.salgsrobot.preview' }}
+      ENV_NAME: ${{ github.ref == 'refs/heads/main' && 'prod' || 'test' }}
     steps:
       - name: Require all four permanent signing secrets
         shell: bash
@@ -147,13 +155,13 @@ jobs:
           fi
 
       - name: Set up Java for signing
-        uses: actions/setup-java@v4
+        uses: actions/setup-java@d1374f8ac74474200d16ef8ecee22c7ae7a51880 # v6
         with:
           distribution: temurin
           java-version: "21"
 
       - name: Set up Android build tools
-        uses: android-actions/setup-android@v4
+        uses: android-actions/setup-android@be39fa834029ff78f1a44aa3bb0819b8fc2bd8fd # v4
         with:
           packages: platform-tools
 
@@ -161,12 +169,12 @@ jobs:
         run: sdkmanager "build-tools;35.0.0"
 
       - name: Download unsigned release builds
-        uses: actions/download-artifact@v4
+        uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
         with:
           name: android-untrusted-${{ github.run_number }}
           path: artifacts
 
-      - name: Sign both app IDs with the same permanent keystore
+      - name: Sign the ${{ env.ENV_NAME }} APK with the permanent keystore
         shell: bash
         run: |
           set -euo pipefail
@@ -178,78 +186,92 @@ jobs:
           test -s "$KEYSTORE_PATH"
           TOOLS="$ANDROID_HOME/build-tools/35.0.0"
 
-          sign_variant() {
-            local variant="$1" expected_package="$2" output="$3"
-            local input aligned observed_package
-            input="$(find artifacts -type f -name "app-${variant}-release-unsigned.apk" -print -quit)"
-            if [[ -z "$input" ]]; then
-              echo "::error::Missing unsigned $variant release APK"
+          input="$(find artifacts -type f -name "app-${VARIANT}-release-unsigned.apk" -print -quit)"
+          if [[ -z "$input" ]]; then
+            echo "::error::Missing unsigned $VARIANT release APK"
+            exit 1
+          fi
+          aligned="dist/${VARIANT}.aligned.apk"
+          output="dist/aisalg-${ENV_NAME}-${GITHUB_RUN_NUMBER}.apk"
+          "$TOOLS/zipalign" -f -p 4 "$input" "$aligned"
+          "$TOOLS/apksigner" sign \
+            --ks "$KEYSTORE_PATH" \
+            --ks-key-alias "$AISALG_KEY_ALIAS" \
+            --ks-pass env:AISALG_KEYSTORE_PASSWORD \
+            --key-pass env:AISALG_KEY_PASSWORD \
+            --out "$output" "$aligned"
+          "$TOOLS/apksigner" verify --verbose "$output"
+
+          badging="$("$TOOLS/aapt" dump badging "$output")"
+          observed_package="$(sed -nE "s/^package: name='([^']+)'.*/\1/p" <<<"$badging" | head -n 1)"
+          version_code="$(sed -nE "s/^package:.* versionCode='([0-9]+)'.*/\1/p" <<<"$badging" | head -n 1)"
+          version_name="$(sed -nE "s/^package:.* versionName='([^']+)'.*/\1/p" <<<"$badging" | head -n 1)"
+          if [[ "$observed_package" != "$EXPECTED_PACKAGE" ]]; then
+            echo "::error::Wrong package ID for $VARIANT: $observed_package (expected $EXPECTED_PACKAGE)"
+            exit 1
+          fi
+          cert_sha="$("$TOOLS/apksigner" verify --print-certs "$output" | sed -nE 's/^Signer #1 certificate SHA-256 digest: ([0-9a-f]+)$/\1/p' | head -n 1)"
+          test -n "$cert_sha"
+          if [[ -n "${EXPECTED_CERT_SHA256:-}" ]]; then
+            expected="$(tr -d ': ' <<<"$EXPECTED_CERT_SHA256" | tr 'A-F' 'a-f')"
+            if [[ "$cert_sha" != "$expected" ]]; then
+              echo "::error::Signing certificate $cert_sha does not match the permanent certificate $expected"
               exit 1
             fi
-            aligned="dist/${variant}.aligned.apk"
-            "$TOOLS/zipalign" -f -p 4 "$input" "$aligned"
-            "$TOOLS/apksigner" sign \
-              --ks "$KEYSTORE_PATH" \
-              --ks-key-alias "$AISALG_KEY_ALIAS" \
-              --ks-pass env:AISALG_KEYSTORE_PASSWORD \
-              --key-pass env:AISALG_KEY_PASSWORD \
-              --out "$output" "$aligned"
-            "$TOOLS/apksigner" verify --verbose "$output"
-            observed_package="$("$TOOLS/aapt" dump badging "$output" | sed -nE "s/^package: name='([^']+)'.*/\1/p" | head -n 1)"
-            if [[ "$observed_package" != "$expected_package" ]]; then
-              echo "::error::Wrong package ID for $variant: $observed_package"
-              exit 1
-            fi
-            echo "$variant package verified: $observed_package"
-            rm -f "$aligned"
-          }
+            echo "Certificate matches the permanent certificate (AISALG_CERT_SHA256)."
+          else
+            echo "::warning::Repository variable AISALG_CERT_SHA256 is not set, so the signer was not compared with the permanent certificate."
+          fi
+          sha256sum "$output" | cut -d' ' -f1 > "${output}.sha256"
+          printf '{"environment":"%s","package":"%s","versionCode":%s,"versionName":"%s","certSha256":"%s","commit":"%s","run":%s}\n' \
+            "$ENV_NAME" "$observed_package" "$version_code" "$version_name" "$cert_sha" "$GITHUB_SHA" "$GITHUB_RUN_NUMBER" > "${output}.json"
+          echo "$ENV_NAME APK verified: $observed_package versionCode=$version_code cert=$cert_sha"
+          rm -f "$aligned"
 
-          sign_variant prod dk.lense.salgsrobot "dist/aisalg-prod-${GITHUB_RUN_NUMBER}.apk"
-          sign_variant preview dk.lense.salgsrobot.preview "dist/aisalg-test-${GITHUB_RUN_NUMBER}.apk"
-
-      - name: Upload installable Prod APK (NOT public distribution)
-        uses: actions/upload-artifact@v4
+      - name: Upload the signed ${{ env.ENV_NAME }} APK (NOT public distribution)
+        uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f # v6
         with:
-          name: aisalg-prod-signed-${{ github.run_number }}
-          path: dist/aisalg-prod-*.apk
+          name: aisalg-${{ env.ENV_NAME }}-signed-${{ github.run_number }}
+          path: dist/aisalg-${{ env.ENV_NAME }}-*
           if-no-files-found: error
-          retention-days: 30
+          retention-days: ${{ github.ref == 'refs/heads/main' && 90 || 30 }}
 
-      - name: Upload installable Test APK
-        uses: actions/upload-artifact@v4
-        with:
-          name: aisalg-test-signed-${{ github.run_number }}
-          path: dist/aisalg-test-*.apk
-          if-no-files-found: error
-          retention-days: 30
-
+      # Firebase App Distribution is for the TEST app only and runs only for develop.
       - name: Check optional Firebase TEST distribution
         id: firebase
+        if: env.VARIANT == 'preview'
         shell: bash
+        env:
+          FIREBASE_TEST_ANDROID_APP_ID: ${{ secrets.FIREBASE_TEST_ANDROID_APP_ID }}
+          FIREBASE_TESTER_EMAILS: ${{ secrets.FIREBASE_TESTER_EMAILS }}
+          FIREBASE_SERVICE_ACCOUNT_JSON: ${{ secrets.FIREBASE_SERVICE_ACCOUNT_JSON }}
         run: |
           set -euo pipefail
           if [[ -n "$FIREBASE_TEST_ANDROID_APP_ID" && -n "$FIREBASE_TESTER_EMAILS" && -n "$FIREBASE_SERVICE_ACCOUNT_JSON" ]]; then
             echo "ready=true" >> "$GITHUB_OUTPUT"
           else
             echo "ready=false" >> "$GITHUB_OUTPUT"
-            echo "::notice::Signed test APK uploaded to GitHub Actions. Firebase auto-delivery is disabled until its three TEST-only secrets are configured."
+            echo "::notice::Signed test APK uploaded to GitHub Actions. Firebase tester delivery is off until its three TEST-only secrets are configured."
           fi
 
       - name: Set up Node.js for Firebase CLI
         if: steps.firebase.outputs.ready == 'true'
-        uses: actions/setup-node@v4
+        uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38 # v6
         with:
-          node-version: "22"
+          node-version: "24"
 
       - name: Authenticate to Firebase
         if: steps.firebase.outputs.ready == 'true'
-        uses: google-github-actions/auth@v2
+        uses: google-github-actions/auth@c200f3691d83b41bf9bbd8638997a462592937ed # v2
         with:
           credentials_json: ${{ secrets.FIREBASE_SERVICE_ACCOUNT_JSON }}
 
       - name: Send TEST APK to Firebase testers
         if: steps.firebase.outputs.ready == 'true'
         shell: bash
+        env:
+          FIREBASE_TEST_ANDROID_APP_ID: ${{ secrets.FIREBASE_TEST_ANDROID_APP_ID }}
+          FIREBASE_TESTER_EMAILS: ${{ secrets.FIREBASE_TESTER_EMAILS }}
         run: |
           set -euo pipefail
           npm install --global firebase-tools

@@ -1,155 +1,63 @@
 #Requires -Version 5.1
 <#
 .SYNOPSIS
-  Fetches the latest signed Android beta from the private GitHub repository and
-  installs it on an already authorized Android device using ADB.
+Downloads the latest signed APK from GitHub Actions and installs it on a connected phone with ADB.
 .DESCRIPTION
-  This is an optional developer workflow. It never uninstalls the app, resets
-  data, exposes wireless ADB to the internet, or enables developer options.
-  Requirements: gh (authenticated), adb, and an already paired/connected phone.
+-Environment test (default): latest successful run on `develop`, artifact aisalg-test-signed-<run>.
+-Environment prod:           latest successful run on `main`,    artifact aisalg-prod-signed-<run>.
+The APK is checked by tools/android/Install-Apk.ps1 (valid signature, right package, SAME signer as the
+installed app, higher versionCode) and installed with `adb install -r`. It never uninstalls an app,
+never clears data and never opens ADB to the internet. Requires: gh (authenticated), adb, a paired phone.
 .EXAMPLE
-  .\android-adb-latest.ps1
+.\tools\deploy\android-adb-latest.ps1
 .EXAMPLE
-  .\android-adb-latest.ps1 -ConnectAddress "192.168.1.50:41321"
+.\tools\deploy\android-adb-latest.ps1 -Environment prod -CheckOnly
 #>
 [CmdletBinding()]
 param(
-    [Parameter()]
-    [ValidateNotNullOrEmpty()]
-    [string]$Repository = "h4xtor/AI-Salgs-Agent",
-
-    [Parameter()]
-    [ValidateNotNullOrEmpty()]
-    [string]$Workflow = "android-delivery.yml",
-
-    [Parameter()]
-    [string]$ConnectAddress = "",
-
-    [Parameter()]
-    [string]$DeviceSerial = ""
+    [ValidateSet('test', 'prod')][string]$Environment = 'test',
+    [string]$Repository = 'h4xtor/AI-Salgs-Agent',
+    [string]$Workflow = 'android-delivery.yml',
+    [string]$ConnectAddress = '',
+    [string]$DeviceSerial = '',
+    [switch]$CheckOnly
 )
-
 Set-StrictMode -Version Latest
-$ErrorActionPreference = "Stop"
+$ErrorActionPreference = 'Stop'
 
-function Assert-CommandPresent {
-    param([Parameter(Mandatory = $true)][string]$Name)
-    if ($null -eq (Get-Command $Name -ErrorAction SilentlyContinue)) {
-        throw "Required tool '$Name' not found in PATH. Install it before running this deployment."
-    }
-}
+if ($null -eq (Get-Command gh -ErrorAction SilentlyContinue)) { throw "Required tool 'gh' not found in PATH." }
+$branch = if ($Environment -eq 'prod') { 'main' } else { 'develop' }
 
-function Invoke-CheckedCommand {
-    param(
-        [Parameter(Mandatory = $true)][string]$Executable,
-        [Parameter(Mandatory = $true)][string[]]$Arguments
-    )
-    $result = & $Executable @Arguments 2>&1
-    if ($LASTEXITCODE -ne 0) {
-        throw "$Executable exited with code $LASTEXITCODE : $($result -join ' ')"
-    }
-    return $result
-}
+$runsJson = (& gh run list --repo $Repository --workflow $Workflow --branch $branch --status success --limit 20 --json databaseId,number) -join [Environment]::NewLine
+if ($LASTEXITCODE -ne 0) { throw 'gh run list failed.' }
+$runs = @(ConvertFrom-Json -InputObject $runsJson)
+if ($runs.Count -eq 0) { throw "No successful $Workflow run found on $branch." }
 
-Assert-CommandPresent "gh"
-Assert-CommandPresent "adb"
-
-$null = Invoke-CheckedCommand -Executable "gh" -Arguments @("auth", "status")
-$null = Invoke-CheckedCommand -Executable "adb" -Arguments @("start-server")
-
-if (-not [string]::IsNullOrWhiteSpace($ConnectAddress)) {
-    $null = Invoke-CheckedCommand -Executable "adb" -Arguments @("connect", $ConnectAddress)
-}
-
-$deviceLines = @(Invoke-CheckedCommand -Executable "adb" -Arguments @("devices"))
-$availableDevices = @(
-    foreach ($line in $deviceLines) {
-        if ($line -match '^([^\s]+)\s+device(?:\s|$)') {
-            $Matches[1]
-        }
-    }
-)
-
-if ($availableDevices.Count -eq 0) {
-    throw "No authorized ADB device is connected. On the S24 Ultra, open Developer options > Wireless debugging, pair with the trusted PC, and connect with adb."
-}
-
-if ([string]::IsNullOrWhiteSpace($DeviceSerial)) {
-    if ($availableDevices.Count -ne 1) {
-        throw "Multiple ADB devices detected: $($availableDevices -join ', '). Specify -DeviceSerial."
-    }
-    $DeviceSerial = [string]$availableDevices[0]
-}
-elseif ($availableDevices -notcontains $DeviceSerial) {
-    throw "Requested device '$DeviceSerial' is not currently online and authorized."
-}
-
-Write-Host "Android device: $DeviceSerial"
-
-$runsJson = @(Invoke-CheckedCommand -Executable "gh" -Arguments @(
-    "run", "list",
-    "--repo", $Repository,
-    "--workflow", $Workflow,
-    "--branch", "main",
-    "--status", "success",
-    "--limit", "20",
-    "--json", "databaseId,number"
-)) -join [Environment]::NewLine
-
-$runs = @($runsJson | ConvertFrom-Json)
-if ($runs.Count -eq 0) {
-    throw "No successful Android delivery workflow runs found on main."
-}
-
-$temporaryDirectory = Join-Path ([System.IO.Path]::GetTempPath()) ("auto-salg-apk-" + [Guid]::NewGuid().ToString("N"))
-$null = New-Item -ItemType Directory -Path $temporaryDirectory -Force
-
+$temp = Join-Path ([IO.Path]::GetTempPath()) ("aisalg-apk-" + [Guid]::NewGuid().ToString("N"))
+New-Item -ItemType Directory -Path $temp -Force | Out-Null
 try {
-    $apkFile = $null
+    $apk = $null
     foreach ($run in $runs) {
-        $artifactName = "android-beta-$($run.number)"
-        $candidateFolder = Join-Path $temporaryDirectory "$($run.databaseId)"
-        $null = New-Item -ItemType Directory -Path $candidateFolder -Force
-
-        # Older successful runs might have no signed APK artifact. Try the next.
-        $null = & gh run download "$($run.databaseId)" --repo $Repository --name $artifactName --dir $candidateFolder 2>&1
-        if ($LASTEXITCODE -ne 0) {
-            continue
-        }
-
-        $candidates = @(Get-ChildItem -LiteralPath $candidateFolder -Filter "*.apk" -Recurse -File)
-        if ($candidates.Count -eq 1) {
-            $apkFile = $candidates[0]
-            Write-Host "Downloaded beta artifact: $artifactName"
-            break
-        }
-
-        if ($candidates.Count -gt 1) {
-            throw "Artifact '$artifactName' unexpectedly contains multiple APKs. Refusing to choose automatically."
-        }
+        $name = "aisalg-$Environment-signed-$($run.number)"
+        $dir = Join-Path $temp "$($run.databaseId)"
+        New-Item -ItemType Directory -Path $dir -Force | Out-Null
+        $previous = $ErrorActionPreference; $ErrorActionPreference = 'Continue'
+        & gh run download "$($run.databaseId)" --repo $Repository --name $name --dir $dir 2>&1 | Out-Null
+        $code = $LASTEXITCODE; $ErrorActionPreference = $previous
+        if ($code -ne 0) { continue }
+        $found = @(Get-ChildItem -LiteralPath $dir -Filter '*.apk' -Recurse -File)
+        if ($found.Count -eq 1) { $apk = $found[0]; Write-Host "Downloaded artifact $name"; break }
+        if ($found.Count -gt 1) { throw "Artifact $name contains several APKs; refusing to choose." }
     }
+    if ($null -eq $apk) { throw "No signed $Environment APK artifact found. Is signing configured (tools/setup-android-signing.ps1)?" }
 
-    if ($null -eq $apkFile) {
-        throw "No signed APK artifact found. Configure signing secrets, merge the delivery workflow into main, and run the build."
-    }
-
-    $hash = Get-FileHash -LiteralPath $apkFile.FullName -Algorithm SHA256
-    Write-Host "APK SHA256: $($hash.Hash)"
-    Write-Host "Installing on $DeviceSerial without removing app data..."
-
-    $installOutput = @(Invoke-CheckedCommand -Executable "adb" -Arguments @(
-        "-s", $DeviceSerial,
-        "install", "-r", $apkFile.FullName
-    ))
-
-    if (($installOutput -join " ") -notmatch '(?m)\bSuccess\b') {
-        throw "ADB did not confirm installation success: $($installOutput -join ' ')"
-    }
-
-    Write-Host "SUCCESS: the signed APK is installed on $DeviceSerial"
+    $install = Join-Path $PSScriptRoot '..\android\Install-Apk.ps1'
+    $arguments = @{ Apk = $apk.FullName; Environment = $Environment }
+    if ($ConnectAddress) { $arguments['ConnectAddress'] = $ConnectAddress }
+    if ($DeviceSerial) { $arguments['Serial'] = $DeviceSerial }
+    if ($CheckOnly) { $arguments['CheckOnly'] = $true }
+    & $install @arguments
 }
 finally {
-    if (Test-Path -LiteralPath $temporaryDirectory) {
-        Remove-Item -LiteralPath $temporaryDirectory -Recurse -Force -ErrorAction SilentlyContinue
-    }
+    if (Test-Path -LiteralPath $temp) { Remove-Item -LiteralPath $temp -Recurse -Force -ErrorAction SilentlyContinue }
 }

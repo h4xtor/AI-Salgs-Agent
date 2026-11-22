@@ -60,24 +60,9 @@ if (($repositoryInfo | ConvertFrom-Json).nameWithOwner -ne $Repository) {
 $secretNames = @("AISALG_KEYSTORE_FILE", "AISALG_KEYSTORE_PASSWORD", "AISALG_KEY_ALIAS", "AISALG_KEY_PASSWORD")
 $secretJson = & $gh secret list --repo $Repository --json name
 if ($LASTEXITCODE -ne 0) { throw "Cannot check existing GitHub Actions secrets." }
-# gh returns [] when no secrets exist. Windows PowerShell 5.1 sometimes
-# passes an empty JSON array as a single empty object through the pipeline.
-# Under Set-StrictMode, accessing .name on that value throws. Enumerate safely.
-function Get-SecretNamesFromJson {
-    param([string[]]$JsonLines)
-    $jsonText = [string]::Join([Environment]::NewLine, $JsonLines)
-    if ([string]::IsNullOrWhiteSpace($jsonText)) {
-        throw "GitHub CLI returned empty JSON instead of a secret list."
-    }
-    $entries = ConvertFrom-Json -InputObject $jsonText
-    $names = New-Object 'System.Collections.Generic.List[string]'
-    foreach ($entry in $entries) {
-        if ($null -ne $entry -and $null -ne $entry.PSObject.Properties['name']) {
-            $names.Add([string]$entry.name)
-        }
-    }
-    return $names.ToArray()
-}
+# gh returns [] when no secrets exist. Windows PowerShell 5.1 can turn that into
+# $null or a single empty object; Get-SecretNamesFromJson enumerates it safely.
+. (Join-Path $PSScriptRoot "lib\SigningHelpers.ps1")
 $allSecretNames = @(Get-SecretNamesFromJson -JsonLines @($secretJson))
 $present = @($allSecretNames | Where-Object { $secretNames -contains $_ })
 $legacyNames = @("ANDROID_SIGNING_KEYSTORE_BASE64", "ANDROID_SIGNING_STORE_PASSWORD", "ANDROID_SIGNING_KEY_ALIAS", "ANDROID_SIGNING_KEY_PASSWORD")
@@ -157,8 +142,13 @@ try {
     Copy-Item -LiteralPath $keyFile -Destination $backupPath -ErrorAction Stop
 
     Write-Host "Safe public certificate fingerprint:"
-    & $keytool -list -v -keystore $keyFile -alias $KeyAlias -storepass:env AISALG_STOREPASS |
-        Select-String -Pattern "SHA256:|SHA-256:" | ForEach-Object { Write-Host $_.Line.Trim() }
+    $fingerprintLines = @(& $keytool -list -v -keystore $keyFile -alias $KeyAlias -storepass:env AISALG_STOREPASS |
+        Select-String -Pattern "SHA256:|SHA-256:" | ForEach-Object { $_.Line.Trim() })
+    $fingerprintLines | ForEach-Object { Write-Host $_ }
+    # Public (non-secret) fingerprint, used by tools/android/Verify-Apk.ps1 to check APK signers.
+    $fingerprintFile = Join-Path (Split-Path -Parent $keyFile) "certificate-sha256.txt"
+    Set-Content -LiteralPath $fingerprintFile -Value $fingerprintLines -Encoding ASCII
+    Write-Host "Fingerprint saved (public data): $fingerprintFile"
     Write-Warning "Original: $keyFile"
     Write-Warning "Backup:   $backupPath"
     Write-Warning "Make a SECOND encrypted/off-device backup and save the password in your password manager."
@@ -167,28 +157,12 @@ try {
 
     function Set-SigningSecret {
         param([string]$Name, [string]$SecretValue)
-        # Use redirected UTF-8 stdin WITHOUT adding a newline to passwords.
-        # Do not put secret bytes into gh command-line arguments or temp files.
-        $info = New-Object System.Diagnostics.ProcessStartInfo
-        $info.FileName = $gh
-        $info.Arguments = "secret set $Name --repo $Repository"
-        $info.UseShellExecute = $false
-        $info.CreateNoWindow = $true
-        $info.RedirectStandardInput = $true
-        $info.StandardInputEncoding = New-Object System.Text.UTF8Encoding($false)
-        $process = New-Object System.Diagnostics.Process
-        $process.StartInfo = $info
-        try {
-            if (-not $process.Start()) { throw "Cannot start GitHub CLI." }
-            $process.StandardInput.Write($SecretValue)
-            $process.StandardInput.Close()
-            $process.WaitForExit()
-            if ($process.ExitCode -ne 0) {
-                throw "Failed to upload $Name. Use -ResumeExistingSecrets with THIS ORIGINAL keystore to recover."
-            }
-        }
-        finally {
-            $process.Dispose()
+        # Redirected UTF-8 stdin WITHOUT BOM and WITHOUT a trailing newline. Secret bytes never
+        # appear in gh command-line arguments or temp files. (PowerShell 5.1 has no
+        # ProcessStartInfo.StandardInputEncoding, so the bytes go to the raw stream.)
+        $exitCode = Invoke-ProcessWithStdin -FilePath $gh -Arguments "secret set $Name --repo $Repository" -Text $SecretValue
+        if ($exitCode -ne 0) {
+            throw "Failed to upload $Name. Use -ResumeExistingSecrets with THIS ORIGINAL keystore to recover."
         }
     }
 
