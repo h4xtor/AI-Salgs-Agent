@@ -1,0 +1,13 @@
+# Production-sensitive paths need the owner's review.
+# NOTE: GitHub only ENFORCES CODEOWNERS through branch protection / rulesets, which a private
+# repository on the free plan cannot use (see docs/WORKFLOW-AND-ROLLBACK.md). Until then this file
+# documents the intent and automatically requests the owner's review on pull requests.
+*                                   @h4xtor
+/android/app/build.gradle           @h4xtor
+/.github/                           @h4xtor
+/tools/setup-android-signing.ps1    @h4xtor
+/tools/lib/                         @h4xtor
+/tools/android/                     @h4xtor
+/AGENTS.md                          @h4xtor
+/docs/ANDROID-RELEASE-OPERATIONS.md @h4xtor
+/docs/WORKFLOW-AND-ROLLBACK.md      @h4xtor

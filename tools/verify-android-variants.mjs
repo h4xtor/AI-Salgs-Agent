@@ -52,23 +52,39 @@ check('CI compiles both Android flavors', () => {
   assert.ok(baseline.includes(':app:assemblePreviewDebug'));
 });
 
-check('CI signs only on trusted main and verifies both app IDs', () => {
-  assert.ok(workflow.includes("github.ref == 'refs/heads/main'"));
+check('CI signs only on trusted pushes to main (Prod) and develop (Test)', () => {
+  const signJob = workflow.slice(workflow.indexOf('\n  sign:'));
+  assert.ok(signJob.length > 20, 'sign job missing');
+  assert.ok(signJob.includes("github.event_name != 'pull_request'"), 'sign job must exclude pull requests');
+  assert.ok(signJob.includes("github.ref == 'refs/heads/main'"));
+  assert.ok(signJob.includes("github.ref == 'refs/heads/develop'"));
+  // Secrets only inside the sign job, never in the build job that runs untrusted PR code.
+  const buildJob = workflow.slice(0, workflow.indexOf('\n  sign:'));
+  assert.ok(!/secrets\.AISALG_/.test(buildJob), 'signing secrets must not be referenced by the build job');
   assert.ok(workflow.includes('AISALG_KEYSTORE_FILE: ${{ secrets.AISALG_KEYSTORE_FILE }}'));
   for (const name of ['AISALG_KEYSTORE_PASSWORD', 'AISALG_KEY_ALIAS', 'AISALG_KEY_PASSWORD']) {
     assert.ok(workflow.includes('secrets.' + name), 'Missing secret: ' + name);
   }
-  for (const packageId of ['dk.lense.salgsrobot', 'dk.lense.salgsrobot.preview']) {
-    assert.ok(workflow.includes(' ' + packageId + ' '), 'Missing signature package check: ' + packageId);
-  }
+  assert.ok(workflow.includes("VARIANT: ${{ github.ref == 'refs/heads/main' && 'prod' || 'preview' }}"),
+    'main must sign prod, everything else (develop) preview');
+  assert.ok(workflow.includes("'dk.lense.salgsrobot' || 'dk.lense.salgsrobot.preview'"), 'package ID check per variant');
   assert.ok(workflow.includes('"$TOOLS/apksigner" verify --verbose "$output"'));
+  assert.ok(workflow.includes('AISALG_CERT_SHA256'), 'certificate fingerprint comparison');
   assert.ok(!workflow.includes('pull_request_target:'));
 });
 
 check('Test distribution never publishes Prod to Firebase', () => {
   assert.ok(workflow.includes('FIREBASE_TEST_ANDROID_APP_ID'));
+  assert.ok(workflow.includes("if: env.VARIANT == 'preview'"), 'Firebase check must be limited to the Test variant');
   assert.ok(workflow.includes('"dist/aisalg-test-${GITHUB_RUN_NUMBER}.apk"'));
-  assert.ok(!workflow.includes('firebase appdistribution:distribute "dist/aisalg-prod'));
+  assert.ok(!/appdistribution:distribute[^\n]*aisalg-prod/.test(workflow));
+});
+
+check('Agent rules exist and describe the branch flow', () => {
+  const agents = readFileSync(join(root, 'AGENTS.md'), 'utf8');
+  for (const needle of ['develop', 'claude/', 'codex/', 'main']) {
+    assert.ok(agents.includes(needle), 'AGENTS.md must mention ' + needle);
+  }
 });
 
 if (!process.exitCode) console.log('Android flavor/release contracts verified.');
