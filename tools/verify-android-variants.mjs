@@ -61,6 +61,12 @@ check('CI signs only on trusted pushes to main (Prod) and develop (Test)', () =>
   // Secrets only inside the sign job, never in the build job that runs untrusted PR code.
   const buildJob = workflow.slice(0, workflow.indexOf('\n  sign:'));
   assert.ok(!/secrets\.AISALG_/.test(buildJob), 'signing secrets must not be referenced by the build job');
+  // The permanent key must reach only the signing step, not every step of the sign job.
+  const signJobEnv = signJob.slice(signJob.indexOf('\n    env:'), signJob.indexOf('\n    steps:'));
+  assert.ok(signJobEnv.length > 20, 'sign job env block missing');
+  assert.ok(!/secrets\./.test(signJobEnv), 'signing secrets must not be set on the sign job itself');
+  assert.ok(/npm install --global firebase-tools@\d/.test(signJob), 'firebase-tools must be pinned to a version');
+  assert.ok(/\[\[ "\$VARIANT" == "prod" \]\]/.test(signJob), 'Prod must fail when AISALG_CERT_SHA256 is unset');
   assert.ok(workflow.includes('AISALG_KEYSTORE_FILE: ${{ secrets.AISALG_KEYSTORE_FILE }}'));
   for (const name of ['AISALG_KEYSTORE_PASSWORD', 'AISALG_KEY_ALIAS', 'AISALG_KEY_PASSWORD']) {
     assert.ok(workflow.includes('secrets.' + name), 'Missing secret: ' + name);

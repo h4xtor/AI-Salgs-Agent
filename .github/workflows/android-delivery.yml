@@ -133,11 +133,8 @@ jobs:
     timeout-minutes: 20
     environment: android-beta
     env:
-      # This GitHub secret is the BASE64 CONTENTS of the PKCS12/JKS keystore, not a path.
-      AISALG_KEYSTORE_FILE: ${{ secrets.AISALG_KEYSTORE_FILE }}
-      AISALG_KEYSTORE_PASSWORD: ${{ secrets.AISALG_KEYSTORE_PASSWORD }}
-      AISALG_KEY_ALIAS: ${{ secrets.AISALG_KEY_ALIAS }}
-      AISALG_KEY_PASSWORD: ${{ secrets.AISALG_KEY_PASSWORD }}
+      # Signing secrets are NOT set here: only the signing step below may see them, so no other step
+      # (npm install, third-party actions) can read the permanent key.
       # Public SHA-256 fingerprint of the permanent certificate (repository VARIABLE, not secret).
       EXPECTED_CERT_SHA256: ${{ vars.AISALG_CERT_SHA256 }}
       # develop -> preview (Test).  main -> prod (Prod).
@@ -145,15 +142,6 @@ jobs:
       EXPECTED_PACKAGE: ${{ github.ref == 'refs/heads/main' && 'dk.lense.salgsrobot' || 'dk.lense.salgsrobot.preview' }}
       ENV_NAME: ${{ github.ref == 'refs/heads/main' && 'prod' || 'test' }}
     steps:
-      - name: Require all four permanent signing secrets
-        shell: bash
-        run: |
-          set -euo pipefail
-          if [[ -z "$AISALG_KEYSTORE_FILE" || -z "$AISALG_KEYSTORE_PASSWORD" || -z "$AISALG_KEY_ALIAS" || -z "$AISALG_KEY_PASSWORD" ]]; then
-            echo "::error::Permanent signing not configured. Run tools/setup-android-signing.ps1 from the trusted Windows PC."
-            exit 1
-          fi
-
       - name: Set up Java for signing
         uses: actions/setup-java@d1374f8ac74474200d16ef8ecee22c7ae7a51880 # v6
         with:
@@ -176,8 +164,18 @@ jobs:
 
       - name: Sign the ${{ env.ENV_NAME }} APK with the permanent keystore
         shell: bash
+        env:
+          # This GitHub secret is the BASE64 CONTENTS of the PKCS12/JKS keystore, not a path.
+          AISALG_KEYSTORE_FILE: ${{ secrets.AISALG_KEYSTORE_FILE }}
+          AISALG_KEYSTORE_PASSWORD: ${{ secrets.AISALG_KEYSTORE_PASSWORD }}
+          AISALG_KEY_ALIAS: ${{ secrets.AISALG_KEY_ALIAS }}
+          AISALG_KEY_PASSWORD: ${{ secrets.AISALG_KEY_PASSWORD }}
         run: |
           set -euo pipefail
+          if [[ -z "$AISALG_KEYSTORE_FILE" || -z "$AISALG_KEYSTORE_PASSWORD" || -z "$AISALG_KEY_ALIAS" || -z "$AISALG_KEY_PASSWORD" ]]; then
+            echo "::error::Permanent signing not configured. Run tools/setup-android-signing.ps1 from the trusted Windows PC."
+            exit 1
+          fi
           umask 077
           mkdir -p dist
           KEYSTORE_PATH="$(mktemp --suffix=.p12)"
@@ -219,6 +217,9 @@ jobs:
               exit 1
             fi
             echo "Certificate matches the permanent certificate (AISALG_CERT_SHA256)."
+          elif [[ "$VARIANT" == "prod" ]]; then
+            echo "::error::Repository variable AISALG_CERT_SHA256 is not set. Refusing to sign Prod without comparing the permanent certificate."
+            exit 1
           else
             echo "::warning::Repository variable AISALG_CERT_SHA256 is not set, so the signer was not compared with the permanent certificate."
           fi
@@ -274,7 +275,7 @@ jobs:
           FIREBASE_TESTER_EMAILS: ${{ secrets.FIREBASE_TESTER_EMAILS }}
         run: |
           set -euo pipefail
-          npm install --global firebase-tools
+          npm install --global firebase-tools@14.27.0
           firebase appdistribution:distribute \
             "dist/aisalg-test-${GITHUB_RUN_NUMBER}.apk" \
             --app "$FIREBASE_TEST_ANDROID_APP_ID" \
