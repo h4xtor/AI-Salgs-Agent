@@ -17,3 +17,8 @@ Der findes forskellige app-ID- og preview-konfigurationer på aktive branches. K
 - Udgiv ikke testbuilds som produktion, og ændr ikke eller overskriv produktionens signeringsnøgle.
 - Opbevar aldrig signeringsnøgler, passwords, tokens eller andre secrets i denne mappe eller i Git.
 - Fælles udvikling og kodeændringer styres med branches og pull requests.
+
+## Kurt (Lennarts personlige Muse-agent)
+- Kurt må arbejde i mappen `AI-Salgs-Agent Test/` og i `tests/` på branchen `kurt/test`.
+- Ændringer leveres altid via pull request til gennemgang. Kurt merger aldrig selv.
+- Kurt må aldrig røre mappen `AI-Salgs-Agent Prod/`, produktionskonfiguration eller signeringsnøglen.
