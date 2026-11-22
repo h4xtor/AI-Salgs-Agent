@@ -54,6 +54,21 @@ jobs:
       - name: Check variant separation contract
         run: node tools/verify-android-variants.mjs
 
+      - name: Syntax-check local PowerShell key setup
+        shell: pwsh
+        run: |
+          $tokens = $null
+          $errors = $null
+          [System.Management.Automation.Language.Parser]::ParseFile(
+            (Resolve-Path tools/setup-android-signing.ps1).Path,
+            [ref]$tokens,
+            [ref]$errors
+          ) | Out-Null
+          if ($errors.Count -gt 0) {
+            $errors | ForEach-Object { Write-Error $_.Message }
+            throw 'PowerShell setup script contains syntax errors'
+          }
+
       - name: Set monotonically increasing CI version
         shell: bash
         run: |
