@@ -101,10 +101,25 @@ function mergeDeep(base, extra) {
   return out;
 }
 
-let settings = mergeDeep(DEFAULTS, LS.get('sr.settings', {}));
-let history = LS.get('sr.history', []);
+const storedSettings = LS.get('sr.settings', {});
+let settings = mergeDeep(DEFAULTS, storedSettings && typeof storedSettings === 'object' && !Array.isArray(storedSettings) ? storedSettings : {});
+// Beskyt mod korrupte gemte data: historikken skal være en liste af varer med id.
+let history = (Array.isArray(LS.get('sr.history', [])) ? LS.get('sr.history', []) : []).filter((it) => it && typeof it === 'object' && it.id);
 const saveSettings = () => LS.set('sr.settings', settings);
-const saveHistory = () => LS.set('sr.history', history);
+// Historikken indeholder billeder og kan være stor. At skrive den ved hvert
+// tastetryk giver jank på telefonen, så skrivningen debounce'es og flushes
+// øjeblikkeligt når siden forlades (pagehide), så intet går tabt ved reload/luk.
+let saveHistoryTimer = null;
+function flushSaveHistory() {
+  clearTimeout(saveHistoryTimer);
+  saveHistoryTimer = null;
+  LS.set('sr.history', history);
+}
+function saveHistory() {
+  clearTimeout(saveHistoryTimer);
+  saveHistoryTimer = setTimeout(flushSaveHistory, 400);
+}
+window.addEventListener('pagehide', flushSaveHistory);
 const saveDraftForm = () => LS.set('sr.draft-form', { stand: state.stand, notes: state.notes });
 
 const PLATFORMS = {
@@ -231,7 +246,8 @@ function logError(step, err) {
   } catch (e) { /* fejllog må aldrig selv give fejl */ }
 }
 function errorReport() {
-  const list = LS.get('sr.errors', []);
+  const raw = LS.get('sr.errors', []);
+  const list = Array.isArray(raw) ? raw : [];
   return ['AI Salgs Agent fejlrapport', navigator.userAgent, ...list.map((e) => `${e.t} | ${e.step} | ${e.provider}/${e.backend} | ${e.kind} | ${e.msg}`)].join('\n');
 }
 
@@ -674,7 +690,20 @@ window.history.replaceState({ s: 'home' }, '');
 
 function render() {
   const views = { home: viewHome, working: viewWorking, result: viewResult, settings: viewSettings, error: viewError, confirm: viewConfirm, model: viewModel };
-  const view = account.mode === 'pending' ? [topBar({ title: 'Salgsassistent' })] : !account.active ? viewLogin() : !onboarded ? viewModel(true) : views[screen]();
+  let view;
+  try {
+    view = account.mode === 'pending' ? [topBar({ title: 'Salgsassistent' })] : !account.active ? viewLogin() : !onboarded ? viewModel(true) : views[screen]();
+  } catch (e) {
+    // En uventet fejl i en visning (fx en korrupt gemt vare) må ikke give hvid
+    // skærm. Log fejlen og vis en sikker skærm, så brugeren kan komme videre.
+    logError('render-' + screen, e);
+    view = [
+      topBar({ title: 'Salgsassistent' }),
+      h('div', { class: 'stack' },
+        h('div', { class: 'notice warn' }, h('strong', {}, 'Noget gik galt ved visningen'), 'Dine gemte varer er ikke slettet. Gå til forsiden, eller fjern varen fra historikken.'),
+        h('button', { class: 'btn go', onclick: () => { screen = 'home'; render(); } }, 'Til forsiden')),
+    ];
+  }
   app.replaceChildren(...view);
 }
 

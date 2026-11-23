@@ -297,3 +297,55 @@ test('a newer full photo draft wins when the compact fallback runs out of storag
   assert.deepEqual(draft.reads[0][1], { w: 1656, h: 2560 });
   assert.match(draft.desc, /Størrelse: EU 42/);
 });
+
+test('a broken history item shows a safe error screen instead of a blank app', async t => {
+  if (baseline) return;
+  const page = await session(t, { ident: words.laptop, ocr: [laptopLines] });
+  await page.addInitScript(() => {
+    localStorage.setItem('sr.history', JSON.stringify([{ id: 'bad1', name: 'Ødelagt vare', ts: Date.now(), thumb: '', listings: { dba: null }, ident: {}, comps: [], priceDkk: 0 }]));
+  });
+  await page.reload();
+  await page.locator('.hist-item').click();
+  await page.locator('text=Noget gik galt ved visningen').waitFor();
+  await page.locator('button:has-text("Til forsiden")').click();
+  await page.locator('.brand').waitFor();
+});
+
+test('corrupted persisted data does not break the app', async t => {
+  if (baseline) return;
+  const page = await session(t, { ident: words.laptop, ocr: [laptopLines] });
+  const errors = [];
+  page.on('pageerror', (e) => errors.push(e.message));
+  await page.addInitScript(() => {
+    localStorage.setItem('sr.history', JSON.stringify('ødelagt streng'));
+    localStorage.setItem('sr.settings', JSON.stringify([1, 2, 3]));
+    localStorage.setItem('sr.errors', JSON.stringify({ nope: true }));
+  });
+  await page.reload();
+  await page.locator('.brand').waitFor();
+  assert.equal(await page.locator('.hist-item').count(), 0);
+  assert.equal(errors.length, 0);
+});
+
+test('typing in a draft does not rewrite the whole history on every keystroke', async t => {
+  if (baseline) return;
+  const page = await session(t, { ident: words.laptop, ocr: [laptopLines] });
+  await page.locator('#file-camera').setInputFiles(await photo('laptop', { label: 'NORTHSTAR MODEL N14-82 512 GB' }));
+  await page.locator('.shot').waitFor();
+  if (await run(page)) await page.locator('#btn-confirm').click();
+  await page.locator('#l-title').waitFor();
+  await page.evaluate(() => {
+    window.__histWrites = 0;
+    const orig = Storage.prototype.setItem;
+    Storage.prototype.setItem = function (k, v) { if (String(k).endsWith('sr.history')) window.__histWrites++; return orig.call(this, k, v); };
+  });
+  await page.locator('#l-title').fill('');
+  await page.locator('#l-title').pressSequentially('Min lange titel her', { delay: 20 });
+  await page.waitForTimeout(600); // debounce-flush
+  const writes = await page.evaluate(() => window.__histWrites);
+  assert.ok(writes >= 1 && writes <= 2, 'historikken skrives højst et par gange under typing (målt: ' + writes + ')');
+  // Reload flusher straks via pagehide - redigeringen må ikke gå tabt.
+  await page.reload();
+  await page.locator('.hist-item').first().click();
+  assert.equal(await page.inputValue('#l-title'), 'Min lange titel her');
+});
