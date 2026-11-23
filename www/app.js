@@ -74,6 +74,9 @@ const DEFAULTS = {
   shipping: 'koeber',
   platforms: { ebay: true, dba: true, gul: true, tradera: false },
   rates: { USD: 6.6, EUR: 7.46, GBP: 8.7, SEK: 0.67, NOK: 0.63, DKK: 1 },
+  ratesAt: '',        // dato for kurserne ('' = indbyggede ca.-kurser)
+  ratesSource: '',    // fx 'exchangerate-api.com'
+  ratesFetchedAt: '', // sidste vellykkede hentning (højst én gang om dagen)
 };
 
 function mergeDeep(base, extra) {
@@ -391,7 +394,7 @@ async function researchWithoutServer(ident) {
     const fetchPage = (url) => ai.fetchPage({ url, timeoutMs: 25000, settleMs: 1500 });
     const r = await window.Market.research(ident, fetchPage);
     const anyOk = Object.values(r.sources).some((src) => src.ok);
-    if (!anyOk) throw new ApiError('scrape', 'Ingen af søgesiderne kunne læses: ' + Object.entries(r.sources).map(([k, v]) => `${k === 'ebay' ? 'eBay' : 'DBA'}: ${v.error}`).join(', '));
+    if (!anyOk) throw new ApiError('scrape', 'Ingen af søgesiderne kunne læses: ' + Object.entries(r.sources).map(([k, v]) => `${({ ebay: 'eBay', dba: 'DBA', gul: 'GulogGratis' })[k] || k}: ${v.error}`).join(', '));
     const comps = r.comps.map((c) => ({ ...c, match: ident.model ? 'model' : 'similar', id: c.url || c.titel }));
     return { comps, sources: r.sources, nypris: null, note: '' };
   }
@@ -502,6 +505,28 @@ Svar med JSON, kun nøglerne ${wanted.join(', ')}:
   }
 }
 
+/* ---------- valutakurser ---------- */
+// Indbyggede kurser er kun en fallback. Med netværk hentes dagens kurser
+// (uden nøgle og uden persondata) og gemmes med dato, så prisberegningen
+// ikke driver med måneder gamle tal. Fejler kaldet, beholdes de gamle kurser.
+let fxRefreshing = false;
+async function refreshFx() {
+  if (fxRefreshing || !window.Fx) return;
+  const today = new Date().toISOString().slice(0, 10);
+  if (settings.ratesFetchedAt === today) return;
+  fxRefreshing = true;
+  try {
+    const r = await window.Fx.refresh(fetch);
+    if (!r) return;
+    settings.rates = mergeDeep(settings.rates, r.rates);
+    settings.ratesAt = r.ratesAt;
+    settings.ratesSource = r.source;
+    settings.ratesFetchedAt = today;
+    saveSettings();
+    if (state.result && state.result.comps?.some((c) => c.valuta && c.valuta !== 'DKK')) render();
+  } finally { fxRefreshing = false; }
+}
+
 /* =====================================================================
    Pris
    ===================================================================== */
@@ -587,6 +612,7 @@ function onLogin(id) {
   onboarded = LS.get('sr.onboarded', false);
   screen = 'home';
   if (localAi()) refreshLocalStatus().then(render);
+  refreshFx(); // dagens valutakurser i baggrunden; fejler det, beholdes ca.-kurserne
 }
 
 async function loginAction(action) {
@@ -962,18 +988,17 @@ async function ensureLocalLoaded() {
 
 async function localAsk({ system, images, prompt, maxTokens, temperature }) {
   const ai = localAi();
+  let timer;
   try {
-    let timer;
     const slow = new Promise((_, rej) => { timer = setTimeout(() => rej(new Error('den svarede ikke inden for 5 minutter')), 300000); });
     const r = await Promise.race([ai.generate({ system, prompt, images: images || [], maxTokens: maxTokens || 800, temperature: temperature == null ? 0.2 : temperature }), slow]);
-    clearTimeout(timer);
     if (r.fallback) { logError('gpu-fallback', new Error(r.fallback)); local.backend = r.backend || 'cpu'; }
     return r.text || '';
   } catch (e) {
     const err = new ApiError('localgen', 'AI-modellen på telefonen fejlede. Prøv igen. Bliver det ved, så slå "Brug grafikchippen" fra under Indstillinger.');
     err.detail = (e && e.message) || String(e);
     throw err;
-  }
+  } finally { clearTimeout(timer); }
 }
 
 const CONDITION_DA = { new: 'ny', 'like new': 'som ny', used: 'brugt', worn: 'slidt', broken: 'defekt' };
@@ -1670,13 +1695,18 @@ function viewResult() {
       r.errors?.research || r.note || 'Skriv din egen pris på skiltet.'));
   }
   if (r.sources) {
-    const names = { ebay: 'eBay', dba: 'DBA' };
+    const names = { ebay: 'eBay', dba: 'DBA', gul: 'GulogGratis' };
     out.push(h('p', { class: 'stats' }, Object.entries(r.sources).map(([k, v]) => v.ok ? `${names[k] || k}: ${v.matched} af ${v.found} annoncer ${r.ident.model ? "var samme model" : "lignede din vare"}` : `${names[k] || k}: ${v.error}`).join(' · ') + '.'));
   }
   if (r.priceKind === 'udbudt' && r.comps.length) {
     const checkedEbay = r.comps.every((c) => c.kilde === 'eBay DE' && c.checkedAt);
     out.push(h('p', { class: 'stats' }, (checkedEbay ? 'Udbudspriser fra eBay Tyskland.' : 'Udbudspriser fra de viste annoncer.') +
       (r.ident.model ? ' Beløbene i kroner er omtrentlige.' : ' Lignende varer kan have en anden model, stand eller størrelse.')));
+  }
+  if (r.comps.some((c) => c.valuta && c.valuta !== 'DKK')) {
+    out.push(h('p', { class: 'hint', id: 'fx-hint' }, settings.ratesAt
+      ? `Valutakurser: ${settings.ratesSource || 'ukendt kilde'}, ${settings.ratesAt}.`
+      : 'Fremmed valuta er omregnet med indbyggede ca.-kurser uden dato.'));
   }
   if (r.nypris) out.push(h('p', { class: 'stats' }, `Ny pris: ca. ${fmt(r.nypris.pris)} ${r.nypris.valuta || ''}${r.nypris.kilde ? ' hos ' + r.nypris.kilde : ''}.`));
   if (r.note && r.stats) out.push(h('p', { class: 'stats' }, r.note));

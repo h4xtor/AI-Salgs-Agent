@@ -57,6 +57,7 @@ async function session(t, options) {
   t.after(() => context.close());
   const page = await context.newPage();
   await page.route('**/*', route => route.request().url().startsWith(url() + '/') ? route.continue() : route.abort());
+  await page.route('**/v6/latest/DKK', route => route.fulfill({ json: markets.erapi })); // deterministiske kurser i tests
   await page.addInitScript(custom => {
     localStorage.setItem('sr.onboarded', 'true');
     if (!localStorage.getItem('sr.settings')) localStorage.setItem('sr.settings', JSON.stringify({

@@ -104,6 +104,31 @@
     return out;
   }
 
+  /* ---------- GulogGratis ---------- */
+  // Private annoncer har et /annonce/-link. Kommercielle kort (fx PriceRunner med
+  // nypriser og "På lager") har ikke noget annonce-link og må IKKE blandes ind i
+  // brugte sammenligninger - de ville fordreje gennemsnitsprisen voldsomt.
+  function parseGul(html) {
+    const doc = new DOMParser().parseFromString(html, 'text/html');
+    const out = [];
+    for (const art of doc.querySelectorAll('article')) {
+      const a = art.querySelector('a[href*="/annonce/"]');
+      if (!a) continue;
+      const h = art.querySelector('h4, h2, h3');
+      if (!h) continue;
+      const priceEl = [...art.querySelectorAll('p')].find((p) => /\d\s*kr\.?/i.test(p.textContent));
+      if (!priceEl) continue;
+      const price = parsePrice(priceEl.textContent);
+      if (!price) continue;
+      let url = a.getAttribute('href') || '';
+      if (url.startsWith('/')) url = 'https://www.guloggratis.dk' + url;
+      const titel = h.textContent.replace(/\s+/g, ' ').trim();
+      if (!titel) continue;
+      out.push({ kilde: 'GulogGratis', titel, pris: price.value, valuta: price.currency, url: url.replace(/\?.*$/, ''), stand: conditionFromText(titel), type: 'udbudt' });
+    }
+    return out;
+  }
+
   /* ---------- samme vare? ---------- */
   const esc = (x) => x.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
 
@@ -148,6 +173,7 @@
     return {
       ebay: `https://www.ebay.com/sch/i.html?_nkw=${q}&_ipg=120`,
       dba: `https://www.dba.dk/recommerce/forsale/search?q=${q}`,
+      gul: `https://www.guloggratis.dk/kategori/q-${q}`,
     };
   }
 
@@ -158,19 +184,20 @@
   }
 
   /**
-   * Søger på eBay og DBA via fetchPage(url) -> {html, finalUrl, title}.
-   * Returnerer {comps, sources:{ebay:{ok,found,matched,error}, dba:{...}}}
+   * Søger på eBay, DBA og GulogGratis via fetchPage(url) -> {html, finalUrl, title}.
+   * Returnerer {comps, sources:{ebay:{ok,found,matched,error}, dba:{...}, gul:{...}}}
    */
   async function research(ident, fetchPage) {
     const query = ident.searchQuery || ident.model || ident.vare;
     const queryDa = ident.searchQueryDa || query;
-    const urls = { ebay: searchUrls(query).ebay, dba: searchUrls(queryDa).dba };
-    const matchers = { ebay: makeMatcher(ident, 'en'), dba: makeMatcher(ident, 'da') };
+    const urls = { ebay: searchUrls(query).ebay, dba: searchUrls(queryDa).dba, gul: searchUrls(queryDa).gul };
+    const matchers = { ebay: makeMatcher(ident, 'en'), dba: makeMatcher(ident, 'da'), gul: makeMatcher(ident, 'da') };
     const sources = {};
     const all = [];
     const jobs = [
       ['ebay', urls.ebay, (h) => parseEbay(h)],
       ['dba', urls.dba, (h) => parseDba(h)],
+      ['gul', urls.gul, (h) => parseGul(h)],
     ];
     await Promise.all(jobs.map(async ([key, url, parse]) => {
       try {
@@ -190,7 +217,7 @@
     return { comps, sources, query };
   }
 
-  const api = { parsePrice, parseEbay, parseDba, conditionFromText, makeMatcher, modelVariants, searchUrls, looksBlocked, research };
+  const api = { parsePrice, parseEbay, parseDba, parseGul, conditionFromText, makeMatcher, modelVariants, searchUrls, looksBlocked, research };
   if (typeof module !== 'undefined' && module.exports) module.exports = api;
   else root.Market = api;
 })(typeof window !== 'undefined' ? window : globalThis);
