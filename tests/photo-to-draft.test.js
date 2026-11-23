@@ -297,3 +297,54 @@ test('a newer full photo draft wins when the compact fallback runs out of storag
   assert.deepEqual(draft.reads[0][1], { w: 1656, h: 2560 });
   assert.match(draft.desc, /Størrelse: EU 42/);
 });
+
+test('overview shows honest opened/draft status and items can be removed', async t => {
+  if (baseline) return;
+  const page = await session(t, { ident: words.laptop, ocr: [laptopLines] });
+  page.on('dialog', d => d.accept());
+  await page.locator('#file-camera').setInputFiles(await photo('laptop', { label: 'NORTHSTAR MODEL N14-82 512 GB' }));
+  await page.locator('.shot').waitFor();
+  if (await run(page)) await page.locator('#btn-confirm').click();
+  await page.locator('#l-title').waitFor();
+  await page.getByRole('button', { name: 'God tid' }).click();
+  await page.locator('#btn-publish').click();
+  await page.waitForFunction(() => window.flow.exports.length === 1);
+  // Forsiden → overblik: DBA er åbnet (ikke "udgivet" - det ved appen ikke).
+  await page.locator('#btn-home').click();
+  await page.locator('#btn-overview').click();
+  await page.locator('.overview-row').waitFor();
+  assert.match(await page.locator('.chip').first().textContent(), /DBA: åbnet/);
+  assert.ok((await page.locator('#app').innerText()).includes('du udgiver selv'));
+  // Åbn varen fra overblikket.
+  await page.locator('.overview-row .hist-item').click();
+  await page.locator('#l-title').waitFor();
+  // Tilbage til overblik og fjern varen.
+  await page.locator('#btn-home').click();
+  await page.locator('#btn-overview').click();
+  await page.locator('.overview-del').click();
+  await page.waitForFunction(() => document.querySelectorAll('.overview-row').length === 0);
+  assert.ok((await page.locator('#app').innerText()).includes('Ingen opslag endnu'));
+  await page.locator('#btn-overview-back').click();
+  assert.equal(await page.locator('.hist-item').count(), 0);
+  assert.equal(await page.locator('#btn-remove-last').count(), 0);
+});
+
+test('home: remove latest history item with confirmation', async t => {
+  if (baseline) return;
+  const page = await session(t, { ident: words.chair });
+  page.on('dialog', d => d.accept());
+  await page.locator('#file-camera').setInputFiles(await photo('chair', { blur: true }));
+  await page.locator('.shot').waitFor();
+  const review = await run(page);
+  if (review) {
+    await page.locator('#c-model').fill('');
+    await page.locator('#c-brand').fill('');
+    await page.locator('#btn-confirm').click();
+  }
+  await page.locator('#l-title').waitFor();
+  await page.locator('#btn-home').click();
+  assert.equal(await page.locator('.hist-item').count(), 1);
+  await page.locator('#btn-remove-last').click();
+  await page.waitForFunction(() => document.querySelectorAll('.hist-item').length === 0);
+  assert.equal(await page.locator('#btn-remove-last').count(), 0);
+});

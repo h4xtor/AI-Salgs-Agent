@@ -673,7 +673,7 @@ window.addEventListener('popstate', (e) => {
 window.history.replaceState({ s: 'home' }, '');
 
 function render() {
-  const views = { home: viewHome, working: viewWorking, result: viewResult, settings: viewSettings, error: viewError, confirm: viewConfirm, model: viewModel };
+  const views = { home: viewHome, working: viewWorking, result: viewResult, settings: viewSettings, error: viewError, confirm: viewConfirm, model: viewModel, overview: viewOverview };
   const view = account.mode === 'pending' ? [topBar({ title: 'Salgsassistent' })] : !account.active ? viewLogin() : !onboarded ? viewModel(true) : views[screen]();
   app.replaceChildren(...view);
 }
@@ -733,13 +733,15 @@ function viewHome() {
   }
   out.push(body);
 
+  out.push(h('button', { class: 'btn quiet', id: 'btn-overview', style: 'margin-top:16px', onclick: () => go('overview') }, 'Mine opslag – overblik'));
   if (history.length) {
     out.push(h('h2', { class: 'section-title' }, 'Seneste varer'),
       h('div', { class: 'hist' }, history.map((it) =>
         h('button', { class: 'hist-item', onclick: () => openHistory(it.id) },
           h('img', { src: it.thumb || '', alt: '' }),
           h('span', {}, h('span', { class: 'hist-name' }, it.name), h('span', { class: 'hist-date' }, new Date(it.ts).toLocaleDateString('da-DK', { day: 'numeric', month: 'short' }))),
-          h('span', { class: 'hist-price' }, it.priceDkk ? `${fmt(it.priceDkk)} kr.` : '–')))));
+          h('span', { class: 'hist-price' }, it.priceDkk ? `${fmt(it.priceDkk)} kr.` : '–')))),
+      h('button', { class: 'btn quiet small', id: 'btn-remove-last', style: 'margin-top:8px', onclick: () => removeHistory(history[0].id) }, 'Fjern seneste vare'));
   }
   return out;
 }
@@ -750,6 +752,49 @@ function openHistory(id) {
   state.result = it;
   state.tab = Object.keys(it.listings || {})[0] || 'ebay';
   go('result');
+}
+
+function removeHistory(id) {
+  const it = history.find((x) => x.id === id);
+  if (!it) return;
+  if (!confirm(`Fjern "${it.name}" fra historikken? Det kan ikke fortrydes.`)) return;
+  history = history.filter((x) => x.id !== id);
+  saveHistory();
+  if (state.result && state.result.id === id) state.result = null;
+  render();
+  toast('Fjernet fra historikken');
+}
+
+/* ---------- mine opslag (overblik) ---------- */
+// Ærligt overblik: appen ved, hvornår salgssiden blev åbnet med kladden, men IKKE
+// om brugeren selv har trykket Udgiv på platformen. Derfor vises "åbnet"/"kladde"
+// og aldrig et opdigtet "udgivet".
+function viewOverview() {
+  const out = [
+    topBar({ left: h('button', { class: 'icon-btn', id: 'btn-overview-back', 'aria-label': 'Tilbage', onclick: () => go('home') }, icon('back'), 'Tilbage'), right: h('span', { class: 'bar-title' }, 'Mine opslag') }),
+    h('p', { class: 'hint' }, 'Alle dine varer fra robotten. "Åbnet" betyder, at salgssiden blev åbnet med kladden – du udgiver selv på siden, og appen ved ikke, om du har trykket Udgiv.'),
+  ];
+  if (!history.length) {
+    out.push(h('div', { class: 'notice' }, h('strong', {}, 'Ingen opslag endnu'), 'Tag et billede af en vare for at lave dit første opslag.'));
+    return out;
+  }
+  out.push(h('div', { class: 'overview' }, history.map((it) => {
+    const platforms = Object.keys(it.listings || {});
+    return h('div', { class: 'overview-row' },
+      h('button', { class: 'hist-item', onclick: () => openHistory(it.id) },
+        h('img', { src: it.thumb || '', alt: '' }),
+        h('span', {}, h('span', { class: 'hist-name' }, it.name), h('span', { class: 'hist-date' }, new Date(it.ts).toLocaleDateString('da-DK', { day: 'numeric', month: 'short', year: 'numeric' }))),
+        h('span', { class: 'hist-price' }, it.priceDkk ? `${fmt(it.priceDkk)} kr.` : '–')),
+      h('div', { class: 'overview-chips' }, platforms.length ? platforms.map((pf) => {
+        const opened = it.listingOpened && it.listingOpened[pf];
+        const name = (PLATFORMS[pf] || {}).name || pf;
+        return h('span', { class: 'chip' + (opened ? ' chip-open' : '') }, opened
+          ? `${name}: åbnet ${new Date(opened).toLocaleDateString('da-DK', { day: 'numeric', month: 'short' })}`
+          : `${name}: kladde`);
+      }) : [h('span', { class: 'chip' }, 'Ingen kladder')]),
+      h('button', { class: 'btn quiet small overview-del', 'aria-label': `Fjern ${it.name}`, onclick: () => removeHistory(it.id) }, 'Fjern'));
+  })));
+  return out;
 }
 
 /* ---------- arbejder ---------- */
@@ -1798,6 +1843,11 @@ async function publish(sites) {
       await account.check();
       if (account.id !== owner || state.result !== r) return;
       await openPublisher(pf, site, d);
+      // Faktisk status: salgssiden blev åbnet med kladden. Om brugeren selv udgiver,
+      // ved appen ikke - overblikket viser derfor "åbnet", aldrig "udgivet".
+      r.listingOpened ||= {};
+      r.listingOpened[pf] = Date.now();
+      persistResult(r);
     }
   } catch (e) {
     toast((e && e.message) || 'Salgssiden kunne ikke åbnes');
@@ -1909,7 +1959,7 @@ function viewSettings() {
   }
 
   return [
-    topBar({ left: h('button', { class: 'icon-btn', id: 'btn-settings-back', 'aria-label': 'Tilbage', onclick: () => go(state.back === 'result' && state.result ? 'result' : 'home') }, icon('back'), 'Tilbage'), right: h('span', { class: 'bar-title' }, 'Indstillinger') }),
+    topBar({ left: h('button', { class: 'icon-btn', id: 'btn-settings-back', 'aria-label': 'Tilbage', onclick: () => go(state.back === 'result' && state.result ? 'result' : state.back === 'overview' ? 'overview' : 'home') }, icon('back'), 'Tilbage'), right: h('span', { class: 'bar-title' }, 'Indstillinger') }),
     h('div', { class: 'stack' },
       providerSelect,
       ...aiFields,
