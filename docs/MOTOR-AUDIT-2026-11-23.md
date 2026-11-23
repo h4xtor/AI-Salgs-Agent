@@ -1,0 +1,59 @@
+# Motor-audit: foto → identifikation → pris → opslag · 23. november 2026
+
+Gennemgang af hele pipeline-koden i `www/` (app.js, market.js, ocr.js, local-prompts.js, publishers.js, account.js) og Android-broen (`LocalAiPlugin.kt`) med ejerens ønske for øje: **tag et billede → appen finder automatisk varen → søger lignende varer på markedspladser → beregner pris → brugeren trykker udgiv.**
+
+Alt nedenstående er enten målt/verificeret her eller markeret som ikke-verificeret. Ingen tal er opfundet.
+
+## Sådan virker motoren i dag (verificeret i kode + tests)
+
+1. **Foto:** Op til 4 billeder, EXIF-rotation, 1024 px til vision + 2560 px til OCR (`addFiles`). Gemmes versioneret i IndexedDB med localStorage-reserve.
+2. **Identifikation:** Lokal Gemma 4 (E4B/E2B) via LiteRT-LM eller sky-AI. Offline ML Kit-OCR læser mærkater; modelnumre kræver belæg på mærkaten (`Ocr.verify`, `applyLabelEvidence`). Klippede/ulæselige JSON-svar reddes (`salvageJson`) og prøves igen. Usikre varer stopper i en review-skærm (`needsCheck`) – bevidst: ingen blind gætning. Sikre varer kører automatisk videre.
+3. **Prissøgning:** Lokal tilstand læser offentlige søgesider på eBay + DBA i telefonens usynlige WebView (`fetchPage`, 25 s timeout, login/robot-sider genkendes og springes over). Sky-tilstand bruger backend eller AI-websøgning. Sammenligninger matches på modelnummer eller ord (`makeMatcher`), tilbehør ("til/for") frasorteres, dubletter fjernes.
+4. **Prisberegning:** `computeStats` – stand-pulje, solgte foretrækkes (≥3), IQR-outlierfilter (≥5), median/kvartiler/gennemsnit. Tre strategier (hurtigt/normalt/god tid) udfylder prisen automatisk. Gennemsnit vises alongside median.
+5. **Annonce:** Danske kladder bygges deterministisk fra belagte fakta; engelsk/svensk via AI med stramme fakta-regler. Sælgerens redigeringer bevares ved regenerering.
+6. **Opslag:** SaleGuard + feltvalidering (PR #44) → billedmoderation (kun sky) → salgssiden åbnes i app-vindue → formularen udfyldes, men **brugeren trykker selv Udgiv** (platformens krav og tillid). aldrig automatisk publicering.
+
+## Fund og rettelser i denne PR
+
+### F1 – Valutakurser var hardcodede og drev (rettet)
+`DEFAULTS.rates` (USD 6,6 / NOK 0,63 …) blev brugt til at omregne sammenligninger til kroner og til eBay/Tradera-priser – uden dato eller opdatering. Målt mod ExchangeRate-API's åbne endpoint 23.11.2026: USD 6,81 (ca. 3 % afvigelse), **NOK 0,70 (ca. 11 % afvigelse)**, GBP 8,92 (ca. 2,6 %). Issue #1 kræver netop "currency FX with timestamp".
+**Rettelse:** Nyt `www/fx.js` henter dagens kurser fra `open.er-api.com/v6/latest/DKK` (gratis, uden nøgle, CORS `*` verificeret; frankfurter.app blev fravalgt fordi det **ikke** sender CORS-headers). Kurser vendes om til DKK pr. enhed, gemmes med dato og kilde, højst ét kald pr. dag. Fejler kaldet, beholdes de indbyggede ca.-kurser, og resultatvisningen siger ærligt "ca.-kurser uden dato". Ingen persondata forlader telefonen ved kurshentning. Test: `tests/fx.test.js` (7) + browser-assert i claude-flow.
+
+### F2 – GulogGratis blev ikke søgt, selvom Android tillod det (rettet)
+`LocalAiPlugin.fetchPage` tillader allerede `guloggratis.dk` og `tradera.com`, men `market.js` søgte kun eBay + DBA. Færre sammenligninger → mere usikker pris, især for danske varer uden modelnummer.
+**Verificeret 23.11.2026:** Offentlig søgning på `guloggratis.dk/kategori/q-<søgeord>` (også med `%20` for flere ord) returnerer server-renderede resultater; `robots.txt` siger `Allow: /`. Samme mønster som DBA: offentlig søgning i telefonens browser, login/robot-sider genkendes (`looksBlocked`), ingen omgåelse.
+**Vigtig faldgrube fundet:** Søgesiden blander **kommercielle PriceRunner-kort med nypriser** (observeret op til 327.495,82 kr. for en plæneklipper) ind mellem private annoncer. De har ikke `/annonce/`-links. `parseGul` kræver annonce-link og frasorterer dem – ellers ville gennemsnitsprisen blive voldsomt fordrejet.
+**Rettelse:** `parseGul` + søge-URL + tredje kilde i `research`; kilde-navne i fejlbesked og resultatlinje. Test: `tests/gul-market.test.js` (7, fixture afsat fra den observerede struktur med testdata) + opdateret e2e-assert (3 søgesider).
+
+### F3 – Fejlbesked navngav kilder forkert (rettet)
+`researchWithoutServer` kaldte alle ikke-eBay-kilder "DBA" i fejlbeskeden. Med tre kilder ville GulogGratis-fejl hedde DBA. Rettet til et rigtigt navne-map.
+
+### F4 – 5-minutters timer blev ikke ryddet op ved AI-fejl (rettet)
+`localAsk` clear'ede kun sin timeout ved succes. Ved fejl hang timeren i op til 5 minutter (resurse-spild, ingen brugerfejl). Ryddes nu i `finally`.
+
+## Fund uden rettelse i denne PR (anbefalinger, prioriteret)
+
+- **A1 – Solgte priser læses ikke fra eBay/DBA/GG.** Alle comps er `udbudt`. Issue #1 foretrækker dokumenteret solgte. eBay har offentlige "sold"-filtre, men det kræver særskilt verifikation af sideformat og vilkår. Næste naturlige skridt for prismotoren.
+- **A2 – Tradera søges ikke** (Android tillader den). Svensk marked kræver svensk søgeord/matcher; bør verificeres live før parser skrives.
+- **A3 – Dubletfiltrering er kun pr. URL.** Samme vare annonceret to gange (forskellige URL'er) tæller dobbelt. Titel+pris-lighed kunne dedupe yderligere; kræver forsigtighed så ægte ens varer ikke fjernes.
+- **A4 – GulogGratis har forhandler-annoncer blandt private** (fx møbelbutikker). De er legitime udbud, men stand/nypris kan afvige. GG har et "Privat/Forhandler"-filter i UI'et; URL-parameteren er ikke verificeret – gættet ikke.
+- **A5 – Publishers (formularudfyldere) kan ikke verificeres her.** DOM-selektorer på DBA/eBay/GG/Tradera kræver login og levende sider; ingen omgåelse tilladt. Bør testes fysisk af orkestrator/Lennart ved hver release. Banneret siger allerede ærligt "Udfyld resten selv", hvis formularen ikke findes.
+- **A6 – Køretøjer:** tekst+pris kopieres, men DBA Motor/Bilbasen udfyldes ikke (bevidst, dokumenteret i appen). Kræver særskilt adapter og verifikation.
+- **A7 – Visuel billedsøgning** kræver backend (Codex PR2). Ikke en del af lokal tilstand.
+- **A8 – Gennemsnit vs. median:** Appen viser begge og bruger median/kvartiler til strategier (mere robust mod outliers end rent gennemsnit). Ejerens "gennemsnitlig pris" er dermed dækket – men orden "gennemsnit" kunne fremhæves tydeligere i UI hvis ønsket.
+
+## Bevaret
+Alle eksisterende funktioner, UI, modeller, prompts og integrationer er urørt. Nye kurser erstatter kun fallback-tal når de faktisk hentes; søgning tilføjer en kilde og fjerner ingen. Eksisterende prisasserts i e2e er uændrede (tests bruger et deterministisk kurssvar svarende til fallback).
+
+## Testet (faktisk kørt, Node 24, Windows, fra worktree-roden)
+- `npm ci`: 101 pakker, 0 sårbarheder.
+- `node --test tests/fx.test.js`: 7/7 bestået.
+- `node --test tests/gul-market.test.js`: 7/7 bestået.
+- `npm test`: exit 0. Unit: 21 + 24 + sale-guard + 7 + 6 + 18 + 7 + 7 = 90 kontroller bestået, 0 fejlet. E2e: 104 + 21 + 58 + 9 = 192 bestået, 0 fejlet (heri ny FX-assert og opdateret 3-kilde-søgeassert).
+- `node tools/verify-android-variants.mjs`: 7/7 PASS.
+- Android-build og fysisk telefon-test er ikke kørt her (CI bygger aisalg test ved merge; orkestratorer leverer APK).
+
+## Begrænsninger
+- Kurser er dagens referencekurser, ikke real-time; weekend/helligdage giver ældre dato (vises ærligt).
+- GulogGratis-parseren er afsat fra én offentlig søgning 23.11.2026; DOM-drift kan ske (samme risiko som DBA/eBay). Fejl fanges af `looksBlocked`/tomt resultat og degraderer pænt.
+- Ingen af ændringerne er testet på fysisk Android-enhed endnu.
