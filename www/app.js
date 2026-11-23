@@ -1762,7 +1762,17 @@ async function publish(sites) {
     const safety = window.SaleGuard.check({ ...r.ident, product: [r.name, d.title, d.description].join(' ') });
     if (!safety.allowed) { toast(safety.message); return; }
   }
-  if (r.ident.itemType === 'vehicle') {
+  // Feltvalidering før salgssiden åbnes: platformens egne krav til overskrift,
+  // beskrivelse og pris. Køretøjer kopieres som tekst uden priskrav, som før.
+  const vehicle = r.ident.itemType === 'vehicle';
+  for (const { pf, d } of data) {
+    const check = window.ListingValidate.validate({
+      title: d.title, description: d.description, priceDkk: r.priceDkk,
+      maxTitle: PLATFORMS[pf].maxTitle, requirePrice: !vehicle,
+    });
+    if (!check.ok) { toast(`${PLATFORMS[pf].name}: ${check.errors[0].message}`); return; }
+  }
+  if (vehicle) {
     const { title, description } = data[0].d;
     try { await navigator.clipboard.writeText(`${title}\n\n${description}`); toast('Teksten til køretøjet er kopieret.'); }
     catch { toast('Teksten kunne ikke kopieres.'); }
