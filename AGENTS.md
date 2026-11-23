@@ -34,7 +34,7 @@ git -C C:\Users\Lenna\Documents\AI-Salgs-Agent-Test worktree add .\andre-ai-bran
 9. Før PR: kør `npm test` (eller mindst `npm run test:unit`) og `node tools/verify-android-variants.mjs`, og beskriv hvad der faktisk blev kørt.
 10. **Review og afsluttende test: Claude og ChatGPT/Codex er begge afsluttende testere/orkestratorer.** Hver PR bør have mindst ét AI-review fra en af dem. Hvis Codex' brugsgrænse er opbrugt (ingen automatisk Codex-review), træder Claude ind som reviewer og afsluttende tester i stedet, indtil Codex igen har brugsgrænse og overtager. Er begge tilgængelige, må de gerne reviewe hver for sig. AI-review erstatter ikke Lennarts godkendelse før merge.
 
-11. **Færdige startprompter** til udviklings-AI'er og til orkestratoren ligger i `docs/AI-START-PROMPT.md`. Lennart kan give dem direkte til en AI, der skal i gang.
+11. **Færdige startprompter** til udviklings-AI'er og til orkestratoren ligger i `docs/AI-START-PROMPT.md` (Prompt 3 er til AI'er, der kører online i skyen). Lennart kan give dem direkte til en AI, der skal i gang.
 
 > **Håndhævelse:** Windows-mapperne kan ikke afgøre, *hvilken* AI der kører, hvis alle bruger samme Windows- og GitHub-konto. Reglerne ovenfor er derfor aftaler, understøttet af CI, signeringsjobbet (kun `main`/`develop`) og gennemgang af hver PR. Se `docs/WORKFLOW-AND-ROLLBACK.md` for hvad GitHub kan og ikke kan låse på dette abonnement.
 
