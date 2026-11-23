@@ -53,7 +53,7 @@ function mockScript({ ident, listing, ebay, dba, mode, downloaded, ocr }) {
       const isEbay = url.includes('ebay');
       if ((mode === 'ebayblocked' || mode === 'allblocked') && isEbay) return { html: '<html></html>', finalUrl: 'https://signin.ebay.com/ws/eBayISAPI.dll?SignIn', title: 'Sign in or Register | eBay' };
       if (mode === 'allblocked' && !isEbay) throw new Error('Siden svarede ikke i tide');
-      return { html: isEbay ? ebay : dba, finalUrl: url, title: isEbay ? 'x | eBay' : 'x | DBA' };
+      return { html: isEbay ? ebay : url.includes('guloggratis') ? '<html></html>' : dba, finalUrl: url, title: isEbay ? 'x | eBay' : 'x | DBA' };
     },
   };
 }
@@ -69,6 +69,7 @@ function mockScript({ ident, listing, ebay, dba, mode, downloaded, ocr }) {
     page.on('pageerror', (e) => errors.push(e.message));
     page.on('console', (m) => { if (m.type() === 'error') errors.push(m.text()); });
     page.on('dialog', (d) => d.accept());
+    await page.route('**/v6/latest/DKK', (r) => r.fulfill({ json: fx.erapi })); // deterministiske kurser i tests
     if (!opts.auto) await page.addInitScript(() => { if (!localStorage.getItem('sr.settings')) localStorage.setItem('sr.settings', JSON.stringify({ confirmFirst: true })); });
     await page.addInitScript(mockScript, { ident: opts.ident || replies.ident, listing: opts.listing || replies.listing, ebay: opts.ebay || fx.ebay, dba: opts.dba || fx.dba, mode: opts.mode || '', downloaded: !!opts.downloaded, ocr: opts.ocr || null });
     await page.addInitScript(installAccountFixture, { onboarded: !opts.intro });
@@ -113,12 +114,15 @@ function mockScript({ ident, listing, ebay, dba, mode, downloaded, ocr }) {
   await t.page.waitForSelector('#price-input', { timeout: 10000 });
   await t.page.screenshot({ path: path.join(__dirname, 'shots/05-result.png'), fullPage: true });
   const fetched = await t.page.evaluate(() => window.__fetched);
-  ok(fetched.length === 2 && fetched[0].includes('_nkw=Allied%20Telesis%20AT-FS750%2F48') && fetched[1].startsWith('https://www.dba.dk/recommerce/forsale/search?q='), 'søgte på eBay og DBA');
+  ok(fetched.length === 3 && fetched[0].includes('_nkw=Allied%20Telesis%20AT-FS750%2F48') && fetched[1].startsWith('https://www.dba.dk/recommerce/forsale/search?q=') && fetched[2].startsWith('https://www.guloggratis.dk/kategori/q-'), 'søgte på eBay, DBA og GulogGratis');
   ok(await t.page.inputValue('#price-input') === '520', 'pris 520 kr. (normalt salg = midt i prislejet, midtpris 519): ' + await t.page.inputValue('#price-input'));
   const statsTxt = (await t.page.locator('.stats').allTextContents()).join(' | ');
   ok(/af \d+ annoncer/.test(statsTxt), 'viser hvor mange annoncer prisen bygger på');
   ok(statsTxt.includes('Udbudspriser'), 'forklarer at priserne er fra aktive annoncer');
   ok(await t.page.locator('details.comps li').count() === 4, '4 sammenligninger i listen');
+  ok(await t.page.locator('a:has-text("Søg selv på")').count() === 4, 'manuelle søge-links til alle fire platforme');
+  ok((await t.page.locator('a:has-text("Søg selv på Tradera")').getAttribute('href')).startsWith('https://www.tradera.com/search?q='), 'Tradera-link er manuel bruger-handoff');
+  ok((await t.page.locator('a:has-text("Søg selv på GulogGratis")').getAttribute('href')).startsWith('https://www.guloggratis.dk/kategori/q-'), 'GulogGratis-link bruger den verificerede søgesti');
   const c2 = await t.page.evaluate(() => window.__calls[1]);
   ok(c2.n === 0 && c2.prompt.includes('"en"') && !c2.prompt.includes('"da"') && !c2.prompt.includes('"sv"') && !/A04272|Serial/i.test(c2.prompt), 'annonce-opgave: engelsk uden serienummer');
   const tabs = await t.page.locator('.tabs button').allTextContents();
