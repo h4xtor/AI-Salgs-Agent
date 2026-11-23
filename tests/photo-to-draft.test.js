@@ -348,3 +348,31 @@ test('home: remove latest history item with confirmation', async t => {
   await page.waitForFunction(() => document.querySelectorAll('.hist-item').length === 0);
   assert.equal(await page.locator('#btn-remove-last').count(), 0);
 });
+
+test('swipe navigation: right swipe goes back; vertical and field swipes are ignored', async t => {
+  if (baseline) return;
+  const page = await session(t, { ident: words.laptop, ocr: [laptopLines] });
+  await page.locator('#file-camera').setInputFiles(await photo('laptop', { label: 'NORTHSTAR MODEL N14-82 512 GB' }));
+  await page.locator('.shot').waitFor();
+  if (await run(page)) await page.locator('#btn-confirm').click();
+  await page.locator('#l-title').waitFor();
+  const swipe = (x1, y1, x2, y2, sel) => page.evaluate(([x1, y1, x2, y2, sel]) => {
+    const el = document.querySelector(sel) || document.body;
+    const touch = (x, y) => new Touch({ identifier: 1, target: el, clientX: x, clientY: y });
+    el.dispatchEvent(new TouchEvent('touchstart', { bubbles: true, touches: [touch(x1, y1)], changedTouches: [touch(x1, y1)] }));
+    el.dispatchEvent(new TouchEvent('touchend', { bubbles: true, touches: [], changedTouches: [touch(x2, y2)] }));
+  }, [x1, y1, x2, y2, sel]);
+  // Lodret swipe må ikke navigere.
+  await swipe(100, 300, 105, 520, '.item-name');
+  assert.equal(await page.locator('#l-title').count(), 1);
+  // Swipe på et tekstfelt må ikke kapre scrolling/redigering.
+  await swipe(50, 300, 250, 305, '#l-desc');
+  assert.equal(await page.locator('#l-title').count(), 1);
+  // Højre-swipe på overskriften går tilbage til forsiden uden at lukke appen.
+  await swipe(50, 300, 250, 305, '.item-name');
+  await page.locator('.brand').waitFor();
+  assert.equal(await page.locator('#price-input').count(), 0);
+  // Kladden bevares: billederne og "Lav annonce" er der stadig.
+  assert.equal(await page.locator('#btn-run').count(), 1);
+  assert.equal(await page.locator('.shot').count(), 1);
+});
