@@ -138,6 +138,15 @@ function mockScript({ ident, listing, ebay, dba, mode, downloaded, ocr }) {
   ok((await t.page.textContent('#panel-price')) === 'Pris: 520 kr.', 'DBA-pris 520 kr.');
   await t.page.click('.tabs button:has-text("eBay")');
   ok((await t.page.textContent('#panel-price')).startsWith('Pris: 79 USD'), 'eBay-pris i dollars: ' + await t.page.textContent('#panel-price'));
+  ok(await t.page.locator('text=Swipe til venstre').count() === 1, 'swipe-hint vises på resultatet');
+  await t.page.evaluate(() => {
+    const el = document.querySelector('.item-name');
+    const touch = (x, y) => new Touch({ identifier: 1, target: el, clientX: x, clientY: y });
+    el.dispatchEvent(new TouchEvent('touchstart', { bubbles: true, touches: [touch(250, 300)], changedTouches: [touch(250, 300)] }));
+    el.dispatchEvent(new TouchEvent('touchend', { bubbles: true, touches: [], changedTouches: [touch(50, 305)] }));
+  });
+  ok((await t.page.locator('.tabs button[aria-selected="true"]').textContent()) === 'DBA', 'venstre-swipe skifter til næste platform (DBA)');
+  await t.page.click('.tabs button:has-text("eBay")');
   ok(t.errors.length === 0, 'ingen JS-fejl' + (t.errors.length ? ': ' + t.errors.join(' | ') : ''));
   await t.page.reload();
   await signInFixture(t.page);
