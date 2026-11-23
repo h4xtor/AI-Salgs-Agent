@@ -22,7 +22,7 @@ before(async () => { http = await serveApp(); browser = await chromium.launch();
 after(async () => { await browser?.close(); await new Promise(resolve => http ? http.server.close(resolve) : resolve()); });
 
 function installMock({ ident, ocr, minHeight, listing, ebay }) {
-  window.flow = { calls: [], reads: [], exports: [] };
+  window.flow = { calls: [], reads: [], exports: [], fetches: [] };
   const measure = async (data) => Promise.all(data.map(async (src) => {
     const img = new Image();
     img.src = src;
@@ -40,7 +40,7 @@ function installMock({ ident, ocr, minHeight, listing, ebay }) {
       window.flow.calls.push({ dims: await measure(images), prompt });
       return { text: JSON.stringify(images.length ? ident : listing), ms: 0 };
     },
-    fetchPage: async ({ url }) => ({ html: url.includes('ebay') ? ebay : '<html></html>', finalUrl: url }),
+    fetchPage: async ({ url }) => { window.flow.fetches.push(url); return { html: url.includes('ebay') ? ebay : '<html></html>', finalUrl: url }; },
     openPublisher: async (payload) => { window.flow.exports.push(payload); return { closed: true }; },
   };
 }
@@ -57,6 +57,7 @@ async function session(t, options) {
   t.after(() => context.close());
   const page = await context.newPage();
   await page.route('**/*', route => route.request().url().startsWith(url() + '/') ? route.continue() : route.abort());
+  await page.route('**/v6/latest/DKK', route => route.fulfill({ json: markets.erapi })); // deterministiske kurser i tests
   await page.addInitScript(custom => {
     localStorage.setItem('sr.onboarded', 'true');
     if (!localStorage.getItem('sr.settings')) localStorage.setItem('sr.settings', JSON.stringify({
@@ -296,6 +297,257 @@ test('a newer full photo draft wins when the compact fallback runs out of storag
   assert.equal(draft.reads[0].length, 2);
   assert.deepEqual(draft.reads[0][1], { w: 1656, h: 2560 });
   assert.match(draft.desc, /Størrelse: EU 42/);
+});
+
+test('overview shows honest opened/draft status and items can be removed', async t => {
+  if (baseline) return;
+  const page = await session(t, { ident: words.laptop, ocr: [laptopLines] });
+  page.on('dialog', d => d.accept());
+  await page.locator('#file-camera').setInputFiles(await photo('laptop', { label: 'NORTHSTAR MODEL N14-82 512 GB' }));
+  await page.locator('.shot').waitFor();
+  if (await run(page)) await page.locator('#btn-confirm').click();
+  await page.locator('#l-title').waitFor();
+  await page.getByRole('button', { name: 'God tid' }).click();
+  await page.locator('#btn-publish').click();
+  await page.waitForFunction(() => window.flow.exports.length === 1);
+  // Forsiden → overblik: DBA er åbnet (ikke "udgivet" - det ved appen ikke).
+  await page.locator('#btn-home').click();
+  await page.locator('#btn-overview').click();
+  await page.locator('.overview-row').waitFor();
+  assert.match(await page.locator('.chip').first().textContent(), /DBA: åbnet/);
+  assert.ok((await page.locator('#app').innerText()).includes('du udgiver selv'));
+  // Åbn varen fra overblikket.
+  await page.locator('.overview-row .hist-item').click();
+  await page.locator('#l-title').waitFor();
+  // Tilbage til overblik og fjern varen.
+  await page.locator('#btn-home').click();
+  await page.locator('#btn-overview').click();
+  await page.locator('.overview-del').click();
+  await page.waitForFunction(() => document.querySelectorAll('.overview-row').length === 0);
+  assert.ok((await page.locator('#app').innerText()).includes('Ingen opslag endnu'));
+  await page.locator('#btn-overview-back').click();
+  assert.equal(await page.locator('.hist-item').count(), 0);
+  assert.equal(await page.locator('#btn-remove-last').count(), 0);
+});
+
+test('home: remove latest history item with confirmation', async t => {
+  if (baseline) return;
+  const page = await session(t, { ident: words.chair });
+  page.on('dialog', d => d.accept());
+  await page.locator('#file-camera').setInputFiles(await photo('chair', { blur: true }));
+  await page.locator('.shot').waitFor();
+  const review = await run(page);
+  if (review) {
+    await page.locator('#c-model').fill('');
+    await page.locator('#c-brand').fill('');
+    await page.locator('#btn-confirm').click();
+  }
+  await page.locator('#l-title').waitFor();
+  await page.locator('#btn-home').click();
+  assert.equal(await page.locator('.hist-item').count(), 1);
+  await page.locator('#btn-remove-last').click();
+  await page.waitForFunction(() => document.querySelectorAll('.hist-item').length === 0);
+  assert.equal(await page.locator('#btn-remove-last').count(), 0);
+});
+
+test('a broken history item shows a safe error screen instead of a blank app', async t => {
+  if (baseline) return;
+  const page = await session(t, { ident: words.laptop, ocr: [laptopLines] });
+  await page.addInitScript(() => {
+    localStorage.setItem('sr.history', JSON.stringify([{ id: 'bad1', name: 'Ødelagt vare', ts: Date.now(), thumb: '', listings: { dba: null }, ident: {}, comps: [], priceDkk: 0 }]));
+  });
+  await page.reload();
+  await page.locator('.hist-item').click();
+  await page.locator('text=Noget gik galt ved visningen').waitFor();
+  await page.locator('button:has-text("Til forsiden")').click();
+  await page.locator('.brand').waitFor();
+});
+
+test('corrupted persisted data does not break the app', async t => {
+  if (baseline) return;
+  const page = await session(t, { ident: words.laptop, ocr: [laptopLines] });
+  const errors = [];
+  page.on('pageerror', (e) => errors.push(e.message));
+  await page.addInitScript(() => {
+    localStorage.setItem('sr.history', JSON.stringify('ødelagt streng'));
+    localStorage.setItem('sr.settings', JSON.stringify([1, 2, 3]));
+    localStorage.setItem('sr.errors', JSON.stringify({ nope: true }));
+  });
+  await page.reload();
+  await page.locator('.brand').waitFor();
+  assert.equal(await page.locator('.hist-item').count(), 0);
+  assert.equal(errors.length, 0);
+});
+
+test('typing in a draft does not rewrite the whole history on every keystroke', async t => {
+  if (baseline) return;
+  const page = await session(t, { ident: words.laptop, ocr: [laptopLines] });
+  await page.locator('#file-camera').setInputFiles(await photo('laptop', { label: 'NORTHSTAR MODEL N14-82 512 GB' }));
+  await page.locator('.shot').waitFor();
+  if (await run(page)) await page.locator('#btn-confirm').click();
+  await page.locator('#l-title').waitFor();
+  await page.evaluate(() => {
+    window.__histWrites = 0;
+    const orig = Storage.prototype.setItem;
+    Storage.prototype.setItem = function (k, v) { if (String(k).endsWith('sr.history')) window.__histWrites++; return orig.call(this, k, v); };
+  });
+  await page.locator('#l-title').fill('');
+  await page.locator('#l-title').pressSequentially('Min lange titel her', { delay: 20 });
+  await page.waitForTimeout(600); // debounce-flush
+  const writes = await page.evaluate(() => window.__histWrites);
+  assert.ok(writes >= 1 && writes <= 2, 'historikken skrives højst et par gange under typing (målt: ' + writes + ')');
+  // Reload flusher straks via pagehide - redigeringen må ikke gå tabt.
+  await page.reload();
+  await page.locator('.hist-item').first().click();
+  assert.equal(await page.inputValue('#l-title'), 'Min lange titel her');
+});
+
+test('history flushes when the app is hidden (Android may kill without pagehide)', async t => {
+  if (baseline) return;
+  const page = await session(t, { ident: words.laptop, ocr: [laptopLines] });
+  await page.locator('#file-camera').setInputFiles(await photo('laptop', { label: 'NORTHSTAR MODEL N14-82 512 GB' }));
+  await page.locator('.shot').waitFor();
+  if (await run(page)) await page.locator('#btn-confirm').click();
+  await page.locator('#l-title').waitFor();
+  await page.locator('#l-title').fill('Titel før baggrund');
+  // Ingen reload: flush skal ske øjeblikkeligt ved visibilitychange → hidden.
+  await page.evaluate(() => {
+    Object.defineProperty(document, 'visibilityState', { value: 'hidden', configurable: true });
+    document.dispatchEvent(new Event('visibilitychange'));
+  });
+  const stored = await page.evaluate(() => JSON.parse(localStorage.getItem('sr.history') || '[]'));
+  assert.ok(stored.some((it) => it.listings && Object.values(it.listings).some((l) => l && l.titel === 'Titel før baggrund')),
+    'redigeringen er skrevet til lageret uden reload');
+});
+
+test('publish blocks over-long title and empty description until the seller fixes them', async t => {
+  if (baseline) return;
+  const page = await session(t, { ident: words.laptop, ocr: [laptopLines] });
+  await page.locator('#file-camera').setInputFiles(await photo('laptop', { label: 'NORTHSTAR MODEL N14-82 512 GB' }));
+  await page.locator('.shot').waitFor();
+  if (await run(page)) await page.locator('#btn-confirm').click();
+  await page.locator('#l-title').waitFor();
+  await page.getByRole('button', { name: 'God tid' }).click();
+  // DBA's grænse er 60 tegn (appens egen PLATFORMS.dba.maxTitle).
+  await page.locator('#l-title').fill('X'.repeat(61));
+  await page.locator('#btn-publish').click();
+  await page.waitForFunction(() => document.querySelector('#toast').textContent.includes('61 tegn'));
+  assert.equal((await page.evaluate(() => window.flow.exports)).length, 0);
+  // Tom beskrivelse blokeres også.
+  await page.locator('#l-title').fill('Min egen titel');
+  await page.locator('#l-desc').fill('');
+  await page.locator('#btn-publish').click();
+  await page.waitForFunction(() => document.querySelector('#toast').textContent.includes('Beskrivelsen er tom'));
+  assert.equal((await page.evaluate(() => window.flow.exports)).length, 0);
+  // Når felterne er gyldige, åbnes salgssiden som før.
+  await page.locator('#l-desc').fill('Min egen tekst med kvittering.');
+  await page.locator('#btn-publish').click();
+  await page.waitForFunction(() => window.flow.exports.length === 1);
+  const exports = await page.evaluate(() => window.flow.exports);
+  assert.match(exports[0].script, /Min egen titel/);
+  assert.match(exports[0].script, /Min egen tekst med kvittering/);
+});
+
+test('refresh prices re-searches the market without a new AI call or touching seller edits', async t => {
+  if (baseline) return;
+  const page = await session(t, { ident: words.laptop, ocr: [laptopLines] });
+  await page.locator('#file-camera').setInputFiles(await photo('laptop', { label: 'NORTHSTAR MODEL N14-82 512 GB' }));
+  await page.locator('.shot').waitFor();
+  if (await run(page)) await page.locator('#btn-confirm').click();
+  await page.locator('#l-title').waitFor();
+  await page.getByRole('button', { name: 'God tid' }).click();
+  const price = await page.inputValue('#price-input');
+  assert.ok(Number(price) > 0);
+  await page.locator('#l-title').fill('Min egen titel');
+  const before = await page.evaluate(() => ({ fetches: window.flow.fetches.length, calls: window.flow.calls.length }));
+  assert.equal(before.fetches, 3); // eBay + DBA + GulogGratis
+  await page.locator('#btn-refresh-prices').click();
+  await page.waitForFunction((n) => window.flow.fetches.length >= n + 3, before.fetches);
+  const after = await page.evaluate(() => ({ fetches: window.flow.fetches.length, calls: window.flow.calls.length }));
+  assert.equal(after.calls, before.calls); // ingen ny identifikation
+  assert.equal(await page.inputValue('#price-input'), price); // sælgerens valgte pris bevaret
+  assert.equal(await page.inputValue('#l-title'), 'Min egen titel'); // redigering bevaret
+});
+
+test('manual comparison from another marketplace joins the price stats', async t => {
+  if (baseline) return;
+  const page = await session(t, { ident: words.laptop, ocr: [laptopLines] });
+  await page.locator('#file-camera').setInputFiles(await photo('laptop', { label: 'NORTHSTAR MODEL N14-82 512 GB' }));
+  await page.locator('.shot').waitFor();
+  if (await run(page)) await page.locator('#btn-confirm').click();
+  await page.locator('#l-title').waitFor();
+  await page.getByRole('button', { name: 'God tid' }).click();
+  const price = await page.inputValue('#price-input');
+  const before = await page.locator('details.comps li.comp').count();
+  await page.locator('#manual-comp summary').click();
+  await page.locator('#mc-title').fill('Northstar N14-82 laptop set på Tradera');
+  await page.locator('#mc-price').fill('300');
+  await page.locator('#mc-currency').selectOption('SEK');
+  await page.locator('#mc-source').fill('Tradera');
+  await page.locator('#btn-add-comp').click();
+  await page.waitForFunction((n) => document.querySelectorAll('details.comps li.comp').length === n + 1, before);
+  await page.locator('details.comps summary').first().click(); // åbn listen, så teksten er synlig
+  assert.ok((await page.locator('#app').innerText()).includes('Manuelt tilføjet'));
+  assert.equal(await page.inputValue('#price-input'), price); // sælgerens pris bevaret
+  // ugyldig pris afvises
+  await page.locator('#manual-comp summary').click();
+  await page.locator('#mc-title').fill('Ugyldig');
+  await page.locator('#mc-price').fill('0');
+  await page.locator('#btn-add-comp').click();
+  await page.waitForFunction(() => document.querySelector('#toast').textContent.includes('større end 0'));
+  assert.equal(await page.locator('details.comps li.comp').count(), before + 1);
+});
+
+test('deep search runs multiple query rounds, dedupes and keeps the seller price', async t => {
+  if (baseline) return;
+  const page = await session(t, { ident: words.laptop, ocr: [laptopLines] });
+  await page.locator('#file-camera').setInputFiles(await photo('laptop', { label: 'NORTHSTAR MODEL N14-82 512 GB' }));
+  await page.locator('.shot').waitFor();
+  if (await run(page)) await page.locator('#btn-confirm').click();
+  await page.locator('#l-title').waitFor();
+  await page.getByRole('button', { name: 'God tid' }).click();
+  const price = await page.inputValue('#price-input');
+  const before = await page.evaluate(() => ({ fetches: window.flow.fetches.length, calls: window.flow.calls.length }));
+  await page.locator('#btn-deep-search').click();
+  await page.waitForFunction(() => !document.querySelector('#btn-deep-search') || !document.querySelector('#btn-deep-search').disabled, null, { timeout: 20000 });
+  const after = await page.evaluate(() => ({ fetches: window.flow.fetches.length, calls: window.flow.calls.length }));
+  assert.ok(after.fetches >= before.fetches + 6, 'mindst 2 runder × 3 kilder: ' + after.fetches);
+  assert.equal(after.calls, before.calls); // ingen ny AI-identifikation
+  assert.equal(await page.inputValue('#price-input'), price);
+  assert.ok((await page.locator('#app').innerText()).includes('Dyb søgning brugte:'));
+  // eBay-fixtures gentages pr. runde, men dubletfilteret tæller dem kun én gang.
+  assert.equal(await page.locator('details.comps li.comp').count(), 3);
+});
+
+test('manual comparison survives both Opdater priser and Søg dybt (review #47)', async t => {
+  if (baseline) return;
+  const page = await session(t, { ident: words.laptop, ocr: [laptopLines] });
+  await page.locator('#file-camera').setInputFiles(await photo('laptop', { label: 'NORTHSTAR MODEL N14-82 512 GB' }));
+  await page.locator('.shot').waitFor();
+  if (await run(page)) await page.locator('#btn-confirm').click();
+  await page.locator('#l-title').waitFor();
+  await page.getByRole('button', { name: 'God tid' }).click();
+  // Tilføj en manuel sammenligning (stand skal være sælgerens egen stand).
+  await page.locator('#manual-comp summary').click();
+  await page.locator('#mc-title').fill('Northstar N14-82 set på Tradera');
+  await page.locator('#mc-price').fill('300');
+  await page.locator('#mc-currency').selectOption('SEK');
+  await page.locator('#mc-source').fill('Tradera');
+  await page.locator('#btn-add-comp').click();
+  await page.waitForFunction(() => document.querySelectorAll('details.comps li.comp').length === 4);
+  const compsText = () => page.locator('details.comps').first().textContent();
+  assert.ok((await compsText()).includes('Manuelt tilføjet'));
+  assert.ok((await compsText()).includes('udbudt · ny'), 'manuel stand = sælgerens stand (ny)');
+  // "Opdater priser" må ikke fjerne den manuelle.
+  await page.locator('#btn-refresh-prices').click();
+  await page.waitForFunction(() => window.flow.fetches.length >= 6);
+  await page.waitForFunction(() => document.querySelectorAll('details.comps li.comp').length === 4);
+  assert.ok((await compsText()).includes('Manuelt tilføjet'), 'manuel overlever Opdater priser');
+  // "Søg dybt" må heller ikke fjerne den.
+  await page.locator('#btn-deep-search').click();
+  await page.waitForFunction(() => !document.querySelector('#btn-deep-search') || !document.querySelector('#btn-deep-search').disabled, null, { timeout: 20000 });
+  assert.equal(await page.locator('details.comps li.comp').count(), 4);
+  assert.ok((await compsText()).includes('Manuelt tilføjet'), 'manuel overlever Søg dybt');
 });
 
 test('swipe navigation: right swipe goes back; vertical and field swipes are ignored', async t => {

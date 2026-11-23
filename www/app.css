@@ -121,6 +121,15 @@ textarea { min-height: 150px; resize: vertical; line-height: 1.5; }
 .hist-date { color: var(--ink-soft); font-size: 0.82rem; }
 .hist-price { font-weight: 800; padding-right: 6px; white-space: nowrap; }
 
+/* ---------- mine opslag (overblik) ---------- */
+.overview { display: grid; gap: 12px; }
+.overview-row { display: grid; gap: 6px; padding: 8px; border: 1.5px solid var(--line); border-radius: var(--radius); background: var(--card); }
+.overview-row .hist-item { border: none; padding: 0; background: transparent; }
+.overview-chips { display: flex; flex-wrap: wrap; gap: 6px; }
+.chip { font-size: 0.78rem; padding: 3px 8px; border-radius: 999px; border: 1px solid var(--line); color: var(--ink-soft); }
+.chip-open { border-color: #4caf50; font-weight: 600; }
+.overview-del { justify-self: start; }
+
 /* ---------- working ---------- */
 .steps { list-style: none; margin: 24px 0; padding: 0; display: grid; gap: 12px; }
 .step { display: grid; grid-template-columns: 34px 1fr; align-items: center; gap: 12px; padding: 14px; border-radius: var(--radius); background: var(--card); border: 1.5px solid var(--line); }

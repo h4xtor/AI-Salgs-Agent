@@ -52,6 +52,7 @@ function phoneMock({ ident, listing, ebay, dba, downloaded, onboarded, legacy, c
     page.on('pageerror', (e) => errors.push(e.message));
     page.on('console', (m) => { if (m.type() === 'error') errors.push(m.text()); });
     page.on('dialog', (d) => { dialogs.push(d.message()); d.accept(); });
+    await page.route('**/v6/latest/DKK', (r) => r.fulfill({ json: fx.erapi })); // deterministiske kurser i tests
     await page.addInitScript(phoneMock, {
       ident: opts.ident || replies.ident, listing: opts.listing || replies.listing, ebay: fx.ebay, dba: fx.dba,
       downloaded: opts.downloaded !== false, onboarded: opts.onboarded !== false, legacy: !!opts.legacy,
