@@ -6,8 +6,10 @@ on:
       - 'www/app.js'
       - 'www/local-prompts.js'
       - 'www/sale-guard.js'
+      - 'www/listing-validate.js'
       - 'www/index.html'
       - 'tests/lokal-flow/sale-guard-unit.js'
+      - 'tests/listing-validate.test.js'
   push:
     branches:
       - 'feature/smart-listings-onboarding-20261120'
@@ -25,6 +27,9 @@ jobs:
           node --check www/app.js
           node --check www/local-prompts.js
           node --check www/sale-guard.js
+          node --check www/listing-validate.js
           node --check tests/lokal-flow/sale-guard-unit.js
       - name: Guard and prompt regression tests
         run: node tests/lokal-flow/sale-guard-unit.js
+      - name: Listing field validation tests
+        run: node --test tests/listing-validate.test.js

@@ -419,6 +419,34 @@ test('history flushes when the app is hidden (Android may kill without pagehide)
     'redigeringen er skrevet til lageret uden reload');
 });
 
+test('publish blocks over-long title and empty description until the seller fixes them', async t => {
+  if (baseline) return;
+  const page = await session(t, { ident: words.laptop, ocr: [laptopLines] });
+  await page.locator('#file-camera').setInputFiles(await photo('laptop', { label: 'NORTHSTAR MODEL N14-82 512 GB' }));
+  await page.locator('.shot').waitFor();
+  if (await run(page)) await page.locator('#btn-confirm').click();
+  await page.locator('#l-title').waitFor();
+  await page.getByRole('button', { name: 'God tid' }).click();
+  // DBA's grænse er 60 tegn (appens egen PLATFORMS.dba.maxTitle).
+  await page.locator('#l-title').fill('X'.repeat(61));
+  await page.locator('#btn-publish').click();
+  await page.waitForFunction(() => document.querySelector('#toast').textContent.includes('61 tegn'));
+  assert.equal((await page.evaluate(() => window.flow.exports)).length, 0);
+  // Tom beskrivelse blokeres også.
+  await page.locator('#l-title').fill('Min egen titel');
+  await page.locator('#l-desc').fill('');
+  await page.locator('#btn-publish').click();
+  await page.waitForFunction(() => document.querySelector('#toast').textContent.includes('Beskrivelsen er tom'));
+  assert.equal((await page.evaluate(() => window.flow.exports)).length, 0);
+  // Når felterne er gyldige, åbnes salgssiden som før.
+  await page.locator('#l-desc').fill('Min egen tekst med kvittering.');
+  await page.locator('#btn-publish').click();
+  await page.waitForFunction(() => window.flow.exports.length === 1);
+  const exports = await page.evaluate(() => window.flow.exports);
+  assert.match(exports[0].script, /Min egen titel/);
+  assert.match(exports[0].script, /Min egen tekst med kvittering/);
+});
+
 test('swipe navigation: right swipe goes back; vertical and field swipes are ignored', async t => {
   if (baseline) return;
   const page = await session(t, { ident: words.laptop, ocr: [laptopLines] });
