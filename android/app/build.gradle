@@ -7,6 +7,17 @@ def testApiOrigin = providers.gradleProperty('salgsTestApiOrigin').getOrElse(
     providers.gradleProperty('salgsApiOrigin').getOrElse('')
 )
 def prodApiOrigin = providers.gradleProperty('salgsProdApiOrigin').getOrElse('')
+// Firebase App Distribution for the TEST app only (in-app "Opdater"). Values come from
+// GitHub repository variables; empty = self-update is off. Prod never gets them.
+def testFirebase = [
+    google_app_id      : providers.gradleProperty('salgsTestFirebaseAppId').getOrElse(''),
+    google_api_key     : providers.gradleProperty('salgsTestFirebaseApiKey').getOrElse(''),
+    project_id         : providers.gradleProperty('salgsTestFirebaseProjectId').getOrElse(''),
+    gcm_defaultSenderId: providers.gradleProperty('salgsTestFirebaseSenderId').getOrElse(''),
+]
+if (testFirebase.google_app_id && !(testFirebase.google_app_id ==~ /1:[0-9]+:android:[0-9a-f]+/)) {
+    throw new GradleException('salgsTestFirebaseAppId must look like 1:<number>:android:<hex>')
+}
 [testApiOrigin, prodApiOrigin].each { origin ->
     if (origin && !(origin ==~ /https:\/\/[a-zA-Z0-9.-]+(:[0-9]{1,5})?/)) {
         throw new GradleException('API origin must be an HTTPS origin without a path')
@@ -50,6 +61,9 @@ android {
             versionNameSuffix "-test"
             manifestPlaceholders = [appLabel: "aisalg test", activityLabel: "aisalg test"]
             buildConfigField 'String', 'SALGS_API_ORIGIN', "\"${testApiOrigin}\""
+            if (testFirebase.google_app_id) {
+                testFirebase.each { name, value -> resValue 'string', name, value }
+            }
         }
     }
     buildTypes {
@@ -81,6 +95,9 @@ dependencies {
     implementation "org.jetbrains.kotlinx:kotlinx-coroutines-android:1.11.0"
     // Tekstlæser (OCR) der kører offline på telefonen, model indbygget i appen
     implementation "com.google.mlkit:text-recognition:16.0.1"
+    // Self-update: API stub everywhere, full SDK (download + install) ONLY in the Test app.
+    implementation "com.google.firebase:firebase-appdistribution-api:16.0.0-beta19"
+    previewImplementation "com.google.firebase:firebase-appdistribution:16.0.0-beta19"
     testImplementation "junit:junit:$junitVersion"
     androidTestImplementation "androidx.test.ext:junit:$androidxJunitVersion"
     androidTestImplementation "androidx.test.espresso:espresso-core:$androidxEspressoCoreVersion"
