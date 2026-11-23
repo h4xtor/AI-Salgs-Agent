@@ -22,7 +22,7 @@ before(async () => { http = await serveApp(); browser = await chromium.launch();
 after(async () => { await browser?.close(); await new Promise(resolve => http ? http.server.close(resolve) : resolve()); });
 
 function installMock({ ident, ocr, minHeight, listing, ebay }) {
-  window.flow = { calls: [], reads: [], exports: [] };
+  window.flow = { calls: [], reads: [], exports: [], fetches: [] };
   const measure = async (data) => Promise.all(data.map(async (src) => {
     const img = new Image();
     img.src = src;
@@ -40,7 +40,7 @@ function installMock({ ident, ocr, minHeight, listing, ebay }) {
       window.flow.calls.push({ dims: await measure(images), prompt });
       return { text: JSON.stringify(images.length ? ident : listing), ms: 0 };
     },
-    fetchPage: async ({ url }) => ({ html: url.includes('ebay') ? ebay : '<html></html>', finalUrl: url }),
+    fetchPage: async ({ url }) => { window.flow.fetches.push(url); return { html: url.includes('ebay') ? ebay : '<html></html>', finalUrl: url }; },
     openPublisher: async (payload) => { window.flow.exports.push(payload); return { closed: true }; },
   };
 }
@@ -297,4 +297,25 @@ test('a newer full photo draft wins when the compact fallback runs out of storag
   assert.equal(draft.reads[0].length, 2);
   assert.deepEqual(draft.reads[0][1], { w: 1656, h: 2560 });
   assert.match(draft.desc, /Størrelse: EU 42/);
+});
+
+test('refresh prices re-searches the market without a new AI call or touching seller edits', async t => {
+  if (baseline) return;
+  const page = await session(t, { ident: words.laptop, ocr: [laptopLines] });
+  await page.locator('#file-camera').setInputFiles(await photo('laptop', { label: 'NORTHSTAR MODEL N14-82 512 GB' }));
+  await page.locator('.shot').waitFor();
+  if (await run(page)) await page.locator('#btn-confirm').click();
+  await page.locator('#l-title').waitFor();
+  await page.getByRole('button', { name: 'God tid' }).click();
+  const price = await page.inputValue('#price-input');
+  assert.ok(Number(price) > 0);
+  await page.locator('#l-title').fill('Min egen titel');
+  const before = await page.evaluate(() => ({ fetches: window.flow.fetches.length, calls: window.flow.calls.length }));
+  assert.equal(before.fetches, 3); // eBay + DBA + GulogGratis
+  await page.locator('#btn-refresh-prices').click();
+  await page.waitForFunction((n) => window.flow.fetches.length >= n + 3, before.fetches);
+  const after = await page.evaluate(() => ({ fetches: window.flow.fetches.length, calls: window.flow.calls.length }));
+  assert.equal(after.calls, before.calls); // ingen ny identifikation
+  assert.equal(await page.inputValue('#price-input'), price); // sælgerens valgte pris bevaret
+  assert.equal(await page.inputValue('#l-title'), 'Min egen titel'); // redigering bevaret
 });

@@ -1727,9 +1727,19 @@ function viewResult() {
             dkk ? `ca. ${fmt(dkk)} kr.` : ''].filter(Boolean).join(' · ')));
       }))));
   }
-  const dbaQuery = r.ident.searchQueryDa || r.name;
-  if (dbaQuery) out.push(h('a', { class: 'btn quiet small', href: 'https://www.dba.dk/recommerce/forsale/search?q=' + encodeURIComponent(dbaQuery),
-    target: '_blank', rel: 'noopener noreferrer' }, 'Søg selv på DBA'));
+  // Manuelle søge-links på tværs af platforme (brugerstyret handoff). Virker også
+  // når appen ikke kunne hente priser, og respekterer at brugeren selv søger/loger ind.
+  const manualQueryDa = r.ident.searchQueryDa || r.name;
+  const manualQuery = r.ident.searchQuery || r.name;
+  const manualLinks = [
+    ['DBA', 'https://www.dba.dk/recommerce/forsale/search?q=' + encodeURIComponent(manualQueryDa), manualQueryDa],
+    ['GulogGratis', 'https://www.guloggratis.dk/kategori/q-' + encodeURIComponent(manualQueryDa), manualQueryDa],
+    ['eBay', 'https://www.ebay.com/sch/i.html?_nkw=' + encodeURIComponent(manualQuery), manualQuery],
+    ['Tradera', 'https://www.tradera.com/search?q=' + encodeURIComponent(manualQuery), manualQuery],
+  ].filter(([, , q]) => q);
+  if (manualLinks.length) out.push(h('div', { class: 'row', style: 'flex-wrap:wrap;gap:8px;margin-top:12px' },
+    manualLinks.map(([name, href]) => h('a', { class: 'btn quiet small', href, target: '_blank', rel: 'noopener noreferrer' }, `Søg selv på ${name}`))));
+  out.push(h('button', { class: 'btn quiet small', id: 'btn-refresh-prices', style: 'margin-top:10px', onclick: refreshPrices }, 'Opdater priser'));
 
   // annoncer
   const keys = Object.keys(r.listings || {});
@@ -1860,6 +1870,35 @@ function listingPanel(pf) {
     h('button', { class: 'btn quiet', onclick: () => copy(l.titel + '\n\n' + l.beskrivelse, 'Opslaget') }, icon('copy'), 'Kopiér opslag'),
     h('button', { class: 'btn go', id: 'btn-publish', onclick: () => publish([pf]) }, icon('out'), `Lav opslaget på ${def.name}`),
     h('p', { class: 'hint' }, 'Første gang logger du selv ind på salgssiden. Appen gemmer ikke dine brugernavne eller adgangskoder; siden kan huske login med cookies. Du kontrollerer og udgiver selv annoncen.'));
+}
+
+let refreshingPrices = false;
+// Henter aktuelle markedspriser for samme vare uden at identificere den igen.
+// Sælgerens valgte pris, strategi og redigerede annoncetekst bevares; de nye
+// sammenligninger vises, og strategiknapperne kan anvende det nye prisleje.
+async function refreshPrices() {
+  const r = state.result;
+  if (!r || refreshingPrices || running || !account.active) return;
+  refreshingPrices = true;
+  toast('Opdaterer priser…');
+  try {
+    const rs = await research(r.ident, false);
+    if (state.result !== r) return;
+    r.comps = rs.comps;
+    r.sources = rs.sources || null;
+    r.note = rs.note || '';
+    r.nypris = rs.nypris || null;
+    const exact = r.comps.filter((c) => !c.sandbox && (c.match === 'model' || !c.match));
+    const similar = r.comps.filter((c) => !c.sandbox && c.match === 'similar' && c.stand === r.target);
+    r.stats = computeStats(r.ident.model ? exact : similar.length >= 3 ? similar : [], r.target);
+    r.errors ||= {};
+    r.errors.research = '';
+    persistResult(r);
+    if (state.result === r && screen === 'result') render();
+    toast(r.stats ? `Priser opdateret: ${r.comps.length} sammenligninger` : 'Priser opdateret – ingen sikre sammenligninger');
+  } catch (e) {
+    if (state.result === r) toast((e && e.message) || 'Priserne kunne ikke opdateres. De seneste hentede priser vises stadig.');
+  } finally { refreshingPrices = false; }
 }
 
 const regeneratingDrafts = new WeakSet();

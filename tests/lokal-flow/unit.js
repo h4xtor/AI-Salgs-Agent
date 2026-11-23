@@ -54,6 +54,30 @@ const ok = (c, m) => { if (c) { pass++; console.log('  ✓', m); } else { fail++
     return Market.research(ident, fetchPage);
   }, [dupIdent, wrap(dbaCard(11, 'Kontorstol sort', '200 kr.')), wrap(gulCard('a1', 'Kontorstol sort', '250 kr.'))]);
   ok(diffPrice.comps.length === 2, 'samme titel men forskellig pris beholdes: ' + diffPrice.comps.length);
+  console.log('[Netværks-retry]');
+  const retryIdent = { vare: 'Kontorstol', searchQuery: 'office chair', searchQueryDa: 'kontorstol' };
+  const dbaOne = wrap(dbaCard(11, 'Kontorstol sort', '200 kr.'));
+  const flaky = await p.evaluate(async ([ident, dba]) => {
+    let n = 0;
+    const r = await Market.research(ident, async (u) => {
+      if (u.includes('dba')) { n++; if (n === 1) throw new Error('Siden svarede ikke i tide'); return { html: dba, finalUrl: u, title: 'x' }; }
+      return { html: '<html></html>', finalUrl: u, title: 'x' };
+    });
+    return { ok: r.sources.dba.ok, matched: r.sources.dba.matched, attempts: n };
+  }, [retryIdent, dbaOne]);
+  ok(flaky.ok && flaky.matched === 1 && flaky.attempts === 2, 'DBA-timeout → ét retry → resultat (forsøg: ' + flaky.attempts + ')');
+  const dead = await p.evaluate(async (ident) => {
+    let n = 0;
+    const r = await Market.research(ident, async (u) => { if (u.includes('dba')) { n++; throw new Error('netværk nede'); } return { html: '<html></html>', finalUrl: u, title: 'x' }; });
+    return { ok: r.sources.dba.ok, attempts: n, error: r.sources.dba.error };
+  }, retryIdent);
+  ok(!dead.ok && dead.attempts === 2 && /netværk/.test(dead.error), 'vedvarende fejl → højst 2 forsøg, pæn fejl: ' + dead.error);
+  const noRetryBlocked = await p.evaluate(async (ident) => {
+    let n = 0;
+    const r = await Market.research(ident, async (u) => { if (u.includes('dba')) { n++; return { html: '<html></html>', finalUrl: 'https://www.dba.dk/login', title: 'Log ind' }; } return { html: '<html></html>', finalUrl: u, title: 'x' }; });
+    return { ok: r.sources.dba.ok, attempts: n };
+  }, retryIdent);
+  ok(!noRetryBlocked.ok && noRetryBlocked.attempts === 1, 'login-side retry\'es ikke (forsøg: ' + noRetryBlocked.attempts + ')');
   console.log(`\nResultat: ${pass} bestået, ${fail} fejlet`);
   await b.close(); process.exit(fail ? 1 : 0);
 })();

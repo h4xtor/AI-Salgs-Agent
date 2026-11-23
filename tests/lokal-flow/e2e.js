@@ -120,6 +120,9 @@ function mockScript({ ident, listing, ebay, dba, mode, downloaded, ocr }) {
   ok(/af \d+ annoncer/.test(statsTxt), 'viser hvor mange annoncer prisen bygger på');
   ok(statsTxt.includes('Udbudspriser'), 'forklarer at priserne er fra aktive annoncer');
   ok(await t.page.locator('details.comps li').count() === 4, '4 sammenligninger i listen');
+  ok(await t.page.locator('a:has-text("Søg selv på")').count() === 4, 'manuelle søge-links til alle fire platforme');
+  ok((await t.page.locator('a:has-text("Søg selv på Tradera")').getAttribute('href')).startsWith('https://www.tradera.com/search?q='), 'Tradera-link er manuel bruger-handoff');
+  ok((await t.page.locator('a:has-text("Søg selv på GulogGratis")').getAttribute('href')).startsWith('https://www.guloggratis.dk/kategori/q-'), 'GulogGratis-link bruger den verificerede søgesti');
   const c2 = await t.page.evaluate(() => window.__calls[1]);
   ok(c2.n === 0 && c2.prompt.includes('"en"') && !c2.prompt.includes('"da"') && !c2.prompt.includes('"sv"') && !/A04272|Serial/i.test(c2.prompt), 'annonce-opgave: engelsk uden serienummer');
   const tabs = await t.page.locator('.tabs button').allTextContents();

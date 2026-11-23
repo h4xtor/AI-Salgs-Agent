@@ -201,7 +201,15 @@
     ];
     await Promise.all(jobs.map(async ([key, url, parse]) => {
       try {
-        const res = await fetchPage(url);
+        let res;
+        try {
+          res = await fetchPage(url);
+        } catch (e1) {
+          // Ét ekstra forsøg ved netværksfejl/timeout (mobilnet er ustabilt).
+          // Login-/robot-sider retry'es IKKE - de kræver brugerens egen handling.
+          await new Promise((r) => setTimeout(r, 700));
+          res = await fetchPage(url);
+        }
         if (looksBlocked(res)) { sources[key] = { ok: false, url, error: 'Siden bad om login eller robot-tjek' }; return; }
         const found = parse(res.html);
         const matched = found.filter((c) => matchers[key](c.titel) && c.stand !== 'defekt');

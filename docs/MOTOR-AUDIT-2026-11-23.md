@@ -31,6 +31,15 @@ Alt nedenstående er enten målt/verificeret her eller markeret som ikke-verific
 ### F4 – 5-minutters timer blev ikke ryddet op ved AI-fejl (rettet)
 `localAsk` clear'ede kun sin timeout ved succes. Ved fejl hang timeren i op til 5 minutter (resurse-spild, ingen brugerfejl). Ryddes nu i `finally`.
 
+### F5 – Ingen retry ved netværksfejl i prissøgning (rettet)
+Mobilnet er ustabilt; ét timeout tabte en hel kilde. `research()` prøver nu hver kilde én ekstra gang ved kastet fejl (700 ms pause). Login-/robot-sider retry'es **ikke** (de kræver brugerens egen handling – ingen omgåelse). Vedvarende fejl giver stadig pæn besked pr. kilde. Test: 3 nye checks i `tests/lokal-flow/unit.js`.
+
+### F6 – Kun ét manuelt søge-link (udvidet)
+Resultatet havde kun "Søg selv på DBA". Nu er der manuelle links til **alle fire** platforme (DBA, GulogGratis, eBay, Tradera) med de rigtige søgeord. Det er brugerstyret handoff (brugeren åbner og søger selv) – også lovligt for Tradera, hvor automatiseret søgning er afvist (A2). Virker også når appen ikke kunne hente priser. Test: 3 nye e2e-asserts.
+
+### F7 – Priser kunne ikke opdateres uden at køre hele flowet igen (tilføjet)
+Ny knap **"Opdater priser"** på resultatet: henter aktuelle sammenligninger for samme vare uden ny AI-identifikation. Sælgerens valgte pris, strategi og redigerede annoncetekst bevares; det nye prisleje vises, og strategiknapperne kan anvende det. Fejler opdateringen, beholdes de seneste hentede priser med ærlig besked. Test: ny browser-regression (ingen nye AI-kald, pris og redigering bevaret).
+
 ## Fund uden rettelse i denne PR (anbefalinger, prioriteret)
 
 - **A1 – Solgte priser fra eBay: BLOKERET af sikkerhedskontrol (23.11.2026).** Den offentlige sold-søgning (`LH_Sold=1&LH_Complete=1`) gav HTTP 403 ved direkte hentning og "Security Measure"-side i ejerens egen browser. Ingen omgåelse forsøgt (regel 5). Parseren kan ikke skrives uden verificeret sidestruktur. Næste skridt: ejer gennemfører sikkerhedskontrollen i browseren, eller en fysisk telefon-test viser om appens WebView møder samme kontrol (looksBlocked fanger den pænt). Indtil da: kun udbudspriser, som appen allerede mærker ærligt.
@@ -49,7 +58,7 @@ Alle eksisterende funktioner, UI, modeller, prompts og integrationer er urørt. 
 - `npm ci`: 101 pakker, 0 sårbarheder.
 - `node --test tests/fx.test.js`: 7/7 bestået.
 - `node --test tests/gul-market.test.js`: 7/7 bestået.
-- `npm test`: exit 0. Unit: 21 + 24 + sale-guard + 7 + 6 + 18 + 7 + 7 = 90 kontroller bestået, 0 fejlet. E2e: 104 + 21 + 58 + 9 = 192 bestået, 0 fejlet (heri ny FX-assert og opdateret 3-kilde-søgeassert).
+- `npm test`: exit 0. Unit: 27 + 24 + sale-guard + 7 + 6 + 18 + 7 + 7 = 96 kontroller bestået, 0 fejlet. E2e: 107 + 21 + 58 + 10 = 196 bestået, 0 fejlet (heri nye FX-, GulogGratis-, dublet-, retry-, link- og "Opdater priser"-asserts).
 - `node tools/verify-android-variants.mjs`: 7/7 PASS.
 - Android-build og fysisk telefon-test er ikke kørt her (CI bygger aisalg test ved merge; orkestratorer leverer APK).
 
