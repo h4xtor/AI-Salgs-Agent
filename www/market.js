@@ -183,6 +183,18 @@
     return /signin\.|\/signin|captcha|splashui|challenge/i.test(u) || /sign in|log ind|captcha|robot|security measure|pardon our interruption/i.test(t);
   }
 
+  function isVehiclePart(ident, comp) {
+    if (ident?.itemType !== 'vehicle') return false;
+    const title = String(comp?.titel || '');
+    if (/reservedel|for parts|tilbeh[oø]r|del til/i.test(title)) return true;
+    // Prisgrænsen gælder kun kroner (DKK/SEK/NOK). En pris i USD/EUR/GBP er
+    // et langt større beløb og må ikke sorteres fra som reservedel.
+    const price = Number(comp?.pris);
+    const kroner = !comp?.valuta || /^(DKK|SEK|NOK)$/i.test(comp.valuta);
+    if (kroner && Number.isFinite(price) && price > 0 && price < 1000) return true;
+    return false;
+  }
+
   /**
    * Søger på eBay, DBA og GulogGratis via fetchPage(url) -> {html, finalUrl, title}.
    * Returnerer {comps, sources:{ebay:{ok,found,matched,error}, dba:{...}, gul:{...}}}
@@ -212,7 +224,7 @@
         }
         if (looksBlocked(res)) { sources[key] = { ok: false, url, error: 'Siden bad om login eller robot-tjek' }; return; }
         const found = parse(res.html);
-        const matched = found.filter((c) => matchers[key](c.titel) && c.stand !== 'defekt');
+        const matched = found.filter((c) => matchers[key](c.titel) && c.stand !== 'defekt' && !isVehiclePart(ident, c));
         sources[key] = { ok: true, url, found: found.length, matched: matched.length };
         all.push(...matched);
       } catch (e) {

@@ -1008,8 +1008,8 @@ async function runPipeline() {
     const ident = await identify(images, ocr);
     if (id !== runId) return;
     setStep('see', 'done');
-    if (needsCheck(ident)) { state.pendingIdent = ident; running = false; return go('confirm'); }
-    return runCloudContinue(ident, id, state.visualRequested);
+    // Vis altid, hvad robotten har fundet, og lad brugeren trykke "Find pris", før prissøgning kører.
+    state.pendingIdent = ident; running = false; return go('confirm');
   } catch (e) { if (id === runId) fail(e); }
 }
 
@@ -1483,8 +1483,7 @@ async function runLocalIdentify() {
     setStep('see', 'done');
     state.pendingIdent = ident;
     running = false;
-    // Sikker på varen: kør automatisk videre. Usikker: lad brugeren rette først.
-    if (!needsCheck(ident)) return runLocalPriceAndWrite(state.visualRequested);
+    // Vis altid, hvad robotten har fundet, og lad brugeren trykke "Find pris", før prissøgning kører.
     go('confirm');
   } catch (e) { if (id === runId) fail(e); }
 }
