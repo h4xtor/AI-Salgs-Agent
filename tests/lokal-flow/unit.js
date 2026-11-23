@@ -34,6 +34,26 @@ const ok = (c, m) => { if (c) { pass++; console.log('  ✓', m); } else { fail++
   const blocked = await p.evaluate(async (db) => Market.research({ model: 'AT-FS750/48' }, async (u) => u.includes('ebay') ? { html: '<html></html>', finalUrl: 'https://signin.ebay.com/ws/x', title: 'Sign in or Register | eBay' } : { html: db, finalUrl: u, title: 'DBA' }), fx.dba);
   ok(!blocked.sources.ebay.ok && /login/.test(blocked.sources.ebay.error) && blocked.sources.dba.ok, 'login-side genkendes, DBA bruges stadig');
   ok(await p.evaluate(() => Market.searchUrls('Allied Telesis AT-FS750/48').ebay) === 'https://www.ebay.com/sch/i.html?_nkw=Allied%20Telesis%20AT-FS750%2F48&_ipg=120', 'eBay-søgeadresse');
+  console.log('[Dubletter]');
+  const dbaCard = (id, title, price) => `<article><h2>${title}</h2><span>${price}</span><a href="/recommerce/forsale/item/${id}">x</a></article>`;
+  const gulCard = (id, title, price) => `<article><a href="/annonce/${id}/slug"><h4>${title}</h4><p>${price}</p></a></article>`;
+  const wrap = (body) => `<html><body>${body}</body></html>`;
+  const dupIdent = { vare: 'Kontorstol', searchQuery: 'office chair', searchQueryDa: 'kontorstol' };
+  const crossDup = await p.evaluate(async ([ident, dba, gul]) => {
+    const fetchPage = async (u) => ({ html: u.includes('ebay') ? '<html></html>' : u.includes('guloggratis') ? gul : dba, finalUrl: u, title: 'x' });
+    return Market.research(ident, fetchPage);
+  }, [dupIdent, wrap(dbaCard(11, 'Kontorstol sort', '200 kr.')), wrap(gulCard('a1', 'Kontorstol sort', '200 kr.'))]);
+  ok(crossDup.comps.length === 1, 'samme titel+pris på tværs af DBA/GG tæller kun én gang: ' + crossDup.comps.length);
+  const sameSource = await p.evaluate(async ([ident, dba]) => {
+    const fetchPage = async (u) => ({ html: u.includes('ebay') ? '<html></html>' : u.includes('guloggratis') ? '<html></html>' : dba, finalUrl: u, title: 'x' });
+    return Market.research(ident, fetchPage);
+  }, [dupIdent, wrap(dbaCard(11, 'Kontorstol sort', '200 kr.') + dbaCard(12, 'Kontorstol sort', '200 kr.'))]);
+  ok(sameSource.comps.length === 2, 'ens annoncer fra samme kilde beholdes (reelle separate udbud): ' + sameSource.comps.length);
+  const diffPrice = await p.evaluate(async ([ident, dba, gul]) => {
+    const fetchPage = async (u) => ({ html: u.includes('ebay') ? '<html></html>' : u.includes('guloggratis') ? gul : dba, finalUrl: u, title: 'x' });
+    return Market.research(ident, fetchPage);
+  }, [dupIdent, wrap(dbaCard(11, 'Kontorstol sort', '200 kr.')), wrap(gulCard('a1', 'Kontorstol sort', '250 kr.'))]);
+  ok(diffPrice.comps.length === 2, 'samme titel men forskellig pris beholdes: ' + diffPrice.comps.length);
   console.log(`\nResultat: ${pass} bestået, ${fail} fejlet`);
   await b.close(); process.exit(fail ? 1 : 0);
 })();

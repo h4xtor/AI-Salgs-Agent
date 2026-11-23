@@ -211,9 +211,22 @@
         sources[key] = { ok: false, url, error: (e && e.message) || 'Siden kunne ikke hentes' };
       }
     }));
-    // samme annonce kan optræde to gange
+    // Samme annonce kan optræde to gange (samme URL). Samme vare kan også være
+    // annonceret på flere platforme med samme titel og pris - den tæller kun én gang
+    // på tværs af kilder. Ens annoncer fra samme kilde (fx flere stk. hos samme
+    // forhandler) beholdes: de er reelle, separate udbud.
     const seen = new Set();
-    const comps = all.filter((c) => { const k = c.url || c.titel + c.pris; if (seen.has(k)) return false; seen.add(k); return true; });
+    const cross = new Map();
+    const comps = all.filter((c) => {
+      const k = c.url || c.titel + c.pris;
+      if (seen.has(k)) return false;
+      seen.add(k);
+      const ck = norm(c.titel) + '|' + c.pris + '|' + c.valuta;
+      const first = cross.get(ck);
+      if (first && first !== c.kilde) return false;
+      if (!first) cross.set(ck, c.kilde);
+      return true;
+    });
     return { comps, sources, query };
   }
 
