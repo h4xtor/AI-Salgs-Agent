@@ -86,6 +86,16 @@ check('Test distribution never publishes Prod to Firebase', () => {
   assert.ok(!/appdistribution:distribute[^\n]*aisalg-prod/.test(workflow));
 });
 
+check('Only the Test app can update itself', () => {
+  // Prod must never pull builds from the Test distribution channel.
+  assert.ok(gradle.includes('previewImplementation "com.google.firebase:firebase-appdistribution:'), 'full SDK must be preview-only');
+  assert.ok(!/^\s*(implementation|prodImplementation|releaseImplementation)\s+"com\.google\.firebase:firebase-appdistribution:/m.test(gradle), 'full SDK leaks into Prod');
+  const preview = gradle.slice(gradle.indexOf('preview {'), gradle.indexOf('buildTypes'));
+  assert.ok(preview.includes("resValue 'string', name, value"), 'Firebase values must be set in the preview flavor');
+  const prod = gradle.slice(gradle.indexOf('prod {'), gradle.indexOf('preview {'));
+  assert.ok(!prod.includes('resValue'), 'Prod must not get Firebase values');
+});
+
 check('Agent rules exist and describe the branch flow', () => {
   const agents = readFileSync(join(root, 'AGENTS.md'), 'utf8');
   for (const needle of ['develop', 'claude/', 'codex/', 'main']) {
