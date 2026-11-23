@@ -369,3 +369,34 @@ test('deep search runs multiple query rounds, dedupes and keeps the seller price
   // eBay-fixtures gentages pr. runde, men dubletfilteret tæller dem kun én gang.
   assert.equal(await page.locator('details.comps li.comp').count(), 3);
 });
+
+test('manual comparison survives both Opdater priser and Søg dybt (review #47)', async t => {
+  if (baseline) return;
+  const page = await session(t, { ident: words.laptop, ocr: [laptopLines] });
+  await page.locator('#file-camera').setInputFiles(await photo('laptop', { label: 'NORTHSTAR MODEL N14-82 512 GB' }));
+  await page.locator('.shot').waitFor();
+  if (await run(page)) await page.locator('#btn-confirm').click();
+  await page.locator('#l-title').waitFor();
+  await page.getByRole('button', { name: 'God tid' }).click();
+  // Tilføj en manuel sammenligning (stand skal være sælgerens egen stand).
+  await page.locator('#manual-comp summary').click();
+  await page.locator('#mc-title').fill('Northstar N14-82 set på Tradera');
+  await page.locator('#mc-price').fill('300');
+  await page.locator('#mc-currency').selectOption('SEK');
+  await page.locator('#mc-source').fill('Tradera');
+  await page.locator('#btn-add-comp').click();
+  await page.waitForFunction(() => document.querySelectorAll('details.comps li.comp').length === 4);
+  const compsText = () => page.locator('details.comps').first().textContent();
+  assert.ok((await compsText()).includes('Manuelt tilføjet'));
+  assert.ok((await compsText()).includes('udbudt · ny'), 'manuel stand = sælgerens stand (ny)');
+  // "Opdater priser" må ikke fjerne den manuelle.
+  await page.locator('#btn-refresh-prices').click();
+  await page.waitForFunction(() => window.flow.fetches.length >= 6);
+  await page.waitForFunction(() => document.querySelectorAll('details.comps li.comp').length === 4);
+  assert.ok((await compsText()).includes('Manuelt tilføjet'), 'manuel overlever Opdater priser');
+  // "Søg dybt" må heller ikke fjerne den.
+  await page.locator('#btn-deep-search').click();
+  await page.waitForFunction(() => !document.querySelector('#btn-deep-search') || !document.querySelector('#btn-deep-search').disabled, null, { timeout: 20000 });
+  assert.equal(await page.locator('details.comps li.comp').count(), 4);
+  assert.ok((await compsText()).includes('Manuelt tilføjet'), 'manuel overlever Søg dybt');
+});

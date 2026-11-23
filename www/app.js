@@ -1898,7 +1898,9 @@ async function refreshPrices() {
   try {
     const rs = await research(r.ident, false);
     if (state.result !== r) return;
-    r.comps = rs.comps;
+    // Manuelt tilføjede sammenligninger må ikke forsvinde ved opdatering.
+    const manual = (r.comps || []).filter((c) => c.manual);
+    r.comps = window.Market.dedupComps([...manual, ...rs.comps]);
     r.sources = rs.sources || null;
     r.note = rs.note || '';
     r.nypris = rs.nypris || null;
@@ -1933,7 +1935,9 @@ function addManualComp() {
   r.comps ||= [];
   r.comps.push({
     kilde: source, titel: title, pris: price, valuta: currency, url,
-    stand: window.Market.conditionFromText(title), type: 'udbudt',
+    // Stand sælgerens egen stand: sammenligningen er brugerens udsagn om en
+    // tilsvarende vare og skal tælle med i prislejet (review #47).
+    stand: r.target, type: 'udbudt',
     match: r.ident.model ? 'model' : 'similar', manual: true, id: 'manual-' + Date.now(),
   });
   const exact = r.comps.filter((c) => !c.sandbox && (c.match === 'model' || !c.match));
@@ -1956,6 +1960,7 @@ async function deepSearch() {
   deepSearching = true;
   const btn = $('#btn-deep-search');
   if (btn) { btn.disabled = true; btn.textContent = 'Søger dybt…'; }
+  const manual = (r.comps || []).filter((c) => c.manual);
   const all = [];
   const sources = {};
   try {
@@ -1980,7 +1985,8 @@ async function deepSearch() {
       all.push(...(rs.comps || []));
     }
     if (state.result !== r) return;
-    r.comps = window.Market.dedupComps(all);
+    // Manuelt tilføjede sammenligninger bevares og går med gennem dubletfilteret.
+    r.comps = window.Market.dedupComps([...manual, ...all]);
     r.sources = Object.keys(sources).length ? sources : null;
     r.deepQueries = queries;
     const exact = r.comps.filter((c) => !c.sandbox && (c.match === 'model' || !c.match));
