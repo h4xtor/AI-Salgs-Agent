@@ -11,7 +11,8 @@ START (gør det i denne rækkefølge, før du ændrer noget):
 4. Har du allerede en branch/worktree med dit navn (`<ai>/...` eller mappe under `andre-ai-branches\`)? Så fortsæt der, og læs først din egen seneste commit og PR, så du ved hvor du nåede til. Opret ikke en ny, hvis du allerede har en.
 5. Ellers opret din egen worktree og branch (ret `<ai>` til dit navn og `<opgave>` til en kort beskrivelse):
    git -C C:\Users\Lenna\Documents\AI-Salgs-Agent-Test worktree add .\andre-ai-branches\<ai>-<opgave> -b <ai>/<opgave> origin/develop
-6. Vælg en opgave, som ingen andre allerede er i gang med (tjek åbne PR'er). Er din idé nær en andens, så skriv en kommentar i deres PR i stedet for at lave en konkurrerende ændring.
+6. Gå ind i din worktree og installér afhængigheder én gang (en ny worktree har ingen `node_modules`, og `npm test` fejler uden): `npm ci`, og derefter `npx playwright install chromium`.
+7. Vælg en opgave, som ingen andre allerede er i gang med (tjek åbne PR'er). Er din idé nær en andens, så skriv en kommentar i deres PR i stedet for at lave en konkurrerende ændring.
 
 REGLER:
 - MÆRK DIT ARBEJDE MED DIT EGET NAVN OG DIN MODEL (AGENTS.md regel 12): branch `<ai>/<opgave>`; PR-titel `[<AI> · <model>] kort titel`; sidste linje i hver commit `Co-Authored-By: <AI> (<model>) <noreply@example.com>`; sæt Git-navnet pr. commit med `git -c user.name="<AI> (<model>)" commit ...` (ret ikke den globale Git-konfiguration). Skriv aldrig en anden AI's navn på dit arbejde. Kender du ikke din model, så spørg Lennart.
@@ -21,7 +22,7 @@ REGLER:
 - Commit og push ofte, så intet arbejde kun ligger lokalt.
 - Bevar alle eksisterende funktioner, UI, AI-modeller og integrationer.
 - Ingen secrets, nøgler, passwords eller APK-filer i Git, chat eller logs. Du bygger ikke APK'er til Lennart – det gør orkestratorerne.
-- Før du markerer PR'en klar: kør `npm test` og `node tools/verify-android-variants.mjs` og skriv præcist hvad der faktisk blev kørt og resultatet. Skriv aldrig at noget virker uden at have kørt det.
+- Før du markerer PR'en klar: kør (efter `npm ci`) `npm test` og `node tools/verify-android-variants.mjs` og skriv præcist hvad der faktisk blev kørt og resultatet. Skriv aldrig at noget virker uden at have kørt det.
 - Ingen rigtige betalinger, ingen opfundne priser/modelnumre.
 - Er du i tvivl om noget, der er Lennarts at afgøre: spørg ham i stedet for at gætte.
 
