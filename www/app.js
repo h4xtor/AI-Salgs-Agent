@@ -673,23 +673,62 @@ window.addEventListener('salgs:locked', () => {
   render();
 });
 
+let navDepth = 0;
 function go(next) {
   if (next === 'settings' && screen !== 'settings') state.back = screen;
   // Hver skærm får sin egen plads i browserens historik, så Androids tilbage-knap virker
-  if (next !== screen) window.history.pushState({ s: next }, '');
+  if (next !== screen) { window.history.pushState({ s: next }, ''); navDepth++; }
   screen = next;
   render();
   window.scrollTo(0, 0);
 }
 
 window.addEventListener('popstate', (e) => {
+  navDepth = Math.max(0, navDepth - 1);
   let s = (e.state && e.state.s) || 'home';
+  const wasWorking = screen === 'working';
   if (s === 'working' || (s === 'error' && !state.error) || (s === 'result' && !state.result) || (s === 'confirm' && !state.pendingIdent)) s = 'home';
+  // Tilbage under en kørsel afbryder den (ellers fortsætter den i baggrunden).
+  if (wasWorking && s === 'home') { runId++; running = false; }
   screen = s;
   render();
   window.scrollTo(0, 0);
 });
 window.history.replaceState({ s: 'home' }, '');
+
+/* ---------- swipe-navigation ---------- */
+// Højre-swipe = tilbage. Venstre-swipe på resultatet = næste platformsfane.
+// Systemets tilbage-knap/gesture håndteres native i MainActivity: WebView-historik
+// først, derefter baggrund - appen lukkes aldrig ved tilbage/swipe.
+function navigateBack() {
+  if (navDepth > 0) { window.history.back(); return; }
+  if (screen !== 'home') { go('home'); return; }
+  toast('Du er på forsiden – appen lukkes ikke ved swipe.');
+}
+
+let swipeStart = null;
+document.addEventListener('touchstart', (e) => {
+  if (e.touches.length !== 1) { swipeStart = null; return; }
+  const t = e.touches[0];
+  swipeStart = { x: t.clientX, y: t.clientY, time: Date.now() };
+}, { passive: true });
+document.addEventListener('touchend', (e) => {
+  if (!swipeStart) return;
+  const t = e.changedTouches[0];
+  const dx = t.clientX - swipeStart.x, dy = t.clientY - swipeStart.y;
+  const dt = Date.now() - swipeStart.time;
+  const el = e.target;
+  swipeStart = null;
+  if (dt > 700 || Math.abs(dx) < 60 || Math.abs(dx) < 2 * Math.abs(dy)) return;
+  // Kapr ikke vandret scroll eller tryk på interaktive elementer.
+  if (el && el.closest && el.closest('.tabs, .seg, .shots, .comp-list, details.comps, input, textarea, select, button, a')) return;
+  if (dx > 0) navigateBack();
+  else if (screen === 'result' && state.result) {
+    const keys = Object.keys(state.result.listings || {});
+    const i = keys.indexOf(state.tab);
+    if (i >= 0 && keys.length > 1) { state.tab = keys[(i + 1) % keys.length]; render(); }
+  }
+}, { passive: true });
 
 function render() {
   const views = { home: viewHome, working: viewWorking, result: viewResult, settings: viewSettings, error: viewError, confirm: viewConfirm, model: viewModel };
@@ -1762,6 +1801,7 @@ function viewResult() {
       role: 'tab', 'aria-selected': String(state.tab === k),
       onclick: () => { state.tab = k; render(); },
     }, PLATFORMS[k].name))));
+    out.push(h('p', { class: 'hint', style: 'margin:6px 0 0' }, 'Swipe til venstre for næste platform · til højre for tilbage'));
     out.push(listingPanel(state.tab));
     if (!r.errors?.listings) out.push(h('button', { class: 'btn quiet small', id: 'btn-regenerate-listings', onclick: regenerateListings }, 'Skriv udkastet igen'));
   }
