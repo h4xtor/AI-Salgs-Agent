@@ -120,6 +120,9 @@ function saveHistory() {
   saveHistoryTimer = setTimeout(flushSaveHistory, 400);
 }
 window.addEventListener('pagehide', flushSaveHistory);
+// Android sender ikke altid pagehide, når systemet dræber appen i baggrunden.
+// Flush også når appen bliver skjult, så en ændring lige før den lægges væk ikke går tabt.
+document.addEventListener('visibilitychange', () => { if (document.visibilityState === 'hidden') flushSaveHistory(); });
 const saveDraftForm = () => LS.set('sr.draft-form', { stand: state.stand, notes: state.notes });
 
 const PLATFORMS = {

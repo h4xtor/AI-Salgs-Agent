@@ -15,7 +15,7 @@ Ejerens ønske: appen skal køre stabilt og hurtigt. Tre konkrete, målbare forb
 
 ## S3 – Debounced historik-skrivning (hastighed ved redigering)
 **Problem (målt ved kodeinspektion):** hvert tastetryk i en kladde kaldte `applyDraftEdit → persistResult → saveHistory → localStorage.setItem('sr.history', …)` – dvs. **hele historikken (op til 30 varer med base64-billeder) blev serialiseret og skrevet ved hvert eneste tastetryk**. På en telefon giver det mærkbar jank under redigering.
-**Løsning:** `saveHistory()` debounce'es (400 ms). `pagehide` flusher øjeblikkeligt, så intet går tabt ved reload, luk eller baggrund. Alle eksisterende reload-tests består uændret.
+**Løsning:** `saveHistory()` debounce'es (400 ms). `pagehide` **og** `visibilitychange → hidden` flusher øjeblikkeligt (review #51: Android sender ikke altid `pagehide`, når systemet dræber appen i baggrunden), så intet går tabt ved reload, luk eller baggrund. Alle eksisterende reload-tests består uændret.
 **Måling (browser-test):** 19 tastetryk i titelfeltet + flush giver **≤2 historik-skriv** (testen måler faktiske `setItem`-kald). Før ændringen: ét skriv pr. tastetryk (kodeinspektion). Ingen opfundne ms-tal.
 **Test:** ny browser-test tæller skriv under typing og beviser at redigeringen overlever reload (pagehide-flush).
 

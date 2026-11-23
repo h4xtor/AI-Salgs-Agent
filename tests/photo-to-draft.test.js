@@ -349,3 +349,21 @@ test('typing in a draft does not rewrite the whole history on every keystroke', 
   await page.locator('.hist-item').first().click();
   assert.equal(await page.inputValue('#l-title'), 'Min lange titel her');
 });
+
+test('history flushes when the app is hidden (Android may kill without pagehide)', async t => {
+  if (baseline) return;
+  const page = await session(t, { ident: words.laptop, ocr: [laptopLines] });
+  await page.locator('#file-camera').setInputFiles(await photo('laptop', { label: 'NORTHSTAR MODEL N14-82 512 GB' }));
+  await page.locator('.shot').waitFor();
+  if (await run(page)) await page.locator('#btn-confirm').click();
+  await page.locator('#l-title').waitFor();
+  await page.locator('#l-title').fill('Titel før baggrund');
+  // Ingen reload: flush skal ske øjeblikkeligt ved visibilitychange → hidden.
+  await page.evaluate(() => {
+    Object.defineProperty(document, 'visibilityState', { value: 'hidden', configurable: true });
+    document.dispatchEvent(new Event('visibilitychange'));
+  });
+  const stored = await page.evaluate(() => JSON.parse(localStorage.getItem('sr.history') || '[]'));
+  assert.ok(stored.some((it) => it.listings && Object.values(it.listings).some((l) => l && l.titel === 'Titel før baggrund')),
+    'redigeringen er skrevet til lageret uden reload');
+});
