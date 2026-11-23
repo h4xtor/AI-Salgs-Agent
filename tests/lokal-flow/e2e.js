@@ -172,9 +172,11 @@ function mockScript({ ident, listing, ebay, dba, mode, downloaded, ocr }) {
   ok(await t.page.locator('#btn-run').count() === 1 && await t.page.locator('#btn-confirm').count() === 0, 'Stop afbryder og bliver på forsiden');
   await t.ctx.close();
 
-  console.log('\n[2c] Helt automatisk: billede → færdig annonce');
+  console.log('\n[2c] Efter scanning: tryk Find pris');
   t = await mk({ downloaded: true, auto: true, ocr: LABEL });
   await addPhoto(t.page); await t.page.click('#btn-run');
+  await t.page.waitForSelector('#btn-confirm', { timeout: 10000 });
+  await t.page.click('#btn-confirm');
   await t.page.waitForSelector('#price-input', { timeout: 10000 });
   const pv = await t.page.inputValue('#price-input');
   const tv = await t.page.inputValue('#l-title');
@@ -214,6 +216,8 @@ function mockScript({ ident, listing, ebay, dba, mode, downloaded, ocr }) {
   await t.ctx.close();
   t = await mk({ downloaded: true, auto: true, ocr: LABEL, mode: 'garbage1' });
   await addPhoto(t.page); await t.page.click('#btn-run');
+  await t.page.waitForSelector('#btn-confirm', { timeout: 10000 });
+  await t.page.click('#btn-confirm');
   await t.page.waitForSelector('#price-input', { timeout: 10000 });
   ok(await t.page.evaluate(() => window.__calls.filter((c) => c.n > 0).length) === 2, 'ulæseligt første svar: prøver automatisk igen og lykkes');
   await t.ctx.close();
@@ -260,6 +264,8 @@ function mockScript({ ident, listing, ebay, dba, mode, downloaded, ocr }) {
   console.log('\n[2g] Tekstlæser: modelnummer bekræftet på mærkaten');
   t = await mk({ downloaded: true, auto: true, ocr: LABEL });
   await addPhoto(t.page); await t.page.click('#btn-run');
+  await t.page.waitForSelector('#btn-confirm', { timeout: 10000 });
+  await t.page.click('#btn-confirm');
   await t.page.waitForSelector('#price-input', { timeout: 10000 });
   const c0 = await t.page.evaluate(() => ({ calls: window.__calls, ocrIn: window.__ocrIn }));
   const idc = c0.calls.find((c) => c.n > 0);
@@ -276,6 +282,8 @@ function mockScript({ ident, listing, ebay, dba, mode, downloaded, ocr }) {
   await t.page.setInputFiles('#file-gallery', [closeup, photo, closeup, photo]);
   await t.page.waitForFunction(() => document.querySelectorAll('.shot img').length === 4);
   await t.page.click('#btn-run');
+  await t.page.waitForSelector('#btn-confirm', { timeout: 10000 });
+  await t.page.click('#btn-confirm');
   await t.page.waitForSelector('#price-input', { timeout: 10000 });
   const n4 = await t.page.evaluate(() => window.__calls.find((c) => c.n > 0).n);
   ok(n4 === 2, 'lokal model fik ' + n4 + ' af 4 billeder (det første + det med mærkaten)');
@@ -440,6 +448,8 @@ function mockScript({ ident, listing, ebay, dba, mode, downloaded, ocr }) {
   await addPhoto(t.page);
   await t.page.check('#home-visual');
   await t.page.click('#btn-run');
+  await t.page.waitForSelector('#btn-confirm', { timeout: 10000 });
+  await t.page.click('#btn-confirm');
   await t.page.waitForSelector('#price-input');
   ok(await t.page.evaluate(() => window.__accountCalls.some((r) => r.path === '/v1/listings/visual' && r.data.model === 'AT-FS750/48')),
     'kan billedsøge efter en OCR-bekræftet model');
