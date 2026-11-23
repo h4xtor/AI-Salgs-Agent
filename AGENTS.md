@@ -1,5 +1,7 @@
 # AGENTS.md — AI Salgs Agent / Salgsassistent
 
+> **TIL ALLE AI'ER – LÆS FØRST:** Når Lennart beder dig "arbejde på test", "udvikle", "starte" eller lignende, skal du selv åbne `docs/AI-START-PROMPT.md` og følge den, uden at han indsætter den: **Prompt 1** hvis du kører lokalt i Lennarts mapper, **Prompt 3** hvis du kører i skyen eller i en frisk `git clone`. Det betyder altid: egen branch `<ai>/<opgave>` fra `develop`, find selv det næste lille skridt der mangler, lån gerne fra andre, draft-PR til `develop`. Push aldrig til `develop` eller `main`.
+
 ## Mission
 Ship a reliable premium photo-to-listing resale app with a secure owner-only admin portal. Follow the authoritative current P0 handoff at `docs/CODEX-CLAUDE-P0-HANDOFF-2026-11-17.md` and GitHub issue #1.
 
