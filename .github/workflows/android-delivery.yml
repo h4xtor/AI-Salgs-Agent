@@ -92,6 +92,11 @@ jobs:
         env:
           TEST_API_ORIGIN: ${{ vars.SALGS_TEST_API_ORIGIN }}
           PROD_API_ORIGIN: ${{ vars.SALGS_PROD_API_ORIGIN }}
+          # Test-only Firebase values for in-app "Opdater" (repository VARIABLES, not secrets).
+          TEST_FIREBASE_APP_ID: ${{ vars.SALGS_TEST_FIREBASE_APP_ID }}
+          TEST_FIREBASE_API_KEY: ${{ vars.SALGS_TEST_FIREBASE_API_KEY }}
+          TEST_FIREBASE_PROJECT_ID: ${{ vars.SALGS_TEST_FIREBASE_PROJECT_ID }}
+          TEST_FIREBASE_SENDER_ID: ${{ vars.SALGS_TEST_FIREBASE_SENDER_ID }}
         run: |
           set -euo pipefail
           chmod +x android/gradlew
@@ -100,7 +105,11 @@ jobs:
             :app:assembleProdRelease :app:assemblePreviewRelease \
             :app:testPreviewDebugUnitTest :app:testProdDebugUnitTest --no-daemon --stacktrace \
             "-PsalgsTestApiOrigin=$TEST_API_ORIGIN" \
-            "-PsalgsProdApiOrigin=$PROD_API_ORIGIN"
+            "-PsalgsProdApiOrigin=$PROD_API_ORIGIN" \
+            "-PsalgsTestFirebaseAppId=$TEST_FIREBASE_APP_ID" \
+            "-PsalgsTestFirebaseApiKey=$TEST_FIREBASE_API_KEY" \
+            "-PsalgsTestFirebaseProjectId=$TEST_FIREBASE_PROJECT_ID" \
+            "-PsalgsTestFirebaseSenderId=$TEST_FIREBASE_SENDER_ID"
 
       - name: Store unsigned APKs and debug artifacts
         uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f # v6

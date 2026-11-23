@@ -45,6 +45,22 @@ function toast(msg) {
   toastTimer = setTimeout(() => t.classList.remove('show'), 2200);
 }
 
+/* Selvopdatering: kun Test-appen, via Firebase App Distribution (se docs/TEST-APP-OPDATERING.md). */
+const appUpdate = (() => {
+  const cap = window.capacitorExports;
+  return cap && cap.Capacitor && cap.Capacitor.isNativePlatform && cap.Capacitor.isNativePlatform() ? cap.registerPlugin('AppUpdate') : null;
+})();
+let updateInfo = { enabled: false };
+async function runUpdate(btn) {
+  if (btn) { btn.disabled = true; btn.textContent = 'Søger efter opdatering…'; }
+  try {
+    await appUpdate.update(); // ved ny version: Android henter, viser "Installer", og appen genstarter i den nye version
+    if (btn) toast('Du har den nyeste version');
+  } catch (e) {
+    if (btn) toast((e && e.message) || 'Opdateringen lykkedes ikke'); // automatisk tjek ved start er tavst
+  } finally { if (btn) { btn.disabled = false; btn.textContent = 'Søg efter opdatering'; } }
+}
+
 const account = window.SalgsAccount;
 let storagePrefix = null;
 const LS = {
@@ -1915,6 +1931,8 @@ function viewSettings() {
         h('pre', { class: 'hint', style: 'white-space:pre-wrap;font-size:12px;max-height:240px;overflow:auto' }, errorReport()),
         h('button', { class: 'btn quiet small', onclick: async () => { try { await navigator.clipboard.writeText(errorReport()); toast('Fejlloggen er kopieret'); } catch (x) { toast('Kunne ikke kopiere'); } } }, 'Kopiér fejllog')),
       localAi() && localAi().resetEngine ? h('button', { class: 'btn quiet', onclick: async () => { await localAi().resetEngine(); local.loaded = false; toast('AI-motoren er nulstillet'); } }, 'Nulstil AI-motoren') : null,
+      updateInfo.enabled ? h('button', { class: 'btn quiet', id: 'btn-update', onclick: (e) => runUpdate(e.currentTarget) }, 'Søg efter opdatering') : null,
+      updateInfo.version ? h('p', { class: 'hint' }, `Version ${updateInfo.version}`) : null,
       h('button', { class: 'btn quiet', id: 'btn-clear', onclick: () => { if (confirm('Slette alle gemte varer på telefonen?')) { history = []; saveHistory(); toast('Historikken er ryddet'); } } }, 'Ryd historik'),
       account.server ? h('button', { class: 'btn quiet', id: 'btn-logout', onclick: () => account.logout().catch(() => toast('Appen er låst. Serverens session udløber automatisk.')) }, 'Log ud af Salgsassistent') : null),
   ];
@@ -1932,6 +1950,12 @@ async function testConnection() {
 }
 
 /* ---------- start ---------- */
+if (appUpdate) appUpdate.status().then((s) => {
+  updateInfo = s;
+  if (screen === 'settings') render();
+  // Kun automatisk, når testeren allerede er logget ind; første login sker via knappen i Indstillinger.
+  if (s.enabled && s.signedIn) runUpdate(null);
+}).catch(() => {});
 $('#file-camera').addEventListener('change', (e) => { addFiles(e.target.files); e.target.value = ''; });
 $('#file-gallery').addEventListener('change', (e) => { addFiles(e.target.files); e.target.value = ''; });
 render();
