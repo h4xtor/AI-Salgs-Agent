@@ -34,7 +34,7 @@ ok(O.evidence(L('Allied Telesis', 'AT-FS750/48', 'AT-FS750/48', 'CE')).split('\n
 let tr = O.findCode('AT-FS750/4', L('Model AT-FS750/48'));
 ok(tr.status === 'close' && tr.match === 'AT-FS750/48', 'afkortet "AT-FS750/4" rettes til hele koden fra mærkaten (' + tr.status + ' ' + tr.match + ')');
 ok(O.findCode('A1', L('Serial: XA123456')).status === 'none', '"A1" findes ikke inde i et serienummer');
-ok(O.findCode('FS750', L('AT-FS750/48')).status === 'exact', 'del af kode adskilt med bindestreg tæller stadig (FS750 i AT-FS750/48)');
+ok(O.findCode('FS750', L('AT-FS750/48')).status !== 'exact', 'del af en modelkode tæller ikke som eksakt match');
 ok(O.findCode('AT-FS750/48', L('Model:AT-FS750/48,')).status === 'exact', 'kode med tegnsætning omkring findes');
 v = O.verify({ model: 'AT-FS750/4', maerke: 'Allied Telesis', vare: 'Allied Telesis AT-FS750/4', product: '', searchQuery: 'Allied Telesis AT-FS750/4', searchQueryDa: 'x' }, { lines: L('Model AT-FS750/48') });
 ok(v.model === 'AT-FS750/48' && v.searchQuery === 'Allied Telesis AT-FS750/48' && v.modelUnverified === true, 'afkortet model: mærkatens version vises, brugeren bekræfter');

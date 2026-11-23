@@ -1,5 +1,5 @@
-## Hvilken AI / branch?
-<!-- fx claude/opgave. Åbn gerne som Draft tidligt, så andre kan se hvad du arbejder på. -->
+## Hvilken AI / model / branch?
+<!-- Skriv AI-navn og model og branch, fx: Claude · Sonnet 5.5 · claude/opgave. PR-titlen skal begynde med [<AI> · <model>]. Åbn gerne som Draft tidligt, så andre kan se hvad du arbejder på. -->
 
 ## Hvad ændres, og hvad kan brugeren se?
 
