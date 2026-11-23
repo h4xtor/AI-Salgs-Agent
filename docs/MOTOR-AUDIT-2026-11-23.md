@@ -40,6 +40,12 @@ Resultatet havde kun "Søg selv på DBA". Nu er der manuelle links til **alle fi
 ### F7 – Priser kunne ikke opdateres uden at køre hele flowet igen (tilføjet)
 Ny knap **"Opdater priser"** på resultatet: henter aktuelle sammenligninger for samme vare uden ny AI-identifikation. Sælgerens valgte pris, strategi og redigerede annoncetekst bevares; det nye prisleje vises, og strategiknapperne kan anvende det. Fejler opdateringen, beholdes de seneste hentede priser med ærlig besked. Test: ny browser-regression (ingen nye AI-kald, pris og redigering bevaret).
 
+### F8 – Priser fra sider, der ikke må scrapes, kunne ikke bruges (tilføjet)
+Ejerens ønske: priser fra eBay, DBA, GulogGratis, Tradera og andre salgssider. Tradera m.fl. forbyder automatisk søgning (A2), så den lovlige vej er **brugerens egne observationer**: Nyt **"Tilføj sammenligning fra en anden side"** – brugeren finder varen via de manuelle søge-links (Tradera, Vinted, Facebook …), indtaster titel, pris, valuta, kilde og evt. https-link. Indtastningen markeres **"Manuelt tilføjet"**, tæller med i prislejet på samme vilkår som andre comps og indgår i annonce-ordforrådet ved regenerering. Validering: titel påkrævet, pris > 0, link skal være https. Test: ny browser-regression (tilføjelse + ugyldig pris afvises + sælgerens pris bevaret).
+
+### F9 – Dyb søgning: "tag god tid" for bedre hit (tilføjet)
+Ny knap **"Søg dybt – grundig søgning"**: kører op til 3 søgeords-varianter (søgeord, dansk søgeord, modelnummer) på tværs af alle tre kilder, runde for runde med progress-toast. Længere timeout (35 s) og settle-tid (2,5 s) pr. side. Resultaterne dubletfiltreres på tværs af runder (`Market.dedupComps`, samme regler som F3/A3), kildetal summeres, og de brugte søgeord vises ærligt ("Dyb søgning brugte: …"). Sælgerens valgte pris og redigeringer bevares; ingen ny AI-identifikation. Test: ny browser-regression (≥2 runder × 3 kilder, dubletter tæller kun én gang, ingen nye AI-kald, pris bevaret).
+
 ## Fund uden rettelse i denne PR (anbefalinger, prioriteret)
 
 - **A1 – Solgte priser fra eBay: BLOKERET af sikkerhedskontrol (23.11.2026).** Den offentlige sold-søgning (`LH_Sold=1&LH_Complete=1`) gav HTTP 403 ved direkte hentning og "Security Measure"-side i ejerens egen browser. Ingen omgåelse forsøgt (regel 5). Parseren kan ikke skrives uden verificeret sidestruktur. Næste skridt: ejer gennemfører sikkerhedskontrollen i browseren, eller en fysisk telefon-test viser om appens WebView møder samme kontrol (looksBlocked fanger den pænt). Indtil da: kun udbudspriser, som appen allerede mærker ærligt.
@@ -58,7 +64,7 @@ Alle eksisterende funktioner, UI, modeller, prompts og integrationer er urørt. 
 - `npm ci`: 101 pakker, 0 sårbarheder.
 - `node --test tests/fx.test.js`: 7/7 bestået.
 - `node --test tests/gul-market.test.js`: 7/7 bestået.
-- `npm test`: exit 0. Unit: 27 + 24 + sale-guard + 7 + 6 + 18 + 7 + 7 = 96 kontroller bestået, 0 fejlet. E2e: 107 + 21 + 58 + 10 = 196 bestået, 0 fejlet (heri nye FX-, GulogGratis-, dublet-, retry-, link- og "Opdater priser"-asserts).
+- `npm test`: exit 0. Unit: 27 + 24 + sale-guard + 7 + 6 + 18 + 7 + 7 = 96 kontroller bestået, 0 fejlet. E2e: 107 + 21 + 58 + 12 = 198 bestået, 0 fejlet (heri nye FX-, GulogGratis-, dublet-, retry-, link-, "Opdater priser"-, manuel-sammenligning- og dyb-søgning-asserts).
 - `node tools/verify-android-variants.mjs`: 7/7 PASS.
 - Android-build og fysisk telefon-test er ikke kørt her (CI bygger aisalg test ved merge; orkestratorer leverer APK).
 

@@ -319,3 +319,53 @@ test('refresh prices re-searches the market without a new AI call or touching se
   assert.equal(await page.inputValue('#price-input'), price); // sælgerens valgte pris bevaret
   assert.equal(await page.inputValue('#l-title'), 'Min egen titel'); // redigering bevaret
 });
+
+test('manual comparison from another marketplace joins the price stats', async t => {
+  if (baseline) return;
+  const page = await session(t, { ident: words.laptop, ocr: [laptopLines] });
+  await page.locator('#file-camera').setInputFiles(await photo('laptop', { label: 'NORTHSTAR MODEL N14-82 512 GB' }));
+  await page.locator('.shot').waitFor();
+  if (await run(page)) await page.locator('#btn-confirm').click();
+  await page.locator('#l-title').waitFor();
+  await page.getByRole('button', { name: 'God tid' }).click();
+  const price = await page.inputValue('#price-input');
+  const before = await page.locator('details.comps li.comp').count();
+  await page.locator('#manual-comp summary').click();
+  await page.locator('#mc-title').fill('Northstar N14-82 laptop set på Tradera');
+  await page.locator('#mc-price').fill('300');
+  await page.locator('#mc-currency').selectOption('SEK');
+  await page.locator('#mc-source').fill('Tradera');
+  await page.locator('#btn-add-comp').click();
+  await page.waitForFunction((n) => document.querySelectorAll('details.comps li.comp').length === n + 1, before);
+  await page.locator('details.comps summary').first().click(); // åbn listen, så teksten er synlig
+  assert.ok((await page.locator('#app').innerText()).includes('Manuelt tilføjet'));
+  assert.equal(await page.inputValue('#price-input'), price); // sælgerens pris bevaret
+  // ugyldig pris afvises
+  await page.locator('#manual-comp summary').click();
+  await page.locator('#mc-title').fill('Ugyldig');
+  await page.locator('#mc-price').fill('0');
+  await page.locator('#btn-add-comp').click();
+  await page.waitForFunction(() => document.querySelector('#toast').textContent.includes('større end 0'));
+  assert.equal(await page.locator('details.comps li.comp').count(), before + 1);
+});
+
+test('deep search runs multiple query rounds, dedupes and keeps the seller price', async t => {
+  if (baseline) return;
+  const page = await session(t, { ident: words.laptop, ocr: [laptopLines] });
+  await page.locator('#file-camera').setInputFiles(await photo('laptop', { label: 'NORTHSTAR MODEL N14-82 512 GB' }));
+  await page.locator('.shot').waitFor();
+  if (await run(page)) await page.locator('#btn-confirm').click();
+  await page.locator('#l-title').waitFor();
+  await page.getByRole('button', { name: 'God tid' }).click();
+  const price = await page.inputValue('#price-input');
+  const before = await page.evaluate(() => ({ fetches: window.flow.fetches.length, calls: window.flow.calls.length }));
+  await page.locator('#btn-deep-search').click();
+  await page.waitForFunction(() => !document.querySelector('#btn-deep-search') || !document.querySelector('#btn-deep-search').disabled, null, { timeout: 20000 });
+  const after = await page.evaluate(() => ({ fetches: window.flow.fetches.length, calls: window.flow.calls.length }));
+  assert.ok(after.fetches >= before.fetches + 6, 'mindst 2 runder × 3 kilder: ' + after.fetches);
+  assert.equal(after.calls, before.calls); // ingen ny AI-identifikation
+  assert.equal(await page.inputValue('#price-input'), price);
+  assert.ok((await page.locator('#app').innerText()).includes('Dyb søgning brugte:'));
+  // eBay-fixtures gentages pr. runde, men dubletfilteret tæller dem kun én gang.
+  assert.equal(await page.locator('details.comps li.comp').count(), 3);
+});

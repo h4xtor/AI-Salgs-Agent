@@ -223,9 +223,15 @@
     // annonceret på flere platforme med samme titel og pris - den tæller kun én gang
     // på tværs af kilder. Ens annoncer fra samme kilde (fx flere stk. hos samme
     // forhandler) beholdes: de er reelle, separate udbud.
+    const comps = dedupComps(all);
+    return { comps, sources, query };
+  }
+
+  // Dubletfilter (bruges også af dyb søgning på tværs af runder).
+  function dedupComps(all) {
     const seen = new Set();
     const cross = new Map();
-    const comps = all.filter((c) => {
+    return all.filter((c) => {
       const k = c.url || c.titel + c.pris;
       if (seen.has(k)) return false;
       seen.add(k);
@@ -235,10 +241,9 @@
       if (!first) cross.set(ck, c.kilde);
       return true;
     });
-    return { comps, sources, query };
   }
 
-  const api = { parsePrice, parseEbay, parseDba, parseGul, conditionFromText, makeMatcher, modelVariants, searchUrls, looksBlocked, research };
+  const api = { parsePrice, parseEbay, parseDba, parseGul, conditionFromText, makeMatcher, modelVariants, searchUrls, looksBlocked, research, dedupComps };
   if (typeof module !== 'undefined' && module.exports) module.exports = api;
   else root.Market = api;
 })(typeof window !== 'undefined' ? window : globalThis);

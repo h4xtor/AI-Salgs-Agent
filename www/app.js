@@ -1722,11 +1722,22 @@ function viewResult() {
           h('span', { class: 'comp-title' }, c.url ? h('a', { href: c.url, target: '_blank', rel: 'noopener' }, c.titel || c.kilde) : (c.titel || c.kilde)),
           h('span', { class: 'comp-price' }, `${fmt(c.pris)} ${c.valuta}`),
           h('span', { class: 'comp-meta' }, [c.kilde, c.type, c.stand,
+            c.manual ? 'Manuelt tilføjet' : '',
             c.google ? 'Google fandt billedet' : c.match === 'visual' || c.visual ? 'Billedmatch' : c.match === 'similar' ? 'Lignende vare' : '',
             c.checkedAt ? 'Tjekket ' + new Date(c.checkedAt).toLocaleDateString('da-DK') : '',
             dkk ? `ca. ${fmt(dkk)} kr.` : ''].filter(Boolean).join(' · ')));
       }))));
   }
+  out.push(h('details', { class: 'comps', id: 'manual-comp' },
+    h('summary', {}, 'Tilføj sammenligning fra en anden side'),
+    h('p', { class: 'hint', style: 'padding:0 16px' }, 'Find varen på en salgsside via søge-linksene nedenfor (fx Tradera eller Vinted), og indtast det, du ser. Din indtastning tæller med i prislejet og markeres som manuel.'),
+    h('div', { style: 'padding:0 16px 12px;display:grid;gap:8px' },
+      h('div', { class: 'field' }, h('label', { for: 'mc-title' }, 'Titel'), h('input', { type: 'text', id: 'mc-title', placeholder: 'Fx: IKEA kontorstol sort' })),
+      h('div', { class: 'field' }, h('label', { for: 'mc-price' }, 'Pris'), h('input', { type: 'text', id: 'mc-price', inputmode: 'decimal', placeholder: 'Fx: 250' })),
+      h('div', { class: 'field' }, h('label', { for: 'mc-currency' }, 'Valuta'), h('select', { id: 'mc-currency' }, ['DKK', 'SEK', 'USD', 'EUR', 'GBP', 'NOK'].map((c) => h('option', { value: c }, c)))),
+      h('div', { class: 'field' }, h('label', { for: 'mc-source' }, 'Kilde'), h('input', { type: 'text', id: 'mc-source', placeholder: 'Fx: Tradera, Vinted, Facebook' })),
+      h('div', { class: 'field' }, h('label', { for: 'mc-url' }, 'Link (valgfrit, https)'), h('input', { type: 'text', id: 'mc-url', placeholder: 'https://…' })),
+      h('button', { class: 'btn quiet small', id: 'btn-add-comp', onclick: addManualComp }, 'Tilføj sammenligning'))));
   // Manuelle søge-links på tværs af platforme (brugerstyret handoff). Virker også
   // når appen ikke kunne hente priser, og respekterer at brugeren selv søger/loger ind.
   const manualQueryDa = r.ident.searchQueryDa || r.name;
@@ -1739,7 +1750,10 @@ function viewResult() {
   ].filter(([, , q]) => q);
   if (manualLinks.length) out.push(h('div', { class: 'row', style: 'flex-wrap:wrap;gap:8px;margin-top:12px' },
     manualLinks.map(([name, href]) => h('a', { class: 'btn quiet small', href, target: '_blank', rel: 'noopener noreferrer' }, `Søg selv på ${name}`))));
-  out.push(h('button', { class: 'btn quiet small', id: 'btn-refresh-prices', style: 'margin-top:10px', onclick: refreshPrices }, 'Opdater priser'));
+  out.push(h('div', { class: 'row', style: 'flex-wrap:wrap;gap:8px;margin-top:10px' },
+    h('button', { class: 'btn quiet small', id: 'btn-refresh-prices', onclick: refreshPrices }, 'Opdater priser'),
+    h('button', { class: 'btn quiet small', id: 'btn-deep-search', onclick: deepSearch }, 'Søg dybt – grundig søgning')));
+  if (r.deepQueries?.length) out.push(h('p', { class: 'hint' }, `Dyb søgning brugte: ${r.deepQueries.join(' · ')}`));
 
   // annoncer
   const keys = Object.keys(r.listings || {});
@@ -1899,6 +1913,91 @@ async function refreshPrices() {
   } catch (e) {
     if (state.result === r) toast((e && e.message) || 'Priserne kunne ikke opdateres. De seneste hentede priser vises stadig.');
   } finally { refreshingPrices = false; }
+}
+
+// Manuel sammenligning: brugeren indtaster en pris, de selv har set på en anden
+// salgsside (fx Tradera/Vinted, hvor automatisk søgning ikke er tilladt).
+// Indtastningen er brugerens eget udsagn, markeres "Manuelt tilføjet" og tæller
+// med i prislejet på samme vilkår som andre sammenligninger.
+function addManualComp() {
+  const r = state.result;
+  if (!r) return;
+  const title = String($('#mc-title')?.value || '').trim();
+  const price = Number(String($('#mc-price')?.value || '').replace(/\s/g, '').replace(',', '.'));
+  const currency = $('#mc-currency')?.value || 'DKK';
+  const source = String($('#mc-source')?.value || '').trim() || 'Manuel';
+  const url = String($('#mc-url')?.value || '').trim();
+  if (!title) { toast('Skriv en titel på sammenligningen.'); return; }
+  if (!Number.isFinite(price) || price <= 0) { toast('Skriv en pris større end 0.'); return; }
+  if (url && !/^https:\/\//.test(url)) { toast('Link skal starte med https:// – eller lad feltet være tomt.'); return; }
+  r.comps ||= [];
+  r.comps.push({
+    kilde: source, titel: title, pris: price, valuta: currency, url,
+    stand: window.Market.conditionFromText(title), type: 'udbudt',
+    match: r.ident.model ? 'model' : 'similar', manual: true, id: 'manual-' + Date.now(),
+  });
+  const exact = r.comps.filter((c) => !c.sandbox && (c.match === 'model' || !c.match));
+  const similar = r.comps.filter((c) => !c.sandbox && c.match === 'similar' && c.stand === r.target);
+  r.stats = computeStats(r.ident.model ? exact : similar.length >= 3 ? similar : [], r.target);
+  persistResult(r);
+  render();
+  toast('Sammenligning tilføjet – prislejet er opdateret');
+}
+
+// Dyb søgning: flere søgeords-varianter på tværs af alle kilder, runde for runde.
+// Langommere end "Opdater priser", men giver flere sammenligninger og et bedre
+// prisleje. Sælgerens valgte pris og redigeringer bevares.
+let deepSearching = false;
+async function deepSearch() {
+  const r = state.result;
+  if (!r || deepSearching || refreshingPrices || running || !account.active) return;
+  const queries = [...new Set([r.ident.searchQuery, r.ident.searchQueryDa, r.ident.model].filter((q) => q && String(q).trim()))].slice(0, 3);
+  if (!queries.length) { toast('Ingen søgeord at søge dybt på.'); return; }
+  deepSearching = true;
+  const btn = $('#btn-deep-search');
+  if (btn) { btn.disabled = true; btn.textContent = 'Søger dybt…'; }
+  const all = [];
+  const sources = {};
+  try {
+    const ai = localAi();
+    const usePhone = !account.server && ai && ai.fetchPage;
+    for (let i = 0; i < queries.length; i++) {
+      if (state.result !== r) return;
+      toast(`Dyb søgning ${i + 1}/${queries.length}: "${queries[i]}" – tag god tid…`);
+      const variant = { ...r.ident, searchQuery: queries[i], searchQueryDa: queries[i] };
+      let rs;
+      if (usePhone) {
+        const fetched = await window.Market.research(variant, (url) => ai.fetchPage({ url, timeoutMs: 35000, settleMs: 2500 }));
+        rs = { comps: fetched.comps.map((c) => ({ ...c, match: r.ident.model ? 'model' : 'similar', id: c.url || c.titel })), sources: fetched.sources };
+      } else {
+        rs = await research(variant, false);
+      }
+      for (const [k, v] of Object.entries(rs.sources || {})) {
+        const s = sources[k] || (sources[k] = { ok: false, url: v.url, found: 0, matched: 0 });
+        if (v.ok) { s.ok = true; s.found += v.found || 0; s.matched += v.matched || 0; delete s.error; }
+        else if (!s.ok && v.error) s.error = v.error;
+      }
+      all.push(...(rs.comps || []));
+    }
+    if (state.result !== r) return;
+    r.comps = window.Market.dedupComps(all);
+    r.sources = Object.keys(sources).length ? sources : null;
+    r.deepQueries = queries;
+    const exact = r.comps.filter((c) => !c.sandbox && (c.match === 'model' || !c.match));
+    const similar = r.comps.filter((c) => !c.sandbox && c.match === 'similar' && c.stand === r.target);
+    r.stats = computeStats(r.ident.model ? exact : similar.length >= 3 ? similar : [], r.target);
+    r.errors ||= {};
+    r.errors.research = '';
+    persistResult(r);
+    if (state.result === r && screen === 'result') render();
+    toast(`Dyb søgning færdig: ${r.comps.length} sammenligninger`);
+  } catch (e) {
+    if (state.result === r) toast((e && e.message) || 'Dyb søgning fejlede. De seneste priser vises stadig.');
+  } finally {
+    deepSearching = false;
+    const b = $('#btn-deep-search');
+    if (b) { b.disabled = false; b.textContent = 'Søg dybt – grundig søgning'; }
+  }
 }
 
 const regeneratingDrafts = new WeakSet();
