@@ -1554,6 +1554,9 @@ function modelField(ident, hint, updateQueries) {
 }
 
 /* ---------- ret varen (lokal) ---------- */
+// Sætning med præcis ét punktum til sidst (undgår "Golf.." når feltet selv slutter med punktum).
+function endDot(s) { return String(s).trim().replace(/[.!?]+$/, '') + '.'; }
+
 function viewConfirm() {
   const ident = state.pendingIdent;
   if (!ident) return viewHome();
@@ -1599,7 +1602,7 @@ function viewConfirm() {
     topBar({ left: h('button', { class: 'icon-btn', 'aria-label': 'Tilbage', onclick: () => go('home') }, icon('back'), 'Tilbage'), right: h('span', { class: 'bar-title' }, 'Er det rigtigt?') }),
     h('div', { class: 'stack' },
       h('div', { class: 'shots' }, state.photos.slice(0, 4).map((p, i) => h('div', { class: 'shot' }, h('img', { src: p.thumb, alt: `Billede ${i + 1}` })))),
-      h('div', { class: 'notice' }, h('strong', {}, 'Robotten fandt: ' + (ident.vare || 'ukendt vare') + '.'), (ident.maerke ? ' Mærke: ' + ident.maerke + '.' : '') + (ident.model ? ' Model: ' + ident.model + '.' : '') + ' Tjek oplysningerne, og tryk derefter Find pris.'),
+      h('div', { class: 'notice' }, h('strong', {}, 'Robotten fandt: ' + endDot(ident.vare || 'ukendt vare')), (ident.maerke ? ' Mærke: ' + endDot(ident.maerke) : '') + (ident.model ? ' Model: ' + endDot(ident.model) : '') + ' Tjek oplysningerne, og tryk derefter Find pris.'),
       ident.itemType === 'vehicle' ? h('div', { class: 'notice warn' }, h('strong', {}, 'Køretøjer'), 'Prisen afhænger især af årgang og kilometer. Skriv dem herunder. Appen udfylder ikke DBA Motor og Bilbasen endnu, men du får tekst og prisforslag.') : null,
       field('c-name', 'Varen', ident.vare, 'vare'),
       field('c-brand', 'Mærke', ident.maerke, 'maerke', ident.detailConflicts?.includes('brand') ? 'Forskellige mærker på billederne. Tjek mærket.' :
