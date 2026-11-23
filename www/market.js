@@ -186,9 +186,12 @@
   function isVehiclePart(ident, comp) {
     if (ident?.itemType !== 'vehicle') return false;
     const title = String(comp?.titel || '');
-    if (/reservedel|reservedele|for parts|reservedele|tilbeh[oø]r|del til/i.test(title)) return true;
+    if (/reservedel|for parts|tilbeh[oø]r|del til/i.test(title)) return true;
+    // Prisgrænsen gælder kun kroner (DKK/SEK/NOK). En pris i USD/EUR/GBP er
+    // et langt større beløb og må ikke sorteres fra som reservedel.
     const price = Number(comp?.pris);
-    if (Number.isFinite(price) && price > 0 && price < 1000) return true;
+    const kroner = !comp?.valuta || /^(DKK|SEK|NOK)$/i.test(comp.valuta);
+    if (kroner && Number.isFinite(price) && price > 0 && price < 1000) return true;
     return false;
   }
 
