@@ -121,7 +121,7 @@ jobs:
             android/app/build/outputs/apk/prod/release/*-unsigned.apk
             android/app/build/outputs/apk/preview/release/*-unsigned.apk
           if-no-files-found: error
-          retention-days: 14
+          retention-days: 2
 
       - name: Store Android test results
         uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f # v6
@@ -131,7 +131,7 @@ jobs:
           path: |
             android/app/build/test-results/testPreviewDebugUnitTest/
             android/app/build/test-results/testProdDebugUnitTest/
-          retention-days: 7
+          retention-days: 2
 
   sign:
     name: Sign APK (Test on develop, Prod on main)
@@ -244,7 +244,7 @@ jobs:
           name: aisalg-${{ env.ENV_NAME }}-signed-${{ github.run_number }}
           path: dist/aisalg-${{ env.ENV_NAME }}-*
           if-no-files-found: error
-          retention-days: ${{ github.ref == 'refs/heads/main' && 90 || 30 }}
+          retention-days: ${{ github.ref == 'refs/heads/main' && 30 || 7 }}
 
       # Firebase App Distribution is for the TEST app only and runs only for develop.
       - name: Check optional Firebase TEST distribution
