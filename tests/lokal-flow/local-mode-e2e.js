@@ -70,6 +70,10 @@ function phoneMock({ ident, listing, ebay, dba, downloaded, onboarded, legacy, c
     ok(await t.page.locator('#btn-login').count() === 0, 'ingen login-skærm uden serveradresse');
     ok(await t.page.evaluate(() => window.SalgsAccount.mode === 'local' && !window.SalgsAccount.server), 'appen står i lokal tilstand');
     ok(await t.page.locator('#m-pick option').count() === 2, 'første start viser begge gratis modeller');
+    const intro = await t.page.locator('#app').innerText();
+    ok(intro.includes('Din AI kører på telefonen') && intro.includes('Vælg én af de to gratis modeller') &&
+      intro.includes('Prisopslag bruger nettet') && intro.includes('trykke Udgiv på salgssiden'),
+      'velkomsten forklarer lokal AI, modelvalg, prisopslag og udgivelse');
     await t.page.click('#btn-download');
     await t.page.waitForSelector('#btn-onboard', { timeout: 10000 });
     await t.page.click('#btn-onboard');

@@ -1663,10 +1663,20 @@ function viewModel(intro = false) {
   const out = [intro ? topBar({ title: 'Kom godt i gang' }) :
     topBar({ left: h('button', { class: 'icon-btn', 'aria-label': 'Tilbage', onclick: () => go(state.backFromModel || 'home') }, icon('back'), 'Tilbage'), right: h('span', { class: 'bar-title' }, 'AI-model') })];
   const body = h('div', { class: 'stack' });
-  body.append(h('div', { class: 'notice' },
-    h('strong', {}, 'Gratis AI – kun i Salgsrobot'),
-    'Vælg den lille eller store model. Den hentes én gang og gemmes i appens private lager. Modellen bruges kun i Salgsassistent og læser de varefotos, du vælger. Med en lokal model kan du få genkendelse og annoncetekst uden en AI-nøgle.'));
-  if (intro) body.append(h('p', { class: 'hint' }, 'Tag et billede, tjek annoncen, og åbn salgssiden. Første gang logger du selv ind hos fx DBA. Salgsassistent gemmer ikke dine loginoplysninger til salgssiden. Siden kan huske login med cookies. Prisopslag og billedkontrol kræver internet.'));
+  if (intro) {
+    body.append(h('div', { class: 'notice' },
+      h('strong', {}, 'Din AI kører på telefonen'),
+      'Den lokale AI genkender varen, læser mærkater og skriver annoncen på din telefon. Dine fotos og kladder gemmes på telefonen.',
+      h('p', {}, 'Vælg én af de to gratis modeller nedenfor. Du henter den én gang, gerne på Wi-Fi. Derefter er den klar uden abonnement eller AI-nøgle.')),
+      h('p', { class: 'hint' }, 'Prisopslag bruger nettet og sender oplysninger om varen, fx mærke og model. Når du vælger at lave et opslag på en salgsside, kan siden modtage annoncetekst og billeder til kladden. Du gør selv annoncen offentlig ved at trykke Udgiv på salgssiden.'));
+    if (account.server || !isLocal()) {
+      body.append(h('p', { class: 'hint' }, 'Sky-AI og frivillig billedsøgning kan sende varefotos til den valgte tjeneste. Hvis din konto kræver billedkontrol, får du besked, før billederne sendes.'));
+    }
+  } else {
+    body.append(h('div', { class: 'notice' },
+      h('strong', {}, 'Gratis AI på telefonen'),
+      'Vælg den lille eller store model. Den hentes én gang og gemmes i appens private lager. Modellen læser de varefotos, du vælger, og skriver annoncetekst uden en AI-nøgle.'));
+  }
   if (!localAi()) {
     body.append(h('div', { class: 'notice warn' }, h('strong', {}, 'Kun i appen'), 'Den lokale AI-model kan kun hentes og bruges i appen på telefonen.'));
     out.push(body); return out;
