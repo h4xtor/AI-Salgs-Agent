@@ -31,6 +31,7 @@ jobs:
           SALGS_ADMIN_SCREENSHOT_DIR: ${{ runner.temp }}/salgs-admin
       - uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f # v6
         if: always()
+        continue-on-error: true
         with:
           name: browser-screenshots
           path: |
@@ -63,6 +64,8 @@ jobs:
           TEST_API_ORIGIN: ${{ vars.SALGS_TEST_API_ORIGIN }}
         run: ./gradlew --no-daemon :app:testPreviewDebugUnitTest :app:assemblePreviewDebug "-PsalgsTestApiOrigin=$TEST_API_ORIGIN"
       - uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f # v6
+        if: github.event_name == 'workflow_dispatch'
+        continue-on-error: true
         with:
           name: aisalg-test
           path: android/app/build/outputs/apk/preview/debug/app-preview-debug.apk
@@ -70,6 +73,7 @@ jobs:
           retention-days: 2
       - uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f # v6
         if: always()
+        continue-on-error: true
         with:
           name: android-test-results
           path: android/app/build/test-results/testPreviewDebugUnitTest/

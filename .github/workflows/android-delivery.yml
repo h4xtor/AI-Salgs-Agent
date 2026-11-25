@@ -73,19 +73,7 @@ jobs:
 
       - name: Set monotonically increasing CI version
         shell: bash
-        run: |
-          set -euo pipefail
-          GRADLE_FILE="android/app/build.gradle"
-          BASE_VERSION="$(sed -nE 's/^[[:space:]]*versionName "([^"]+)".*/\1/p' "$GRADLE_FILE" | head -n 1)"
-          test -n "$BASE_VERSION"
-          # run_number only ever grows for this workflow, so every CI APK (Test and Prod) has a
-          # higher versionCode than the previous one and can update over it.
-          VERSION_CODE=$((100000 + GITHUB_RUN_NUMBER))
-          VERSION_NAME="${BASE_VERSION}+ci.${GITHUB_RUN_NUMBER}"
-          sed -i -E "s/^[[:space:]]*versionCode [0-9]+$/        versionCode $VERSION_CODE/" "$GRADLE_FILE"
-          sed -i -E "s/^[[:space:]]*versionName \"[^\"]+\"$/        versionName \"$VERSION_NAME\"/" "$GRADLE_FILE"
-          grep -F "versionCode $VERSION_CODE" "$GRADLE_FILE"
-          grep -F "versionName \"$VERSION_NAME\"" "$GRADLE_FILE"
+        run: bash tools/set-android-ci-version.sh
 
       - name: Compile both flavors, run Android unit tests
         shell: bash
@@ -112,6 +100,7 @@ jobs:
             "-PsalgsTestFirebaseSenderId=$TEST_FIREBASE_SENDER_ID"
 
       - name: Store unsigned APKs and debug artifacts
+        if: github.ref == 'refs/heads/main'
         uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f # v6
         with:
           name: android-untrusted-${{ github.run_number }}
@@ -125,7 +114,8 @@ jobs:
 
       - name: Store Android test results
         uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f # v6
-        if: always()
+        if: failure()
+        continue-on-error: true
         with:
           name: android-unit-results-${{ github.run_number }}
           path: |
@@ -139,7 +129,7 @@ jobs:
     # NEVER expose release signing credentials to pull requests or to any other branch.
     if: github.event_name != 'pull_request' && (github.ref == 'refs/heads/main' || github.ref == 'refs/heads/develop')
     runs-on: ubuntu-24.04
-    timeout-minutes: 20
+    timeout-minutes: 35
     environment: android-beta
     env:
       # Signing secrets are NOT set here: only the signing step below may see them, so no other step
@@ -151,6 +141,19 @@ jobs:
       EXPECTED_PACKAGE: ${{ github.ref == 'refs/heads/main' && 'dk.lense.salgsrobot' || 'dk.lense.salgsrobot.preview' }}
       ENV_NAME: ${{ github.ref == 'refs/heads/main' && 'prod' || 'test' }}
     steps:
+      - name: Check out Test release source
+        if: env.VARIANT == 'preview'
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          persist-credentials: false
+
+      - name: Set up Node.js for Test release
+        if: env.VARIANT == 'preview'
+        uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38 # v6
+        with:
+          node-version: "24"
+          cache: npm
+
       - name: Set up Java for signing
         uses: actions/setup-java@d1374f8ac74474200d16ef8ecee22c7ae7a51880 # v6
         with:
@@ -166,12 +169,43 @@ jobs:
         run: sdkmanager "build-tools;35.0.0"
 
       - name: Download unsigned release builds
+        if: env.VARIANT == 'prod'
         uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
         with:
           name: android-untrusted-${{ github.run_number }}
           path: artifacts
 
+      # Keep the Test APK on this runner so artifact storage cannot block Firebase.
+      - name: Build unsigned Test release
+        if: env.VARIANT == 'preview'
+        shell: bash
+        env:
+          TEST_API_ORIGIN: ${{ vars.SALGS_TEST_API_ORIGIN }}
+          TEST_FIREBASE_APP_ID: ${{ vars.SALGS_TEST_FIREBASE_APP_ID }}
+          TEST_FIREBASE_API_KEY: ${{ vars.SALGS_TEST_FIREBASE_API_KEY }}
+          TEST_FIREBASE_PROJECT_ID: ${{ vars.SALGS_TEST_FIREBASE_PROJECT_ID }}
+          TEST_FIREBASE_SENDER_ID: ${{ vars.SALGS_TEST_FIREBASE_SENDER_ID }}
+        run: |
+          set -euo pipefail
+          sdkmanager "platforms;android-35"
+          npm ci
+          npx --no-install cap sync android
+          bash tools/set-android-ci-version.sh
+          chmod +x android/gradlew
+          (
+            cd android
+            ./gradlew :app:assemblePreviewRelease --no-daemon --stacktrace \
+              "-PsalgsTestApiOrigin=$TEST_API_ORIGIN" \
+              "-PsalgsTestFirebaseAppId=$TEST_FIREBASE_APP_ID" \
+              "-PsalgsTestFirebaseApiKey=$TEST_FIREBASE_API_KEY" \
+              "-PsalgsTestFirebaseProjectId=$TEST_FIREBASE_PROJECT_ID" \
+              "-PsalgsTestFirebaseSenderId=$TEST_FIREBASE_SENDER_ID"
+          )
+          mkdir -p artifacts
+          cp android/app/build/outputs/apk/preview/release/app-preview-release-unsigned.apk artifacts/
+
       - name: Sign the ${{ env.ENV_NAME }} APK with the permanent keystore
+        id: signed
         shell: bash
         env:
           # This GitHub secret is the BASE64 CONTENTS of the PKCS12/JKS keystore, not a path.
@@ -213,6 +247,7 @@ jobs:
           observed_package="$(sed -nE "s/^package: name='([^']+)'.*/\1/p" <<<"$badging" | head -n 1)"
           version_code="$(sed -nE "s/^package:.* versionCode='([0-9]+)'.*/\1/p" <<<"$badging" | head -n 1)"
           version_name="$(sed -nE "s/^package:.* versionName='([^']+)'.*/\1/p" <<<"$badging" | head -n 1)"
+          test "$version_code" = "$((100000 + GITHUB_RUN_NUMBER))"
           if [[ "$observed_package" != "$EXPECTED_PACKAGE" ]]; then
             echo "::error::Wrong package ID for $VARIANT: $observed_package (expected $EXPECTED_PACKAGE)"
             exit 1
@@ -238,14 +273,6 @@ jobs:
           echo "$ENV_NAME APK verified: $observed_package versionCode=$version_code cert=$cert_sha"
           rm -f "$aligned"
 
-      - name: Upload the signed ${{ env.ENV_NAME }} APK (NOT public distribution)
-        uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f # v6
-        with:
-          name: aisalg-${{ env.ENV_NAME }}-signed-${{ github.run_number }}
-          path: dist/aisalg-${{ env.ENV_NAME }}-*
-          if-no-files-found: error
-          retention-days: ${{ github.ref == 'refs/heads/main' && 30 || 7 }}
-
       # Firebase App Distribution is for the TEST app only and runs only for develop.
       - name: Check optional Firebase TEST distribution
         id: firebase
@@ -261,14 +288,8 @@ jobs:
             echo "ready=true" >> "$GITHUB_OUTPUT"
           else
             echo "ready=false" >> "$GITHUB_OUTPUT"
-            echo "::notice::Signed test APK uploaded to GitHub Actions. Firebase tester delivery is off until its three TEST-only secrets are configured."
+            echo "::notice::Firebase tester delivery is off until its three TEST-only secrets are configured. The signed APK will be uploaded to GitHub Actions."
           fi
-
-      - name: Set up Node.js for Firebase CLI
-        if: steps.firebase.outputs.ready == 'true'
-        uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38 # v6
-        with:
-          node-version: "24"
 
       - name: Authenticate to Firebase
         if: steps.firebase.outputs.ready == 'true'
@@ -277,6 +298,7 @@ jobs:
           credentials_json: ${{ secrets.FIREBASE_SERVICE_ACCOUNT_JSON }}
 
       - name: Send TEST APK to Firebase testers
+        id: distribute
         if: steps.firebase.outputs.ready == 'true'
         shell: bash
         env:
@@ -290,3 +312,13 @@ jobs:
             --app "$FIREBASE_TEST_ANDROID_APP_ID" \
             --testers "$FIREBASE_TESTER_EMAILS" \
             --release-notes "aisalg test build $GITHUB_RUN_NUMBER • $GITHUB_SHA"
+
+      - name: Upload the signed ${{ env.ENV_NAME }} APK (NOT public distribution)
+        if: ${{ !cancelled() && steps.signed.outcome == 'success' }}
+        continue-on-error: ${{ steps.distribute.outcome == 'success' }}
+        uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f # v6
+        with:
+          name: aisalg-${{ env.ENV_NAME }}-signed-${{ github.run_number }}
+          path: dist/aisalg-${{ env.ENV_NAME }}-*
+          if-no-files-found: error
+          retention-days: ${{ github.ref == 'refs/heads/main' && 30 || 7 }}
