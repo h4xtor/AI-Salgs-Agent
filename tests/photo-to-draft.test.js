@@ -276,6 +276,36 @@ test('the observed Makita model and compound rating reach the Danish draft', asy
   assert.doesNotMatch(draft.desc, /batteri|oplader|Stand:/i);
 });
 
+test('a first camera photo without a MIME type is shown and survives a reload', async t => {
+  if (baseline) return;
+  const page = await session(t, { ident: words.laptop });
+  const { buffer } = await photo('camera');
+  await page.locator('#file-camera').evaluate((input, encoded) => {
+    const files = new DataTransfer();
+    files.items.add(new File([Uint8Array.from(atob(encoded), c => c.charCodeAt(0))], 'camera', { type: '' }));
+    input.files = files.files;
+    if (input.files[0].type !== '') throw new Error('Camera fixture has a MIME type');
+    input.dispatchEvent(new Event('change', { bubbles: true }));
+  }, buffer.toString('base64'));
+  await page.locator('.shot img').waitFor({ timeout: 2000 });
+  await page.reload();
+  await page.locator('.shot img').waitFor({ timeout: 2000 });
+  assert.equal(await page.locator('.shot img').count(), 1);
+});
+
+test('the first camera photo appears and survives a reload while the full draft write is pending', async t => {
+  if (baseline) return;
+  const page = await session(t, { ident: words.laptop });
+  await page.evaluate(() => {
+    window.DraftPictures.write = () => new Promise(() => {});
+  });
+  await page.locator('#file-camera').setInputFiles(await photo('camera'));
+  await page.locator('.shot img').waitFor({ timeout: 2000 });
+  await page.reload();
+  await page.locator('.shot img').waitFor({ timeout: 2000 });
+  assert.equal(await page.locator('.shot img').count(), 1);
+});
+
 test('a newer full photo draft wins when the compact fallback runs out of storage', async t => {
   if (baseline) return;
   const page = await session(t, { ident: words.shoes, ocr: [[], asLabels('Size: EU 42')] });

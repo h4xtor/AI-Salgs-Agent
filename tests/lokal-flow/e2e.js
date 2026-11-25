@@ -299,8 +299,8 @@ function mockScript({ ident, listing, ebay, dba, mode, downloaded, ocr }) {
   ok(await t.page.locator('#model-warn').count() === 1, 'viser "Tjek modelnummeret"-advarsel i stedet for at køre videre');
   ok(await t.page.inputValue('#c-model') === 'AT-FS750/24', 'sletter ikke AI-ens bud, brugeren retter selv');
   const nCalls = await t.page.evaluate(() => window.__calls.length);
-  await t.page.click('#btn-closeup');
-  await t.page.setInputFiles('#file-camera', closeup);
+  const [closeupChooser] = await Promise.all([t.page.waitForEvent('filechooser'), t.page.click('#btn-closeup')]);
+  await closeupChooser.setFiles(closeup);
   await t.page.waitForFunction((n) => window.__calls.length > n, nCalls, { timeout: 10000 });
   await t.page.waitForSelector('#btn-confirm', { timeout: 10000 });
   ok(await t.page.locator('.shot').count() === 2, '"Tag nærbillede og læs igen" tilføjer billedet og læser varen igen');

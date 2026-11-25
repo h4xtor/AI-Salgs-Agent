@@ -196,29 +196,39 @@ let draftReady = Promise.resolve();
 let draftWrites = Promise.resolve();
 let draftRevision = 0;
 
-async function addFiles(fileList) {
+async function addFiles(fileList, { camera = false, rerun = false } = {}) {
   if (!account.active || !onboarded) return;
   const owner = account.id;
-  const files = [...fileList].filter((f) => f.type.startsWith('image/'));
+  // Camera providers can return a readable image without a MIME type.
+  const files = [...fileList].filter(f => camera || f.type.startsWith('image/'));
   await draftReady;
+  if (!account.active || owner !== account.id) return;
+  const photos = state.photos;
+  const sameDraft = () => account.active && owner === account.id && state.photos === photos;
+  let added = false;
   for (const f of files) {
-    if (state.photos.length >= 4) { toast('Højst 4 billeder pr. vare.'); break; }
+    if (photos.length >= 4) { toast('Højst 4 billeder pr. vare.'); break; }
     try {
       const bmp = await loadBitmap(f);
-      if (owner !== account.id) { bmp.close?.(); return; }
       try {
-        state.photos.push({ dataUrl: drawScaled(bmp, 1024, 0.85),
+        if (!sameDraft()) return;
+        if (photos.length >= 4) { toast('Højst 4 billeder pr. vare.'); break; }
+        photos.push({ dataUrl: drawScaled(bmp, 1024, 0.85),
           ocrUrl: drawScaled(bmp, 2560, 0.92), thumb: drawScaled(bmp, 160, 0.6) });
+        added = true;
       } finally {
         bmp.close?.();
       }
     } catch (e) {
+      if (!sameDraft()) return;
       toast('Billedet kunne ikke læses. Prøv et andet.');
     }
   }
+  if (!added) return;
   await saveDraft();
+  if (!sameDraft()) return;
   // Nærbillede taget fra "Tjek modelnummeret": læs varen igen med det nye billede.
-  if (state.rerunAfterPhoto && files.length) { state.rerunAfterPhoto = false; state.pendingIdent = null; running = false; return runPipeline(); }
+  if (rerun) { state.pendingIdent = null; running = false; return runPipeline(); }
   render();
 }
 function saveDraft() {
@@ -230,7 +240,8 @@ function saveDraft() {
   draftWrites = draftWrites.then(() => window.DraftPictures?.write({ revision, photos }, draftKey)).catch(() => {
     if (!lowSaved) toast('Kladden kunne ikke gemmes på telefonen.');
   });
-  return draftWrites;
+  // Show the preview as soon as the recoverable copy has been saved.
+  return lowSaved ? Promise.resolve() : draftWrites;
 }
 
 async function restoreDraft(photos) {
@@ -2290,7 +2301,13 @@ if (appUpdate) appUpdate.status().then((s) => {
   // Kun automatisk, når testeren allerede er logget ind; første login sker via knappen i Indstillinger.
   if (s.enabled && s.signedIn) runUpdate(null);
 }).catch(() => {});
-$('#file-camera').addEventListener('change', (e) => { addFiles(e.target.files); e.target.value = ''; });
+$('#file-camera').addEventListener('change', (e) => {
+  const rerun = state.rerunAfterPhoto;
+  state.rerunAfterPhoto = false;
+  addFiles(e.target.files, { camera: true, rerun });
+  e.target.value = '';
+});
+$('#file-camera').addEventListener('cancel', () => { state.rerunAfterPhoto = false; });
 $('#file-gallery').addEventListener('change', (e) => { addFiles(e.target.files); e.target.value = ''; });
 render();
 account.initialize().then((ready) => {
