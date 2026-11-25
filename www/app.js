@@ -915,7 +915,8 @@ const STEP_DEFS = {
 
 function viewWorking() {
   const phoneSearch = !account.server && !!(localAi() && localAi().fetchPage);
-  const defs = STEP_DEFS[state.stepSet || 'cloud'].map((d) => d[0] === 'price' && phoneSearch ? ['price', 'Søger priser på eBay og DBA', 'Læser priser direkte fra annoncerne'] : d);
+  const steps = state.stepSet === 'localFull' ? [...STEP_DEFS.localSee, ...STEP_DEFS.localPrice] : STEP_DEFS[state.stepSet || 'cloud'];
+  const defs = steps.map((d) => d[0] === 'price' && phoneSearch ? ['price', 'Søger priser på eBay, DBA og GulogGratis', 'Sammenligner aktive annoncer'] : d);
   return [
     topBar({ title: 'Arbejder' }),
     h('p', { class: 'hint' }, isLocal() ? 'AI-modellen kører på telefonen. Det kan tage et minut eller to. Lad appen stå åben.' : 'Det kan tage op til et minut. Lad appen stå åben.'),
@@ -1008,8 +1009,8 @@ async function runPipeline() {
     const ident = await identify(images, ocr);
     if (id !== runId) return;
     setStep('see', 'done');
-    // Vis altid, hvad robotten har fundet, og lad brugeren trykke "Find pris", før prissøgning kører.
-    state.pendingIdent = ident; running = false; return go('confirm');
+    if (needsCheck(ident)) return reviewIdentification(ident);
+    return runCloudContinue(ident, id, state.visualRequested);
   } catch (e) { if (id === runId) fail(e); }
 }
 
@@ -1476,25 +1477,29 @@ async function runLocalIdentify() {
     setStep('ocr', ocr ? 'done' : 'skipped');
     setStep('load', 'active');
     await ensureLocalLoaded();
+    if (id !== runId) return;
     setStep('load', 'done');
     setStep('see', 'active');
     const ident = await identifyLocal(images, ocr);
     if (id !== runId) return;
     setStep('see', 'done');
+    if (needsCheck(ident)) return reviewIdentification(ident);
     state.pendingIdent = ident;
-    running = false;
-    // Vis altid, hvad robotten har fundet, og lad brugeren trykke "Find pris", før prissøgning kører.
-    go('confirm');
+    return runLocalPriceAndWrite(state.visualRequested, id);
   } catch (e) { if (id === runId) fail(e); }
 }
 
-async function runLocalPriceAndWrite(allowVisual = false) {
-  if (running || !state.pendingIdent || !account.active) return;
+async function runLocalPriceAndWrite(allowVisual = false, id) {
+  if ((id == null && running) || !state.pendingIdent || !account.active) return;
   running = true;
-  const id = ++runId;
   const ident = state.pendingIdent;
-  state.steps = {};
-  state.stepSet = 'localPrice';
+  if (id == null) {
+    id = ++runId;
+    state.steps = {};
+    state.stepSet = 'localPrice';
+  } else {
+    state.stepSet = 'localFull';
+  }
   go('working');
   try {
     setStep('price', 'active');
@@ -1511,16 +1516,21 @@ async function runLocalPriceAndWrite(allowVisual = false) {
   } catch (e) { if (id === runId) fail(e); }
 }
 
+function reviewIdentification(ident) {
+  state.pendingIdent = ident;
+  running = false;
+  go('confirm');
+}
+
 // Skal brugeren se varen, før appen går videre? Aldrig et modelnummer, der ikke står på mærkaten, uden at spørge.
 function needsCheck(ident) {
   if (settings.confirmFirst) return true;
   if (!ident.model) return true;
   if (ident.maerke && !['label', 'user'].includes(ident.fieldSource?.brand)) return true;
-  if (ident.modelUnverified || ident.detailConflicts?.length || (ident.suggestedSize && !ident.details?.size)) return true;
+  if (ident.modelUnverified || ident.lowResolutionLabel || ident.detailConflicts?.length || (ident.suggestedSize && !ident.details?.size)) return true;
   if (ident.itemType === 'vehicle') return true;
   if ((ident.missing || []).length) return true;
-  const sure = ident.model ? ident.fieldSource?.model === 'label' : ident.sikkerhed >= 0.7;
-  return !sure;
+  return ident.fieldSource?.model !== 'label';
 }
 
 function modelWarnText(ident) {
@@ -1761,13 +1771,13 @@ function viewResult() {
   out.push(h('h1', { class: 'item-name' }, r.name),
     h('p', { class: 'item-sub' }, [r.ident.kategori, r.stand].filter(Boolean).join(' · ')));
 
-  if (isLocal() && localAi()) {
+  if (!isLocal() || localAi()) {
     out.push(h('button', { class: 'btn quiet small', id: 'btn-fix', style: 'margin-top:10px', onclick: () => {
       state.pendingIdent = structuredClone(r.ident);
       if (state.photosFor !== r.id || !state.photos.length) state.photos = listingThumbs(r).map((t) => ({ dataUrl: t, thumb: t }));
       state.photosFor = null;
       state.stand = r.stand || '';
-      state.notes = '';
+      state.notes = r.notes || '';
       state.visualRequested = false;
       go('confirm');
     } }, 'Forkert vare? Ret og søg igen'));
@@ -1921,7 +1931,8 @@ function publishData(pf) {
     priceSek: r.priceDkk ? Math.round(r.priceDkk / settings.rates.SEK / 10) * 10 : 0,
     priceForeign: r.priceDkk ? Math.round(r.priceDkk / settings.rates.USD) : 0,
     condition: r.stand || '',
-    weightKg: r.ident.weightKg || 0,
+    weightKg: r.packageWeightKg || r.ident.weightKg || 0,
+    weightEstimated: !r.packageWeightKg,
     categoryHint: [r.ident.kategori, r.ident.typeDa || r.ident.product, r.ident.vare].filter(Boolean).join(' '),
     searchQuery: r.ident.searchQuery || r.ident.model || r.name,
     images,
@@ -2019,6 +2030,24 @@ function listingPanel(pf) {
   };
   return h('section', { class: 'panel', role: 'tabpanel' },
     priceEl,
+    r.ident.itemType !== 'vehicle' ? h('div', { class: 'field' },
+      h('label', { for: 'l-package-weight' }, 'Pakkevægt (kg, valgfri)'),
+      h('input', { type: 'text', inputmode: 'decimal', id: 'l-package-weight',
+        value: r.packageWeightKg ? String(r.packageWeightKg).replace('.', ',') : '',
+        'aria-describedby': 'shipping-summary', onchange: (e) => {
+          const input = e.target.value.trim();
+          const weight = Number(input.replace(',', '.'));
+          if (input && (!/^\d+(?:[.,]\d+)?$/.test(input) || !(weight > 0 && weight < 500))) {
+            e.target.value = r.packageWeightKg ? String(r.packageWeightKg).replace('.', ',') : '';
+            toast('Skriv en pakkevægt mellem 0 og 500 kg.');
+            return;
+          }
+          r.packageWeightKg = weight;
+          persistResult(r);
+        } }),
+      h('p', { class: 'hint', id: 'shipping-summary' },
+        (SHIPPING[r.shipping] || SHIPPING.koeber) + '.',
+        r.ident.weightKg > 0 ? ` Anslået varevægt: ${Number(r.ident.weightKg).toLocaleString('da-DK')} kg. Salgssiden beregner portobeløbet, hvor den understøtter det.` : '')) : null,
     h('div', { class: 'field' },
       h('label', { for: 'l-title' }, `Overskrift (${def.lang})`),
       h('textarea', { id: 'l-title', class: 'title-area', rows: '2', oninput: (e) => { applyDraftEdit(r, pf, 'titel', e.target.value); updateCounter(e.target.value); } }, l.titel),
@@ -2198,7 +2227,6 @@ function viewSettings() {
     const m = currentModel();
     aiFields = [
       h('button', { class: 'btn quiet', id: 'btn-model', onclick: () => openModelScreen('settings') }, modelReady() ? `AI-model: ${m.label} (klar)` : local.downloading ? 'AI-model: hentes…' : `Hent AI-model (${gb(m.size)})`),
-      h('label', { class: 'check' }, h('input', { type: 'checkbox', id: 's-confirm', checked: !!settings.confirmFirst, onchange: (e) => { settings.confirmFirst = e.target.checked; saveSettings(); } }), 'Lad mig tjekke varen, før der søges priser'),
       h('label', { class: 'check' }, h('input', { type: 'checkbox', id: 's-gpu', checked: settings.preferGpu !== false, onchange: async (e) => { settings.preferGpu = e.target.checked; saveSettings(); toast('Træder i kraft næste gang appen åbnes'); } }), 'Brug grafikchippen (hurtigere)'),
     ];
   } else {
@@ -2220,6 +2248,7 @@ function viewSettings() {
       ...aiFields,
 
       h('h2', { class: 'section-title' }, 'Salg'),
+      h('label', { class: 'check' }, h('input', { type: 'checkbox', id: 's-confirm', checked: !!settings.confirmFirst, onchange: bind(settings, 'confirmFirst') }), 'Lad mig altid tjekke varen, før der søges priser'),
       field('Prisstrategi', h('select', { id: 's-strategy', onchange: bind(settings, 'strategy') },
         Object.entries(STRATEGIES).map(([k, s]) => h('option', { value: k, selected: settings.strategy === k }, `${s.label} (${s.hint})`))),
         'Hurtigt salg lægger prisen under prislejet, God tid lægger den over.'),

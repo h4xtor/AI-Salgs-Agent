@@ -201,7 +201,7 @@ test('cloud uses the same seller-grounded Danish draft and keeps selected facts'
   await page.locator('#file-camera').setInputFiles(await photo('laptop-cloud', { label: 'MODEL N14-82' }));
   await page.locator('.shot').waitFor();
   await page.locator('#f-notes').fill('Lagerplads: 256 GB');
-  if (await run(page)) await page.locator('#btn-confirm').click();
+  assert.equal(await run(page), false, 'OCR-bekræftet vare går direkte til udkast med sky-AI');
   const draft = await listing(page);
   assert.equal(requests.length, 1); // Only vision: prices come from the phone browser (fetchPage) and the Danish copy is not model-generated.
   assert.equal(requests.filter(m => m.messages[0].content.some(part => part.type === 'image')).length, 1);

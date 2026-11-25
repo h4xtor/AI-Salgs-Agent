@@ -172,7 +172,7 @@
       if (!S.done.ship) {
         const w = d.pickupOnly ? 'Nej' : ggWeight(d.weightKg);
         const got = w ? await ggPick(/Forsendelse|vægtinterval/i, [w]) : null;
-        mark('ship', !!got, got ? `Forsendelse: ${got}${d.weightKg ? ' (AI-skøn, tjek vægten)' : ''}` : 'Vælg forsendelse (vægt) selv');
+        mark('ship', !!got, got ? `Forsendelse: ${got}${!d.pickupOnly && d.weightEstimated !== false ? ' (skøn, tjek pakkevægten)' : ''}` : 'Vælg forsendelse (vægt) selv');
       }
       await sleep(800);
       // Tekstfelter til sidst, og tjek dem igen, hvis siden har nulstillet dem.

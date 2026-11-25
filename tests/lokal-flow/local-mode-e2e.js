@@ -84,9 +84,8 @@ function phoneMock({ ident, listing, ebay, dba, downloaded, onboarded, legacy, c
     await addPhoto(t.page);
     ok(await t.page.locator('#home-visual').count() === 0, 'billedsøgning (kræver server) vises ikke');
     await t.page.click('#btn-run');
-    await t.page.waitForSelector('#btn-confirm', { timeout: 15000 });
-    await t.page.click('#btn-confirm');
     await t.page.waitForSelector('#price-input', { timeout: 15000 });
+    ok(await t.page.locator('#btn-confirm').count() === 0, 'bekræftet vare går direkte til pris og annonce uden login');
     const fetched = await t.page.evaluate(() => window.__fetched);
     ok(fetched.some((u) => u.startsWith('https://www.ebay.com/')) && fetched.some((u) => u.startsWith('https://www.dba.dk/')), 'søgte priser direkte på eBay og DBA: ' + fetched.length + ' sider');
     const price = await t.page.inputValue('#price-input');
