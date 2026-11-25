@@ -86,6 +86,18 @@ check('Test distribution never publishes Prod to Firebase', () => {
   assert.ok(!/appdistribution:distribute[^\n]*aisalg-prod/.test(workflow));
 });
 
+check('GitHub artifact storage is optional after Firebase delivery', () => {
+  const signJob = workflow.slice(workflow.indexOf('\n  sign:'));
+  assert.match(signJob, /Download unsigned release builds\r?\n\s+if: env\.VARIANT == 'prod'/);
+  assert.match(signJob, /Build unsigned Test release\r?\n\s+if: env\.VARIANT == 'preview'/);
+  assert.match(signJob, /cp android\/app\/build\/outputs\/apk\/preview\/release\/app-preview-release-unsigned\.apk artifacts\//);
+  assert.ok(signJob.indexOf('firebase appdistribution:distribute') < signJob.indexOf('Upload the signed'));
+  assert.ok(signJob.includes("continue-on-error: ${{ steps.distribute.outcome == 'success' }}"));
+  for (const step of baseline.split('\n      - ').filter(step => step.includes('actions/upload-artifact@'))) {
+    assert.ok(step.includes('continue-on-error: true'), 'diagnostic uploads must not fail the tests');
+  }
+});
+
 check('Only the Test app can update itself', () => {
   // Prod must never pull builds from the Test distribution channel.
   assert.ok(gradle.includes('previewImplementation "com.google.firebase:firebase-appdistribution:'), 'full SDK must be preview-only');
