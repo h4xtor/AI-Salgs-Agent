@@ -41,6 +41,9 @@ const facts = ['Farve: blå', 'Størrelse: L', 'Kabel medfølger?', 'Materiale: 
 assert.deepEqual(Guard.cleanFacts(facts, 'clothing'), ['Farve: blå', 'Størrelse: L', 'Materiale: bomuld']);
 assert.deepEqual(Guard.cleanFacts(facts, 'electronics'), facts);
 assert.ok(Prompts.identifyPrompt({}).includes('listing_allowed'));
+// Ingen escapede tegn må slippe ud i prompten (fx "manufacturer\'s").
+assert.ok(!Prompts.identifyPrompt({}).includes('\\'), 'identify-prompten indeholder en backslash');
+assert.ok(Prompts.identifyPrompt({}).includes("manufacturer's product code"));
 assert.ok(Prompts.listingPrompt({
   item: { type: 'clothing', product: 'Sweater', facts: [] }, notes: '', langs: ['da'],
   seen: ['Anden sælgers sweater']

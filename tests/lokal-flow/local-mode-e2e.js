@@ -9,8 +9,9 @@ const replies = JSON.parse(fs.readFileSync(path.join(__dirname, 'model-replies.j
 let pass = 0, fail = 0;
 const ok = (c, m) => { if (c) { pass++; console.log('  ✓', m); } else { fail++; console.log('  ✗ FEJL:', m); } };
 const LOCAL_ACCOUNT = 'a:' + '0'.repeat(64);
+const LABEL = { w: 1659, h: 2212, lines: [{ text: 'Brand: Allied Telesis', conf: 0.9, box: [300, 400, 500, 80] }, { text: 'Model AT-FS750/48', conf: 0.95, box: [320, 1500, 520, 60] }, { text: 'Power 100-240VAC~, 50-60Hz, 1.5A', conf: 0.9, box: [320, 1580, 700, 60] }] };
 
-function phoneMock({ ident, listing, ebay, dba, downloaded, onboarded, legacy, configuration }) {
+function phoneMock({ ident, listing, ebay, dba, downloaded, onboarded, legacy, configuration, ocr }) {
   const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
   const st = { downloaded, loaded: false };
   const L = {};
@@ -29,6 +30,7 @@ function phoneMock({ ident, listing, ebay, dba, downloaded, onboarded, legacy, c
     openPublisher: async (o) => { window.__pub.push(o); await sleep(30); window.__pubDone++; return { closed: true }; },
     deleteModel: async () => { st.downloaded = false; st.loaded = false; },
     load: async () => { await sleep(30); st.loaded = true; return { backend: 'gpu', ms: 30 }; },
+    ocr: async ({ images }) => ({ images: images.map((_, i) => (i === 0 ? ocr : { w: 100, h: 100, lines: [] })), ms: 30, engine: 'mock-mlkit' }),
     generate: async ({ images, prompt, system }) => { window.__calls.push({ n: images.length, prompt, system }); await sleep(40); return { text: images.length ? ident : listing, ms: 40 }; },
     fetchPage: async ({ url }) => {
       window.__fetched.push(url); await sleep(30);
@@ -50,10 +52,11 @@ function phoneMock({ ident, listing, ebay, dba, downloaded, onboarded, legacy, c
     page.on('pageerror', (e) => errors.push(e.message));
     page.on('console', (m) => { if (m.type() === 'error') errors.push(m.text()); });
     page.on('dialog', (d) => { dialogs.push(d.message()); d.accept(); });
+    await page.route('**/v6/latest/DKK', (r) => r.fulfill({ json: fx.erapi })); // deterministiske kurser i tests
     await page.addInitScript(phoneMock, {
       ident: opts.ident || replies.ident, listing: opts.listing || replies.listing, ebay: fx.ebay, dba: fx.dba,
       downloaded: opts.downloaded !== false, onboarded: opts.onboarded !== false, legacy: !!opts.legacy,
-      configuration: opts.configuration,
+      configuration: opts.configuration, ocr: LABEL,
     });
     await page.goto(url);
     return { ctx, page, errors, dialogs };
@@ -67,6 +70,11 @@ function phoneMock({ ident, listing, ebay, dba, downloaded, onboarded, legacy, c
     ok(await t.page.locator('#btn-login').count() === 0, 'ingen login-skærm uden serveradresse');
     ok(await t.page.evaluate(() => window.SalgsAccount.mode === 'local' && !window.SalgsAccount.server), 'appen står i lokal tilstand');
     ok(await t.page.locator('#m-pick option').count() === 2, 'første start viser begge gratis modeller');
+    const intro = await t.page.locator('#app').innerText();
+    ok(intro.includes('Din AI kører på telefonen') && intro.includes('Vælg én af de to gratis modeller') &&
+      intro.includes('Prisopslag bruger nettet') && intro.includes('trykke Udgiv på salgssiden'),
+      'velkomsten forklarer lokal AI, modelvalg, prisopslag og udgivelse');
+    ok(!intro.split('\n').some(line => line.trim() === 'null'), 'velkomsten viser ingen tom downloadfejl');
     await t.page.click('#btn-download');
     await t.page.waitForSelector('#btn-onboard', { timeout: 10000 });
     await t.page.click('#btn-onboard');
@@ -82,10 +90,11 @@ function phoneMock({ ident, listing, ebay, dba, downloaded, onboarded, legacy, c
     ok(await t.page.locator('#home-visual').count() === 0, 'billedsøgning (kræver server) vises ikke');
     await t.page.click('#btn-run');
     await t.page.waitForSelector('#price-input', { timeout: 15000 });
+    ok(await t.page.locator('#btn-confirm').count() === 0, 'bekræftet vare går direkte til pris og annonce uden login');
     const fetched = await t.page.evaluate(() => window.__fetched);
     ok(fetched.some((u) => u.startsWith('https://www.ebay.com/')) && fetched.some((u) => u.startsWith('https://www.dba.dk/')), 'søgte priser direkte på eBay og DBA: ' + fetched.length + ' sider');
     const price = await t.page.inputValue('#price-input');
-    ok(Number(price) > 0, 'prisforslag udfyldt: ' + price + ' kr.');
+    ok(Number(price) > 0, 'prisforslag kan bruges med ét tryk: ' + price + ' kr.');
     ok((await t.page.inputValue('#l-title')).startsWith('Allied Telesis AT-FS750/48'), 'annoncen har den rigtige vare');
     ok(t.dialogs.length === 0, 'ingen spørgsmål om at sende billeder til Google');
     ok(t.errors.length === 0, 'ingen JS-fejl' + (t.errors.length ? ': ' + t.errors.join(' | ') : ''));

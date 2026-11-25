@@ -1,5 +1,7 @@
 # AGENTS.md — AI Salgs Agent / Salgsassistent
 
+> **TIL ALLE AI'ER – LÆS FØRST:** Når Lennart beder dig "arbejde på test", "udvikle", "starte" eller lignende, skal du selv åbne `docs/AI-START-PROMPT.md` og følge den, uden at han indsætter den: **Prompt 1** hvis du kører lokalt i Lennarts mapper, **Prompt 3** hvis du kører i skyen eller i en frisk `git clone`. Det betyder altid: egen branch `<ai>/<opgave>` fra `develop`, find selv det næste lille skridt der mangler, lån gerne fra andre, draft-PR til `develop`. Push aldrig til `develop` eller `main`.
+
 ## Mission
 Ship a reliable premium photo-to-listing resale app with a secure owner-only admin portal. Follow the authoritative current P0 handoff at `docs/CODEX-CLAUDE-P0-HANDOFF-2026-11-17.md` and GitHub issue #1.
 
@@ -34,7 +36,16 @@ git -C C:\Users\Lenna\Documents\AI-Salgs-Agent-Test worktree add .\andre-ai-bran
 9. Før PR: kør `npm test` (eller mindst `npm run test:unit`) og `node tools/verify-android-variants.mjs`, og beskriv hvad der faktisk blev kørt.
 10. **Review og afsluttende test: Claude og ChatGPT/Codex er begge afsluttende testere/orkestratorer.** Hver PR bør have mindst ét AI-review fra en af dem. Hvis Codex' brugsgrænse er opbrugt (ingen automatisk Codex-review), træder Claude ind som reviewer og afsluttende tester i stedet, indtil Codex igen har brugsgrænse og overtager. Er begge tilgængelige, må de gerne reviewe hver for sig. AI-review erstatter ikke Lennarts godkendelse før merge.
 
-11. **Færdige startprompter** til udviklings-AI'er og til orkestratoren ligger i `docs/AI-START-PROMPT.md`. Lennart kan give dem direkte til en AI, der skal i gang.
+11. **Færdige startprompter** til udviklings-AI'er og til orkestratoren ligger i `docs/AI-START-PROMPT.md` (Prompt 3 er til AI'er, der kører online i skyen). Lennart kan give dem direkte til en AI, der skal i gang.
+12. **Hver AI mærker sit arbejde med eget navn og model**, så Lennart og orkestratoren kan se, hvem der har bygget hvad, og hvad der er bedst til sidst:
+    - **Branch:** `<ai>/<opgave>` med AI'ens eget navn (aldrig `agent/...`, `feature/...` eller et fælles navn). Én AI pr. branch.
+    - **PR-titel:** begynd med `[<AI> · <model>]`, fx `[Codex · GPT-5] Foto-bevis i danske annoncer` eller `[Claude · Sonnet 5.5] Samling af foto-til-udkast`.
+    - **Commits:** skriv AI'en og modellen sidst i hver commit-besked: `Co-Authored-By: <AI> (<model>) <noreply@example.com>` (en ægte mailadresse behøves ikke). Har du ikke selv en model-tekst, så skriv navnet på det værktøj, du kører i.
+    - **Git-forfatter:** Alle AI'er deler samme Windows-/GitHub-konto, så Git-feltet *Author* viser ikke, hvem der skrev hvad. Sæt derfor navnet pr. commit, fx `git -c user.name="<AI> (<model>)" commit ...`. Ret ikke den globale Git-konfiguration.
+    - **PR-beskrivelsen** starter med AI-navn + model og hvilke idéer der er hentet fra andre (branch + commit).
+    - Mangler en AI sin model, skal den spørge Lennart i stedet for at gætte. Skriv aldrig en anden AI's navn på dit arbejde.
+13. **Fælles workspace:** Lennart starter alle AI'er (online og offline) med workspace `C:\Users\Lenna\Documents\AI-Salgs-Agent-Test\andre-ai-branches`. Er du startet dér, så arbejd ikke i den mappe: opret eller fortsæt din egen worktree og branch `<ai>/<opgave>` som beskrevet i `docs/AI-WORKSPACE-START.md`, og arbejd kun dér. Opgavefiler kan ligge i `andre-ai-branches\opgaver\` (lokalt, uden for Git).
+14. **Arbejder du ud fra GitHub** (cloud-AI, web-AI eller en frisk `git clone` uden Lennarts lokale mapper), og Lennart siger "arbejd på test" (eller Test, TestSalgsrobot, `develop`), så betyder det altid: opret din EGEN branch `<ai>/<opgave>` ud fra `develop`, arbejd og commit kun dér, push den, og åbn en draft-PR mod `develop`. Commit aldrig direkte på `develop` eller `main`. Et ønske om "prod" eller "main" giver dig aldrig lov til at ændre `main`: `main` ændres kun ved PR `develop` → `main`, som Lennart selv godkender. Se `docs/AI-WORKSPACE-START.md`, afsnittet om GitHub.
 
 > **Håndhævelse:** Windows-mapperne kan ikke afgøre, *hvilken* AI der kører, hvis alle bruger samme Windows- og GitHub-konto. Reglerne ovenfor er derfor aftaler, understøttet af CI, signeringsjobbet (kun `main`/`develop`) og gennemgang af hver PR. Se `docs/WORKFLOW-AND-ROLLBACK.md` for hvad GitHub kan og ikke kan låse på dette abonnement.
 

@@ -1,0 +1,45 @@
+# Test-appen opdaterer sig selv (Firebase)
+
+Kun **TestSalgsrobot** (`dk.lense.salgsrobot.preview`) kan opdatere sig selv. Prod (`Salgsrobot`) gør det aldrig – det tjekkes af `tools/verify-android-variants.mjs`.
+
+## Sådan virker det
+1. Du merger til `develop` → CI bygger og signerer Test-APK'en → CI sender den til Firebase App Distribution.
+2. Når Test-appen åbner, spørger den Firebase: "Er der en nyere version?"
+3. Er der det, viser appen en boks. Tryk **Opdater** → APK'en hentes → Android viser **Installer** → appen lukker og åbner i den nye version.
+4. Du kan også trykke **Indstillinger → Søg efter opdatering**.
+
+Android tillader ikke, at en app installerer sig selv helt usynligt. Du skal derfor altid trykke **Installer**, og første gang skal du tillade "Installer ukendte apps" for TestSalgsrobot.
+
+## Opsætning (én gang, ca. 15 min)
+**1. Firebase**
+- Gå til console.firebase.google.com → **Opret projekt** (gratis, Analytics kan slås fra).
+- **Tilføj app → Android**, pakkenavn: `dk.lense.salgsrobot.preview`. Spring download af `google-services.json` over.
+- Åbn **App Distribution** i menuen og tryk **Kom i gang**. Tilføj din egen Google-mail som tester.
+- I Google Cloud Console for samme projekt: slå **Firebase App Testers API** til.
+
+**2. Fire værdier fra Firebase** (Projektindstillinger → Generelt). Læg dem i GitHub → Settings → Secrets and variables → Actions → **Variables**:
+
+| GitHub-variabel | Hvor i Firebase |
+| --- | --- |
+| `SALGS_TEST_FIREBASE_APP_ID` | App-ID, ser ud som `1:123…:android:abc…` |
+| `SALGS_TEST_FIREBASE_API_KEY` | Web-API-nøgle |
+| `SALGS_TEST_FIREBASE_PROJECT_ID` | Projekt-ID |
+| `SALGS_TEST_FIREBASE_SENDER_ID` | Projektnummer |
+
+Det er identifikatorer, som alle Firebase-apps har indbygget, ikke hemmeligheder. De ligger alligevel kun i GitHub, ikke i Git.
+
+**3. Tre secrets til upload** (Settings → Environments → `android-beta` → **Secrets**):
+- `FIREBASE_TEST_ANDROID_APP_ID` – samme App-ID som ovenfor.
+- `FIREBASE_TESTER_EMAILS` – din tester-mail.
+- `FIREBASE_SERVICE_ACCOUNT_JSON` – JSON-nøgle fra en servicekonto med rollen *Firebase App Distribution Admin* (Projektindstillinger → Servicekonti).
+
+**4. Telefonen**
+- Installér den næste Test-APK én gang manuelt (som i dag).
+- Åbn **Indstillinger → Søg efter opdatering** og log ind med din tester-mail. Derefter tjekker appen selv ved hver opstart.
+
+Mangler værdierne, bygger alt som før; knappen vises bare ikke.
+
+## Teknik (til AI'er)
+- `android/app/src/main/java/dk/lense/salgsrobot/AppUpdatePlugin.java` – Capacitor-plugin `AppUpdate` (`status`, `update`).
+- `android/app/build.gradle` – `firebase-appdistribution-api` overalt, fuld SDK kun som `previewImplementation`; Firebase-værdier kun som `resValue` i `preview`.
+- `www/app.js` – knap i Indstillinger og tavst tjek ved opstart, når testeren er logget ind.

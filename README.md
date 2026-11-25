@@ -46,6 +46,8 @@ Opsæt den permanente nøgle én gang på en betroet Windows-PC med `tools/setup
 
 Kør `npm ci`, `npx playwright install chromium` og `npm test` fra roden. Se [login, priskilder, billedkontrol og TestSalgsrobot](docs/SECURE-SMART-LISTINGS.md) for backend- og Android-opsætning.
 
+Kør browsertestene med Node 24. Kør `npm ci`, `npx playwright install chromium` og `npm test`. Se [målingerne fra foto til dansk kladde](docs/PHOTO-TO-DRAFT-VERIFICATION.md).
+
 ## Samarbejde i GitHub
 
 1. Start i et GitHub-issue. Notér hvilken agent der ejer opgaven, hvilken branch den bruger, og hvilke filer den arbejder i.

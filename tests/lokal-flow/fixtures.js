@@ -17,3 +17,26 @@ ${art(1, '100 kr.', 'Switch, Allied Telesis, Perfekt')}
 ${art(2, '1.200 kr.', 'Allied Telesis AT-FS750/48 48 porte')}
 ${art(3, '2.500 kr.', '3 stk. NYE Allied Telesis AT-MC102XL Media Convertere')}
 </body></html>`;
+
+// GulogGratis-søgeresultat (testdata). Strukturen er afsat fra en offentlig søgning
+// 23.11.2026: private annoncer har /annonce/-link + h4 + pris-p; kommercielle
+// PriceRunner-kort har IKKE annonce-link og skal frasorteres af parseGul.
+const gulCard = (uuid, slug, title, price, extra = '') => `<article class="relative h-full"><a role="link" href="/annonce/${uuid}/${slug}"><figure><img alt="${title}"></figure><header><h4 class="m-0 truncate">${title}</h4><p class="m-0 flex h-5 items-center gap-2">${price}${extra}</p><p class="text-gray-warm m-0 truncate">5000 Odense C</p></header></a></article>`;
+const prCard = (title, price) => `<article><figure><img alt="${title}"></figure><header><h4>${title}</h4><p><span>${price}</span><span>På lager</span></p><p><span>Butik </span><span>Fra PriceRunner</span></p></header></article>`;
+exports.gul = `<html><head><title>kontorstol - Køb nyt, brugt eller lej på Gul&amp;Gratis</title></head><body>
+${prCard('Ny kontorstol fra butik', '2.990 kr.')}
+${gulCard('00000000-0000-4000-8000-000000000001', 'kontorstol-fra-ikea', 'Kontorstol fra Ikea.', '200 kr.')}
+${gulCard('00000000-0000-4000-8000-000000000002', 'ikea-kontorstole', 'Ikea kontorstole', '400 kr.')}
+${gulCard('00000000-0000-4000-8000-000000000003', 'sort-kontorstol', 'Sort kontorstol med netryg', '247,50 kr.', '<mark><span>SikkerHandel</span></mark>')}
+${prCard('Robotplæneklipper ny', '327.495,82 kr.')}
+<article><a href="/annonce/00000000-0000-4000-8000-000000000004/kontorstol-gives-vaek"><header><h4>Kontorstol gives væk</h4><p>Gives væk</p><p>5000 Odense C</p></header></a></article>
+</body></html>`;
+
+// Testsvar fra open.er-api.com. Kurserne svarer til appens indbyggede fallback,
+// så eksisterende prisasserts i e2e er uændrede; produktion henter rigtige dagens kurser.
+// time_last_update_unix = 2026-11-23T00:02:32Z (fast testdato).
+exports.erapi = {
+  result: 'success', base_code: 'DKK',
+  time_last_update_unix: 1795392152, time_last_update_utc: 'Mon, 23 Nov 2026 00:02:32 +0000',
+  rates: { USD: 1 / 6.6, SEK: 1 / 0.67, EUR: 1 / 7.46, GBP: 1 / 8.7, NOK: 1 / 0.63 },
+};

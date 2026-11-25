@@ -60,7 +60,7 @@ git revert -m 1 <merge-sha>
 git push -u origin claude/revert-<emne>     # åbn PR til develop (eller main)
 ```
 
-**App (telefon).** Android afviser downgrade til lavere `versionCode`. Rollback af en app = byg den gamle, rettede kode igen med et **nyt, højere** versionCode (CI gør det automatisk: `100000 + run_number`). Tidligere signerede APK'er ligger i GitHub Actions-artifacts (Test 30 dage, Prod 90 dage) og i `local-apk\`.
+**App (telefon).** Android afviser downgrade til lavere `versionCode`. Rollback af en app = byg den gamle, rettede kode igen med et **nyt, højere** versionCode (CI gør det automatisk: `100000 + run_number`). Tidligere signerede APK'er kan hentes under GitHub Actions, hvis uploaden lykkedes (Test 7 dage, Prod 30 dage), og fra lokale kopier i `local-apk\`.
 
 **Mapper på PC'en.** Fuld backup (alle filer + `git bundle` med alle refs) fra før migrationen ligger her:
 `C:\Users\Lenna\Backups\AI-Salgs-Agent\pre-migration-20261122-154139\`
