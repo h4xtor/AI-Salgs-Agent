@@ -1699,10 +1699,9 @@ function viewModel(intro = false) {
       h('button', { class: 'btn quiet', id: 'btn-delete-model', onclick: async () => { if (!confirm(`Slette AI-modellen og frigøre ${gb(m.size)}?`)) return; await localAi().deleteModel({ fileName: m.fileName }); local.loaded = false; await refreshLocalStatus(); render(); toast('AI-modellen er slettet'); } }, 'Slet modellen'));
   } else {
     const partial = st && st.partialBytes > 0;
-    body.append(
-      h('div', { class: 'notice' }, h('strong', {}, `Hent AI-modellen (${gb(m.size)})`), 'Den hentes én gang og kører derefter på telefonen uden nøgle og abonnement. Brug wifi.'),
-      local.error ? h('div', { class: 'notice warn' }, h('strong', {}, 'Download stoppede'), local.error) : null,
-      h('button', { class: 'btn go', id: 'btn-download', onclick: downloadModel }, partial ? `Fortsæt download (${gb(st.partialBytes)} hentet)` : 'Hent AI-model'));
+    body.append(h('div', { class: 'notice' }, h('strong', {}, `Hent AI-modellen (${gb(m.size)})`), 'Den hentes én gang og kører derefter på telefonen uden nøgle og abonnement. Brug wifi.'));
+    if (local.error) body.append(h('div', { class: 'notice warn' }, h('strong', {}, 'Download stoppede'), local.error));
+    body.append(h('button', { class: 'btn go', id: 'btn-download', onclick: downloadModel }, partial ? `Fortsæt download (${gb(st.partialBytes)} hentet)` : 'Hent AI-model'));
   }
   if (intro && !local.downloading) {
     const complete = () => { onboarded = true; LS.set('sr.onboarded', true); go('home'); };

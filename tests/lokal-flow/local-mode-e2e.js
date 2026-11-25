@@ -74,6 +74,7 @@ function phoneMock({ ident, listing, ebay, dba, downloaded, onboarded, legacy, c
     ok(intro.includes('Din AI kører på telefonen') && intro.includes('Vælg én af de to gratis modeller') &&
       intro.includes('Prisopslag bruger nettet') && intro.includes('trykke Udgiv på salgssiden'),
       'velkomsten forklarer lokal AI, modelvalg, prisopslag og udgivelse');
+    ok(!intro.split('\n').some(line => line.trim() === 'null'), 'velkomsten viser ingen tom downloadfejl');
     await t.page.click('#btn-download');
     await t.page.waitForSelector('#btn-onboard', { timeout: 10000 });
     await t.page.click('#btn-onboard');
