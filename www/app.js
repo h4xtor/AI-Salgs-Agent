@@ -826,7 +826,7 @@ function viewHome() {
         h('img', { src: p.thumb, alt: `Billede ${i + 1}` }),
         h('button', { 'aria-label': `Fjern billede ${i + 1}`, onclick: () => { state.photos.splice(i, 1); saveDraft(); render(); } }, '×'))),
       state.photos.length < 4 ? h('button', { class: 'shot-add', onclick: () => $('#file-camera').click() }, h('span', {}, icon('plus'), h('br'), 'Tag flere')) : null);
-    body.append(shots,
+    body.append(...[shots,
       h('div', { class: 'row' },
         h('button', { class: 'btn quiet small', onclick: () => $('#file-gallery').click() }, icon('image'), 'Galleri')),
       h('div', { class: 'field' },
@@ -837,7 +837,7 @@ function viewHome() {
         h('label', { for: 'f-notes' }, 'Noter til annoncen'),
         h('input', { type: 'text', id: 'f-notes', value: state.notes, placeholder: 'Fx: følger med strømkabel, aldrig brugt', oninput: (e) => { state.notes = e.target.value; saveDraftForm(); } })),
       visualChoice('home-visual'),
-      h('button', { class: 'btn go', id: 'btn-run', onclick: runPipeline, disabled: needsKey }, 'Lav annonce'));
+      h('button', { class: 'btn go', id: 'btn-run', onclick: runPipeline, disabled: needsKey }, 'Lav annonce')].filter(Boolean));
   }
   out.push(body);
 
@@ -1249,6 +1249,18 @@ const EMPTY_VAL = /^(empty|none|null|n\/?a|unknown|ukendt|ingen|-+|\?+)$/i;
 const SPEC_ONLY = /^[\s\d.,/x×-]*(\d+(?:[.,]\d+)?\s*(v|volt|ah|mah|wh|w|kw|hk|gb|tb|mb|mm|cm|m|kg|g|l|ml|"|tommer|inch|in)\b[\s\d.,/x×-]*)+$/i;
 // Vægt pr. type, når AI ikke giver et brugbart skøn (bruges kun til at foreslå forsendelse).
 const TYPE_WEIGHT = { electronics: 2, clothing: 1, shoes: 1.5, furniture: 20, tool: 3, kitchen: 2, toy: 1, sport: 3, vehicle: 0, vehicle_part: 5, book_media: 0.5, jewelry: 0.2, decor: 2, garden: 5, baby: 3, other: 2 };
+const COLOUR_DA = {
+  black: 'sort', white: 'hvid', grey: 'grå', gray: 'grå', 'dark grey': 'mørkegrå', 'dark gray': 'mørkegrå',
+  'light grey': 'lysegrå', 'light gray': 'lysegrå', silver: 'sølv', blue: 'blå', 'dark blue': 'mørkeblå',
+  'light blue': 'lyseblå', navy: 'marineblå', red: 'rød', 'dark red': 'mørkerød', green: 'grøn',
+  'dark green': 'mørkegrøn', 'light green': 'lysegrøn', yellow: 'gul', brown: 'brun', 'dark brown': 'mørkebrun',
+  'light brown': 'lysebrun', beige: 'beige', orange: 'orange', pink: 'lyserød', purple: 'lilla', gold: 'guld',
+};
+function normalizeColourDa(raw) {
+  const s = cleanVal(raw);
+  if (!s) return '';
+  return s.split(/\s*(?:,|\/|&|\band\b|\bog\b)\s*/i).map((p) => COLOUR_DA[p.toLowerCase()] || p).join(' og ');
+}
 function cleanVal(v) { const t = String(v == null ? '' : v).trim(); return EMPTY_VAL.test(t) ? '' : t; }
 
 function normalizeIdent(j, product) {
@@ -1267,8 +1279,12 @@ function normalizeIdent(j, product) {
     j.product_da = strip(j.product_da) || j.product_da;
   }
   const attrs = j.attributes && typeof j.attributes === 'object' ? j.attributes : {};
+  const colourDa = normalizeColourDa(attrs.colour || '');
   const attrFacts = [['colour', 'Farve'], ['material', 'Materiale'], ['size', 'Størrelse'], ['other', '']]
-    .map(([k, label]) => (attrs[k] ? (label ? `${label}: ${attrs[k]}` : String(attrs[k])) : '')).filter(Boolean);
+    .map(([k, label]) => {
+      const val = k === 'colour' ? colourDa : attrs[k];
+      return val ? (label ? `${label}: ${val}` : String(val)) : '';
+    }).filter(Boolean);
   const facts = [...attrFacts, ...(Array.isArray(j.facts) ? j.facts : []).map(String), j.condition_notes ? `Synligt slid: ${j.condition_notes}` : '']
     .filter((f) => f && !PRIVATE_FACT.test(f));
   const model = String(j.model || '').trim();
@@ -1280,13 +1296,13 @@ function normalizeIdent(j, product) {
     listingAllowed: j.listing_allowed !== false,
     safetyCategory: String(j.safety_category || 'none'),
     typeDa: cleanVal(j.product_type_da),
-    observedColour: attrs.colour || '',
+    observedColour: colourDa,
     observedWear: j.condition_notes || '',
     suggestedSize: attrs.size || '',
     maerke: String(j.brand || '').trim(),
     model,
     kategori: String(j.category || ''),
-    color: attrs.colour || '',
+    color: colourDa,
     size: attrs.size || '',
     stand_gaet: CONDITION_DA[String(j.condition_guess || '').toLowerCase()] || '',
     data: [...new Set(facts)].slice(0, 12),
@@ -1323,13 +1339,22 @@ function withoutIdentity(name, ...identifiers) {
 
 function applyLabelEvidence(ident, ocr) {
   const label = Ocr.labelFacts(ocr?.lines || []);
+  const choices = Ocr.labelFactChoices ? Ocr.labelFactChoices(ocr?.lines || []) : {};
   const seller = Ocr.labelFacts(String(state.notes || '').split(/\r?\n/).map(text => ({ text })));
+  ident.ocrUnavailable = !ocr;
   ident.typeDa = withoutIdentity(ident.typeDa || ident.vare, ident.model, ident.modelCorrectedFrom, ident.modelRejected, ident.maerke) ||
     DANISH_TYPES[ident.itemType] || 'Vare';
   ident.details = { ...label.values, ...seller.values };
   ident.detailConflicts = label.conflicts.filter(key => !seller.values[key]);
+  ident.detailConflictOptions = Object.fromEntries(ident.detailConflicts.map(key => [key, choices[key] || []]).filter(([, opts]) => opts.length));
   for (const key of Object.keys(ident.details)) ident.fieldSource[key] = seller.values[key] ? 'user' : 'label';
-  if (ident.details.brand) ident.maerke = ident.details.brand;
+  if (ident.details.brand) {
+    if (ident.maerke && ident.maerke.toLowerCase() !== ident.details.brand.toLowerCase()) {
+      ident.brandConflict = { ai: ident.maerke, label: ident.details.brand };
+      ident.detailConflictOptions.brand = [...new Set([ident.details.brand, ident.maerke])];
+    }
+    ident.maerke = ident.details.brand;
+  }
   if (ident.detailConflicts.includes('brand')) {
     ident.maerke = '';
     ident.fieldSource.brand = 'none';
@@ -1342,7 +1367,32 @@ function applyLabelEvidence(ident, ocr) {
     ident.modelUnverified = true;
     ident.lowResolutionLabel = true;
   }
+  ident.usikkerhed = clarificationText(ident);
   return ident;
+}
+
+function clarificationText(ident) {
+  const hints = [];
+  if (ident.ocrUnavailable && ident.model) {
+    hints.push('Tekstlæseren kunne ikke læse billedet. Tjek modelnummeret mod typeskiltet eller tag et skarpere nærfoto.');
+  } else if (ident.modelUnverified) {
+    hints.push(modelWarnText(ident));
+  } else if (!ident.model && !['clothing', 'shoes', 'furniture', 'book_media', 'decor'].includes(ident.itemType)) {
+    hints.push('Intet modelnummer fundet. Tag evt. et nærfoto af typeskiltet eller mærkaten for et mere præcist prisforslag.');
+  }
+  if (ident.brandConflict) {
+    hints.push(`Mærket er uklart (mærkat: ${ident.brandConflict.label}, billede: ${ident.brandConflict.ai}). Vælg eller ret mærket.`);
+  }
+  if (ident.detailConflicts?.length) {
+    hints.push('Billederne viser modstridende oplysninger. Vælg den rigtige værdi herunder, eller fjern det forkerte billede.');
+  }
+  if (ident.suggestedSize && !ident.details?.size) {
+    hints.push(`Størrelsen (${ident.suggestedSize}) kunne ikke bekræftes på mærkaten. Tag evt. et nærfoto af størrelsesmærket eller ret feltet.`);
+  }
+  if (!hints.length && ident.sikkerhed > 0 && ident.sikkerhed < 0.6) {
+    hints.push('Robotten er usikker på genkendelsen. Tilføj evt. et tydeligere foto af varen eller typeskiltet.');
+  }
+  return hints[0] || '';
 }
 
 function draftDetails(ident) {
@@ -1377,7 +1427,8 @@ function groundedFacts(ident) {
 
 function danishTitle(ident) {
   if (ident.titleEdited && ident.vare) return ident.vare;
-  const type = ident.typeDa || withoutIdentity(ident.vare || '', ident.maerke, ident.model) || 'Vare';
+  const rawType = ident.typeDa || withoutIdentity(ident.vare || '', ident.maerke, ident.model) || 'Vare';
+  const type = rawType.charAt(0).toLocaleUpperCase('da-DK') + rawType.slice(1);
   const identity = [ident.maerke, ident.model].filter(Boolean).join(' ');
   const max = PLATFORMS.dba.maxTitle;
   const title = [type, identity].filter(Boolean).join(' ');
@@ -1396,11 +1447,12 @@ function danishDrafts(ident, draft) {
   const platforms = ['dba', 'gul'].filter(k => settings.platforms[k]);
   if (!platforms.length) return {};
   const titel = danishTitle(ident);
+  const titelLower = titel.toLocaleLowerCase('da-DK');
   const notes = listingNotes(ident, draft);
   const lines = [
     titel.replace(/[.!?]$/, '') + '.',
-    !titel.includes(ident.maerke || '') ? 'Mærke: ' + ident.maerke : '',
-    !titel.includes(ident.model || '') ? 'Model: ' + ident.model : '',
+    ident.maerke && !titelLower.includes(ident.maerke.toLocaleLowerCase('da-DK')) ? 'Mærke: ' + ident.maerke : '',
+    ident.model && !titelLower.includes(ident.model.toLocaleLowerCase('da-DK')) ? 'Model: ' + ident.model : '',
     notes,
     ...groundedFacts(ident).filter(line => !notes.includes(line)),
     COND_TXT[draft.stand]?.da[1],
@@ -1538,16 +1590,21 @@ function needsCheck(ident) {
   if (settings.confirmFirst) return true;
   if (!ident.model) return true;
   if (ident.maerke && !['label', 'user'].includes(ident.fieldSource?.brand)) return true;
-  if (ident.modelUnverified || ident.lowResolutionLabel || ident.detailConflicts?.length || (ident.suggestedSize && !ident.details?.size)) return true;
+  if (ident.brandConflict || ident.modelUnverified || ident.lowResolutionLabel || ident.detailConflicts?.length || (ident.suggestedSize && !ident.details?.size)) return true;
   if (ident.itemType === 'vehicle') return true;
   if ((ident.missing || []).length) return true;
   return ident.fieldSource?.model !== 'label';
 }
 
+function endDot(s) { return String(s).trim().replace(/[.!?]+$/, '') + '.'; }
+
 function modelWarnText(ident) {
   const fs = ident.fieldSource?.model;
   if (ident.lowResolutionLabel) return 'Kladden har et lille billede af mærkaten. Bekræft modelnummeret, eller tag et nærbillede.';
-  if (fs === 'label-conflict') return 'Billederne viser forskellige modelnumre. Tjek nummeret på varen, eller lad feltet stå tomt.';
+  if (fs === 'label-conflict') {
+    const opts = ident.labelModelOptions?.length > 1 ? ` (${ident.labelModelOptions.join(' / ')})` : '';
+    return `Billederne viser forskellige modelnumre${opts}. Vælg eller ret nummeret på varen, eller tag et nærbillede af typeskiltet.`;
+  }
   if (fs === 'label-approx') return `På mærkaten står der ${ident.labelModelText}, men AI'en læste ${ident.modelCorrectedFrom || ident.model}. De ligner hinanden, men kan være to forskellige varianter. Tjek nummeret på varen, eller tag et nærbillede.`;
   if (fs === 'label-only') return `Tekstlæseren fandt ${ident.labelModelText} på mærkaten, men AI'en så ikke noget modelnummer. Tjek at det er rigtigt, eller tag et nærbillede.`;
   return `Robotten mener, det er ${ident.model}, men kunne ikke finde det i teksten på billederne. Tag et nærbillede af typeskiltet eller mærkaten, eller ret modellen herunder.`;

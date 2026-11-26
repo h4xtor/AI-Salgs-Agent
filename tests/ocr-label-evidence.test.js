@@ -156,3 +156,35 @@ test('unlabelled punctuation differences keep the OCR spelling and require revie
   assert.equal(result.status, 'confusable');
   assert.equal(result.match, 'AB-1234');
 });
+
+test('sharp primary model photo outranks secondary/blurry label photo and serial noise', () => {
+  const blurryPrimary = [{ text: 'Model: DHP482Z', conf: 0.45, img: 0 }, { text: 'S/N: A123456', conf: 0.99, img: 0 }];
+  const sharpPrimary = [{ text: 'Model: DHP482Z', conf: 0.96, img: 1 }];
+  const secondaryOnly = [{ text: 'P/N: GH82-33217A', conf: 0.99, img: 2 }];
+  assert.ok(Ocr.labelScore(sharpPrimary) > Ocr.labelScore(blurryPrimary));
+  assert.ok(Ocr.labelScore(blurryPrimary) > Ocr.labelScore(secondaryOnly));
+  const serialHeavy = [{ text: 'S/N: 12345AB', img: 0 }, { text: 'MAC: AA11BB22', img: 0 }];
+  assert.equal(Ocr.labelScore(serialHeavy), 0);
+});
+
+test('evidence keeps labelled brand and size ahead of generic alphanumeric noise', () => {
+  const mixed = [
+    { text: 'CE 2024 X99881', img: 0 },
+    { text: 'FCC PART 15 B22', img: 0 },
+    { text: 'Brand: Northstar', img: 0 },
+    { text: 'Størrelse: 38/40', img: 0 },
+  ];
+  const short = Ocr.evidence(mixed, 40);
+  assert.match(short, /Brand: Northstar/);
+  assert.match(short, /Størrelse: 38\/40/);
+});
+
+test('labelFactChoices exposes conflicting values and verify lists labelModelOptions', () => {
+  const choices = Ocr.labelFactChoices([
+    ...lines(0, 'Storage: 256 GB', 'Brand: Makita'),
+    ...lines(1, 'Storage: 512 GB', 'Brand: Bosch'),
+  ]);
+  assert.deepEqual(choices, { brand: ['Makita', 'Bosch'], storage: ['256 GB', '512 GB'] });
+  const id = Ocr.verify({ model: 'DCD791' }, ocr(lines(0, 'Model: DCD791'), lines(1, 'Model: DCD796')));
+  assert.deepEqual(id.labelModelOptions, ['DCD791', 'DCD796']);
+});
