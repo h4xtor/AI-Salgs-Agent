@@ -25,6 +25,40 @@ const refused = [
 ];
 for (const item of refused) assert.equal(Guard.check(item).allowed, false, JSON.stringify(item));
 
+// Danske sammensatte ord, bøjninger og flertal i kategorien må ikke slippe igennem.
+const refusedMore = [
+  { item_type: 'other', product_da: 'Haglgevær Browning' },
+  { item_type: 'other', product_da: 'Jagtgevær med kikkert' },
+  { item_type: 'other', product_da: 'Jagtriffel .308' },
+  { item_type: 'other', product_da: 'Haglpatroner 50 stk' },
+  { item_type: 'other', product: 'Remington 870 shotgun' },
+  { item_type: 'other', product_da: 'Patroner 9 mm, 50 stk' },
+  { item_type: 'other', product_da: 'Pistolen fra min far' },
+  { item_type: 'other', safety_category: 'firearms' },
+  { item_type: 'other', safety_category: 'weapons' },
+  { item_type: 'other', safety_category: 'drugs' },
+  { item_type: 'other', safety_category: 'explosives' },
+];
+for (const item of refusedMore) assert.equal(Guard.check(item).allowed, false, 'skal afvises: ' + JSON.stringify(item));
+// Almindelige værktøjer og legetøj med "pistol"/"patron" i navnet må stadig sælges.
+const allowedTools = [
+  { item_type: 'tools', product_da: 'Limpistol Bosch' },
+  { item_type: 'toy', product_da: 'Vandpistol til børn' },
+  { item_type: 'tools', product_da: 'Varmluftpistol' },
+  { item_type: 'electronics', product_da: 'Blækpatroner HP 305' },
+  { item_type: 'toy', product_da: 'Legetøjsgevær i træ' },
+  { item_type: 'kitchen', product_da: 'SodaStream CO2-patron' },
+  { item_type: 'outdoor', product_da: 'Gas-patron til campingkomfur' },
+  { item_type: 'electronics', product_da: 'HP printer, ny sort patron medfølger' },
+  { item_type: 'electronics', product_da: 'Patroner til HP printer' },
+  { item_type: 'kitchen', product_da: 'Brita filter patron' },
+  { item_type: 'electronics', product: 'RØDE NTG shotgun mikrofon' },
+  { item_type: 'electronics', product: 'Rode shotgun mic' },
+  { item_type: 'other', product: 'Ammo box metal opbevaringskasse' },
+  { item_type: 'kitchen', product: 'Hash brown maker' },
+];
+for (const item of allowedTools) assert.equal(Guard.check(item).allowed, true, 'skal godkendes: ' + JSON.stringify(item));
+
 const clothing = {
   title: 'Jakke med hætte',
   description: 'Sort jakke\nStørrelse M\nUSB-C kabel medfølger\nMateriale: bomuld\nBatteri og oplader',

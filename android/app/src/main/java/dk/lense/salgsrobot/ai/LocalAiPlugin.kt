@@ -44,6 +44,10 @@ class LocalAiPlugin : Plugin() {
     private val main = Handler(Looper.getMainLooper())
     private val cancelDownload = AtomicBoolean(false)
     private var core: LocalLlmCore? = null
+    // Stien til den model, motoren er bygget til. Skifter brugeren model, skal motoren genstartes.
+    @Volatile private var corePath: String? = null
+
+    private fun dropCore() { core?.unload(); core = null; corePath = null }
 
     private fun modelDir(): File = File(context.filesDir, "models").apply { mkdirs() }
     private fun modelFile(name: String): File = File(modelDir(), name)
@@ -65,8 +69,9 @@ class LocalAiPlugin : Plugin() {
             put("downloaded", f.exists())
             put("bytes", if (f.exists()) f.length() else 0L)
             put("partialBytes", if (part.exists()) part.length() else 0L)
-            put("loaded", core?.isLoaded() == true)
-            put("backend", core?.backendName ?: "ingen")
+            val sameModel = corePath == f.path
+            put("loaded", sameModel && core?.isLoaded() == true)
+            put("backend", if (sameModel) core?.backendName ?: "ingen" else "ingen")
             put("gpuBad", context.getSharedPreferences("localai", Context.MODE_PRIVATE).getBoolean("gpu_bad", false))
             put("freeBytes", stat.availableBytes)
             put("totalRam", mem.totalMem)
@@ -88,6 +93,15 @@ class LocalAiPlugin : Plugin() {
         keepScreenOn(true)
         ioThread.execute {
             try {
+                // En halv fil, der er større end modellen, er fra en anden udgave af filen: start forfra.
+                if (expected > 0 && part.exists() && part.length() > expected) part.delete()
+                // Blev filen hentet helt sidst, men ikke gemt (fx appen lukket), så gem den nu uden ny download.
+                if (expected > 0 && part.exists() && part.length() == expected) {
+                    if (!part.renameTo(target)) throw IllegalStateException("Kunne ikke gemme modellen")
+                    notifyListeners("downloadProgress", JSObject().apply { put("bytes", target.length()); put("total", target.length()) })
+                    call.resolve(JSObject().apply { put("bytes", target.length()) })
+                    return@execute
+                }
                 val stat = StatFs(context.filesDir.path)
                 val need = expected - (if (part.exists()) part.length() else 0L)
                 if (expected > 0 && stat.availableBytes < need + 300_000_000L) {
@@ -111,12 +125,26 @@ class LocalAiPlugin : Plugin() {
                         if (++redirects > 8) throw IllegalStateException("For mange omdirigeringer")
                         continue
                     }
+                    if (code == 416) {
+                        // Den halve fil passer ikke (længere) til filen på serveren. Start forfra.
+                        conn.disconnect(); part.delete()
+                        throw IllegalStateException("Den halve download passede ikke til filen. Tryk Hent igen for at starte forfra.")
+                    }
                     if (code == 429) throw IllegalStateException("Hugging Face har travlt. Vent et par minutter og tryk Hent igen.")
                     if (code != 200 && code != 206) throw IllegalStateException("Download fejlede (kode $code)")
                     break
                 }
                 val resume = conn.responseCode == 206
                 val start = if (resume) part.length() else 0L
+                // Tjek filens størrelse på serveren FØR der hentes noget. Passer den ikke med den
+                // forventede, er filen skiftet: så slettes den halve fil i stedet for at hente igen og igen.
+                val range = if (resume) Regex("""bytes\s+(\d+)-\d+/(\d+|\*)""").find(conn.getHeaderField("Content-Range") ?: "") else null
+                val serverTotal = if (resume) range?.groupValues?.get(2)?.toLongOrNull() ?: -1L else conn.contentLengthLong
+                val rangeStart = range?.groupValues?.get(1)?.toLongOrNull()
+                if ((expected > 0 && serverTotal > 0 && serverTotal != expected) || (resume && rangeStart != null && rangeStart != start)) {
+                    conn.disconnect(); part.delete()
+                    throw IllegalStateException("Filen på serveren passer ikke til den model, appen forventer. Tryk Hent igen om lidt, eller opdater appen.")
+                }
                 val total = if (expected > 0) expected else start + conn.contentLengthLong
                 RandomAccessFile(part, "rw").use { out ->
                     out.setLength(start)
@@ -131,6 +159,8 @@ class LocalAiPlugin : Plugin() {
                             if (n < 0) break
                             out.write(buf, 0, n)
                             done += n
+                            // Mere end forventet: stop straks (filen slettes lige herunder).
+                            if (expected > 0 && done > expected) break
                             val now = System.currentTimeMillis()
                             if (now - lastTick > 400) {
                                 lastTick = now
@@ -138,6 +168,12 @@ class LocalAiPlugin : Plugin() {
                             }
                         }
                     }
+                }
+                conn.disconnect()
+                if (expected > 0 && part.length() > expected) {
+                    // Større end forventet: filen på serveren er skiftet. En sammensat fil må aldrig bruges.
+                    part.delete()
+                    throw IllegalStateException("Filen på serveren er ændret. Tryk Hent igen for at starte forfra.")
                 }
                 if (expected > 0 && part.length() != expected) throw IllegalStateException("Filen blev ikke hentet helt (${part.length()} af $expected bytes). Tryk Hent igen for at fortsætte.")
                 if (!part.renameTo(target)) throw IllegalStateException("Kunne ikke gemme modellen")
@@ -157,7 +193,7 @@ class LocalAiPlugin : Plugin() {
     @PluginMethod
     fun resetEngine(call: PluginCall) {
         aiThread.execute {
-            core?.unload(); core = null
+            dropCore()
             context.getSharedPreferences("localai", Context.MODE_PRIVATE).edit().clear().apply()
             call.resolve()
         }
@@ -173,7 +209,7 @@ class LocalAiPlugin : Plugin() {
     fun deleteModel(call: PluginCall) {
         val name = safeName(call) ?: return call.reject("Ugyldigt filnavn")
         aiThread.execute {
-            core?.unload(); core = null
+            dropCore()
             modelFile(name).delete(); File(modelFile(name).path + ".part").delete()
             call.resolve()
         }
@@ -188,10 +224,17 @@ class LocalAiPlugin : Plugin() {
             try {
                 val f = modelFile(name)
                 if (!f.exists()) throw IllegalStateException("AI-modellen er ikke hentet endnu")
-                val c = core ?: LocalLlmCore(f.path, File(context.cacheDir, "litertlm").apply { mkdirs() }.path).also { core = it }
-                // Nødbremse: hvis appen døde sidst, mens grafikchippen var i brug, bruges processoren fremover.
+                // Har brugeren valgt en anden model end den, der kører, startes motoren forfra med den nye.
+                if (core != null && corePath != f.path) dropCore()
+                val c = core ?: LocalLlmCore(f.path, File(context.cacheDir, "litertlm").apply { mkdirs() }.path).also { core = it; corePath = f.path }
+                // Nødbremse: døde appen to gange i træk, mens grafikchippen var i brug, bruges processoren fremover.
+                // Én gang er ikke nok: brugeren kan selv have lukket appen, eller Android kan have lukket den i baggrunden.
                 val prefs = context.getSharedPreferences("localai", Context.MODE_PRIVATE)
-                if (prefs.getBoolean("gpu_trying", false)) prefs.edit().putBoolean("gpu_bad", true).putBoolean("gpu_trying", false).commit()
+                if (prefs.getBoolean("gpu_trying", false)) {
+                    val strikes = prefs.getInt("gpu_strikes", 0) + 1
+                    prefs.edit().putInt("gpu_strikes", strikes).putBoolean("gpu_trying", false)
+                        .apply { if (strikes >= 2) putBoolean("gpu_bad", true) }.commit()
+                }
                 val useGpu = preferGpu && !prefs.getBoolean("gpu_bad", false)
                 if (useGpu && !c.isLoaded()) prefs.edit().putBoolean("gpu_trying", true).commit()
                 val t = System.currentTimeMillis()
@@ -199,7 +242,7 @@ class LocalAiPlugin : Plugin() {
                 if (backend != "gpu") prefs.edit().putBoolean("gpu_trying", false).commit()
                 call.resolve(JSObject().apply { put("backend", backend); put("ms", System.currentTimeMillis() - t) })
             } catch (e: Throwable) {
-                core?.unload(); core = null
+                dropCore()
                 android.util.Log.e("Salgsrobot", "load fejlede", e)
                 call.reject((e.javaClass.simpleName + ": " + (e.message ?: "ukendt")).take(400), "LOAD_FAILED")
             }
@@ -224,7 +267,7 @@ class LocalAiPlugin : Plugin() {
                 val t = System.currentTimeMillis()
                 val text = c.generate(system, bytes, prompt, maxTokens, temperature)
                 val prefs = context.getSharedPreferences("localai", Context.MODE_PRIVATE)
-                prefs.edit().putBoolean("gpu_trying", false).apply()
+                prefs.edit().putBoolean("gpu_trying", false).putInt("gpu_strikes", 0).apply()
                 if (c.lastFallback.isNotEmpty()) prefs.edit().putBoolean("gpu_bad", true).apply()
                 call.resolve(JSObject().apply { put("text", text); put("ms", System.currentTimeMillis() - t); put("backend", c.backendName); put("fallback", c.lastFallback) })
             } catch (e: Throwable) {
@@ -297,12 +340,12 @@ class LocalAiPlugin : Plugin() {
             val done = AtomicBoolean(false)
             fun finish(html: String?, error: String?) {
                 if (!done.compareAndSet(false, true)) return
-                val finalUrl = web.url ?: url
-                val title = web.title ?: ""
+                // Læs kun adresse og titel ved succes: efter et nedbrud i browserdelen må siden ikke bruges.
+                val result = if (html != null) JSObject().apply { put("html", html); put("finalUrl", web.url ?: url); put("title", web.title ?: "") } else null
                 main.post {
                     try { root.removeView(web); web.stopLoading(); web.destroy() } catch (_: Throwable) {}
                 }
-                if (html != null) call.resolve(JSObject().apply { put("html", html); put("finalUrl", finalUrl); put("title", title) })
+                if (result != null) call.resolve(result)
                 else call.reject(error ?: "Siden kunne ikke hentes", "FETCH_FAILED")
             }
             web.settings.javaScriptEnabled = true
@@ -331,6 +374,21 @@ class LocalAiPlugin : Plugin() {
                     }
                     pending = r
                     main.postDelayed(r, settleMs)
+                }
+                // Ingen forbindelse, DNS- eller netværksfejl på selve siden: meld det som fejl,
+                // så appen prøver igen og siger "ingen forbindelse" i stedet for "ingen priser".
+                override fun onReceivedError(view: WebView, request: WebResourceRequest, error: android.webkit.WebResourceError) {
+                    if (request.isForMainFrame) {
+                        pending?.let { main.removeCallbacks(it) }
+                        finish(null, "Ingen forbindelse til siden (${error.description})")
+                    }
+                }
+                // Løb browserdelen tør for hukommelse, ryddes dette skjulte vindue op og søgningen får en pæn fejl.
+                // Android deler ofte browserprocessen mellem alle vinduer, så selve appen kan stadig blive lukket.
+                override fun onRenderProcessGone(view: WebView, detail: android.webkit.RenderProcessGoneDetail): Boolean {
+                    pending?.let { main.removeCallbacks(it) }
+                    finish(null, "Siden brugte for meget hukommelse. Luk andre apps og prøv igen.")
+                    return true
                 }
             }
             root.addView(web, FrameLayout.LayoutParams(1, 1))
@@ -426,6 +484,13 @@ class LocalAiPlugin : Plugin() {
                     main.removeCallbacks(runFill)
                     main.postDelayed(runFill, 1500)
                 }
+                // Løb salgssiden tør for hukommelse, lukkes salgsvinduet pænt i stedet for at efterlade et dødt vindue.
+                // Android deler ofte browserprocessen mellem alle vinduer, så selve appen kan stadig blive lukket.
+                override fun onRenderProcessGone(view: WebView, detail: android.webkit.RenderProcessGoneDetail): Boolean {
+                    main.removeCallbacks(runFill)
+                    if (publisherWeb === view) closePublisher(true)
+                    return true
+                }
             }
             web.webChromeClient = android.webkit.WebChromeClient()
             container.addView(bar, android.widget.LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT))
@@ -471,7 +536,7 @@ class LocalAiPlugin : Plugin() {
 
     override fun handleOnDestroy() {
         cancelDownload.set(true)
-        aiThread.execute { core?.unload(); core = null }
+        aiThread.execute { dropCore() }
         super.handleOnDestroy()
     }
 }

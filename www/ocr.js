@@ -95,7 +95,10 @@
   }
 
   const lineText = (line) => String(line?.text ?? line ?? '').trim();
-  const PRIVATE_LABEL = /(?:^|\s)(?:(?:s\s*\/\s*n|serial(?:\s*(?:no|nr|number)\.?)?|serienummer|serie-nr\.?|imei|mac\s*(?:address|adresse))(?=\s*[:#]|\s+\S)|mac(?=\s*[:#]))/i;
+  // Serie-, IMEI- og MAC-numre i alle almindelige stavemåder: "S/N", "SN:", "Serial No.",
+  // "Serienr.", "Serienummer", "Ser. No.", "IMEI1:", "MAC ID:". Efter etiketten skal der stå
+  // et kolon eller et langt nummer, så "WD Black SN 850X", "Serie nr. 21" og "Mac mini" bevares.
+  const PRIVATE_LABEL = /(?:^|\s)(?:(?:s\s*\/\s*n|serial(?:\s*(?:no|nr|number)\.?)?|serie\s*-?\s*n(?:r|ummer)\.?|ser\.?\s*no\.?|imei\s*\d?|mac\s*(?:id|address|adresse))(?=\s*[:#]|\s+(?=\S*\d)\S{5,})|sn(?=\s*[:#]|\s+(?=\S*\d)\S{8,})|mac(?=\s*[:#]))/i;
   function publicText(line) {
     const text = lineText(line);
     const suffix = text.search(PRIVATE_LABEL);

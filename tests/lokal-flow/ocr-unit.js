@@ -40,4 +40,13 @@ v = O.verify({ model: 'AT-FS750/4', maerke: 'Allied Telesis', vare: 'Allied Tele
 ok(v.model === 'AT-FS750/48' && v.searchQuery === 'Allied Telesis AT-FS750/48' && v.modelUnverified === true, 'afkortet model: mærkatens version vises, brugeren bekræfter');
 v = O.verify({ model: 'AT-FS750/48', vare: '', searchQuery: '', searchQueryDa: '' }, { lines: L('Model AT-FS750/48') });
 ok(v.modelUnverified === false && v.fieldSource.model === 'label', 'tegn-for-tegn ens → kører automatisk videre');
+// Private numre (serie-, IMEI- og MAC-numre) må aldrig nå AI'en eller annoncen, uanset stavemåde.
+const priv = O.evidence(L('Huawei HG8245H', 'SN: 2131ABC12345', 'IMEI1: 356938035643809', 'Serienr. 77812XQ', 'Ser. No. Q2X99881', 'MAC ID: 00:1A:2B:3C:4D:5E', 'S/N A9988776'), 600);
+const leaked = ['2131ABC12345', '356938035643809', '77812XQ', 'Q2X99881', '00:1A:2B', 'A9988776'].filter((x) => priv.includes(x));
+ok(leaked.length === 0 && priv.includes('HG8245H'), 'serie-, IMEI- og MAC-numre fjernes, modellen bevares (lækket: ' + JSON.stringify(leaked) + ')');
+ok(O.evidence(L('Apple Mac mini M2'), 600).includes('Mac mini M2'), '"Mac mini" er et produktnavn, ikke en MAC-adresse');
+const keep = O.evidence(L('WD Black SN 850X NVMe', 'Siemens iQ300 SN 236 I17IE', 'Lego Serie nr. 21 minifigurer'), 600);
+ok(keep.includes('SN 850X') && keep.includes('SN 236') && keep.includes('Serie nr. 21'), 'modelnavne med "SN"/"Serie nr." og et kort tal bevares: ' + JSON.stringify(keep));
+v = O.verify({ model: '2131ABC12345', maerke: 'Huawei', vare: 'Huawei router', searchQuery: 'Huawei 2131ABC12345', searchQueryDa: 'Huawei router' }, { lines: L('Huawei', 'SN: 2131ABC12345') });
+ok(v.model !== '2131ABC12345' && v.modelRejected === '2131ABC12345' && v.modelUnverified === true, 'et serienummer ("SN:") godtages ikke som modelnummer');
 console.log(`Resultat: ${pass} bestået, ${fail} fejlet`); process.exit(fail ? 1 : 0);

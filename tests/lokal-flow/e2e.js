@@ -120,6 +120,13 @@ function mockScript({ ident, listing, ebay, dba, mode, downloaded, ocr }) {
   ok(/af \d+ annoncer/.test(statsTxt), 'viser hvor mange annoncer prisen bygger på');
   ok(statsTxt.includes('Udbudspriser'), 'forklarer at priserne er fra aktive annoncer');
   ok(await t.page.locator('details.comps li').count() === 4, '4 sammenligninger i listen');
+  const linkGuard = await t.page.evaluate(() => [h('a', { href: 'javascript:alert(1)' }).hasAttribute('href'), h('a', { href: ' JavaScript:alert(1)' }).hasAttribute('href'), h('a', { href: 'https://www.dba.dk/x' }).getAttribute('href')]);
+  ok(JSON.stringify(linkGuard) === '[false,false,"https://www.dba.dk/x"]', 'links i appen kan kun pege på http(s)-sider: ' + JSON.stringify(linkGuard));
+  const fewStats = await t.page.evaluate(() => {
+    const c = (p) => ({ pris: p, valuta: 'DKK', stand: 'brugt' });
+    return [computeStats([200, 250, 300, 6340].map(c), 'brugt'), computeStats([200, 250, 300].map(c), 'brugt')];
+  });
+  ok(fewStats[0].max === 300 && fewStats[0].q3 <= 300 && fewStats[1].n === 3, 'med 4 priser trækker én ekstrem pris (6.340 kr.) ikke prislejet op: ' + JSON.stringify(fewStats[0]));
   ok(await t.page.locator('a:has-text("Søg selv på")').count() === 4, 'manuelle søge-links til alle fire platforme');
   ok((await t.page.locator('a:has-text("Søg selv på Tradera")').getAttribute('href')).startsWith('https://www.tradera.com/search?q='), 'Tradera-link er manuel bruger-handoff');
   ok((await t.page.locator('a:has-text("Søg selv på GulogGratis")').getAttribute('href')).startsWith('https://www.guloggratis.dk/kategori/q-'), 'GulogGratis-link bruger den verificerede søgesti');

@@ -15,6 +15,7 @@ function h(tag, attrs, ...kids) {
     else if (k === 'svg') el.innerHTML = v; // kun statiske ikoner
     else if (k.startsWith('on')) el.addEventListener(k.slice(2), v);
     else if (k === 'value') el.value = v;
+    else if (k === 'href' && !/^https?:\/\//i.test(String(v).trim())) continue; // aldrig javascript:- eller andre links
     else if (v === true) el.setAttribute(k, '');
     else el.setAttribute(k, v);
   }
@@ -160,8 +161,13 @@ const state = {
   result: null,
   tab: 'ebay',
   pendingIdent: null,
+  photosFor: null,     // id på det resultat, som kladdens fotos hører til
+  resultPhotos: null,  // { id, images } fotos i fuld størrelse til det seneste resultat
   steps: {},
 };
+// Kladdens fotos er ændret: de hører ikke længere til et tidligere resultat eller
+// en tidligere "Er det rigtigt?"-skærm (som ellers kunne komme tilbage med tilbage-knappen).
+const draftPhotosChanged = () => { state.photosFor = null; state.pendingIdent = null; };
 
 /* =====================================================================
    Billeder
@@ -215,6 +221,7 @@ async function addFiles(fileList, { camera = false, rerun = false } = {}) {
         if (photos.length >= 4) { toast('Højst 4 billeder pr. vare.'); break; }
         photos.push({ dataUrl: drawScaled(bmp, 1024, 0.85),
           ocrUrl: drawScaled(bmp, 2560, 0.92), thumb: drawScaled(bmp, 160, 0.6) });
+        draftPhotosChanged();
         added = true;
       } finally {
         bmp.close?.();
@@ -250,7 +257,7 @@ async function restoreDraft(photos) {
     const stored = await window.DraftPictures?.read(draftKey);
     if (!stored || !Number.isSafeInteger(stored.revision) || !Array.isArray(stored.photos) || state.photos !== photos || stored.revision < draftRevision) return;
     draftRevision = stored.revision;
-    state.photos = stored.photos;
+    state.photos = stored.photos; // samme kladde i fuld opløsning - ikke en ny vare
     if (screen === 'home') render();
   } catch { /* Behold lavopløsningskopien, hvis IndexedDB ikke er klar. */ }
 }
@@ -599,6 +606,11 @@ function computeStats(comps, target) {
     const q1 = quantile(vals, 0.25), q3 = quantile(vals, 0.75), iqr = q3 - q1;
     const kept = vals.filter((v) => v >= q1 - 1.5 * iqr && v <= q3 + 1.5 * iqr);
     if (kept.length >= 3) vals = kept;
+  } else if (vals.length === 4) {
+    // For få priser til kvartiler: fjern kun det, der er mere end 3 gange fra midten.
+    const mid = quantile(vals, 0.5);
+    const kept = vals.filter((v) => v <= mid * 3 && v >= mid / 3);
+    if (kept.length >= 3) vals = kept;
   }
   const median = quantile(vals, 0.5);
   const mean = vals.reduce((s, v) => s + v, 0) / vals.length;
@@ -611,20 +623,32 @@ function niceDkk(v) {
 }
 const fmt = (n) => Math.round(n).toLocaleString('da-DK');
 
-function platformPrice(pf, dkk) {
-  if (!(dkk > 0)) return { main: 'Ikke valgt' };
+// Prisen i platformens valuta. Bruges både til visning og til udfyldning af
+// salgssiden, så sælgeren altid får den pris, appen viser.
+const usdStep = (usd) => (usd < 100 ? 1 : 5);
+function foreignPrice(pf, dkk) {
+  if (!(dkk > 0)) return 0;
   if (pf === 'ebay') {
     const usd = dkk / settings.rates.USD;
-    const step = usd < 100 ? 1 : 5;
-    const price = Math.max(1, Math.round(usd / step) * step);
-    const offer = Math.max(1, Math.round((price * 0.9) / step) * step);
-    return { main: `${fmt(price)} USD`, extra: `Accepter bud fra ca. ${fmt(offer)} USD` };
+    return Math.max(1, Math.round(usd / usdStep(usd)) * usdStep(usd));
   }
   if (pf === 'tradera') {
     const sek = dkk / settings.rates.SEK;
     const step = sek < 1000 ? 10 : 50;
-    return { main: `${fmt(Math.round(sek / step) * step)} SEK`, extra: '' };
+    return Math.max(10, Math.round(sek / step) * step);
   }
+  return Math.round(dkk);
+}
+
+function platformPrice(pf, dkk) {
+  if (!(dkk > 0)) return { main: 'Ikke valgt' };
+  if (pf === 'ebay') {
+    const price = foreignPrice('ebay', dkk);
+    const step = usdStep(price);
+    const offer = Math.max(1, Math.round((price * 0.9) / step) * step);
+    return { main: `${fmt(price)} USD`, extra: `Accepter bud fra ca. ${fmt(offer)} USD` };
+  }
+  if (pf === 'tradera') return { main: `${fmt(foreignPrice('tradera', dkk))} SEK`, extra: '' };
   return { main: `${fmt(dkk)} kr.`, extra: '' };
 }
 
@@ -702,7 +726,7 @@ window.addEventListener('salgs:locked', () => {
   storagePrefix = null;
   settings = mergeDeep(DEFAULTS, {});
   history = [];
-  Object.assign(state, { photos: [], stand: '', notes: '', result: null, pendingIdent: null, photosFor: null, error: null, steps: {} });
+  Object.assign(state, { photos: [], stand: '', notes: '', result: null, pendingIdent: null, photosFor: null, resultPhotos: null, error: null, steps: {} });
   state.visualRequested = false;
   onboarded = false;
   screen = 'home';
@@ -725,8 +749,9 @@ window.addEventListener('popstate', (e) => {
   let s = (e.state && e.state.s) || 'home';
   const wasWorking = screen === 'working';
   if (s === 'working' || (s === 'error' && !state.error) || (s === 'result' && !state.result) || (s === 'confirm' && !state.pendingIdent)) s = 'home';
-  // Tilbage under en kørsel afbryder den (ellers fortsætter den i baggrunden).
-  if (wasWorking && s === 'home') { runId++; running = false; }
+  // Tilbage under en kørsel afbryder den, uanset hvor man lander (ellers fortsætter
+  // den i baggrunden med de gamle oplysninger, og "Find pris" virker ikke).
+  if (wasWorking) { runId++; running = false; }
   screen = s;
   render();
   window.scrollTo(0, 0);
@@ -824,7 +849,7 @@ function viewHome() {
     const shots = h('div', { class: 'shots' },
       state.photos.map((p, i) => h('div', { class: 'shot' },
         h('img', { src: p.thumb, alt: `Billede ${i + 1}` }),
-        h('button', { 'aria-label': `Fjern billede ${i + 1}`, onclick: () => { state.photos.splice(i, 1); saveDraft(); render(); } }, '×'))),
+        h('button', { 'aria-label': `Fjern billede ${i + 1}`, onclick: () => { state.photos.splice(i, 1); draftPhotosChanged(); saveDraft(); render(); } }, '×'))),
       state.photos.length < 4 ? h('button', { class: 'shot-add', onclick: () => $('#file-camera').click() }, h('span', {}, icon('plus'), h('br'), 'Tag flere')) : null);
     body.append(shots,
       h('div', { class: 'row' },
@@ -978,6 +1003,12 @@ function buildResult(ident, rs, ls, extra) {
 function showResult(result) {
   state.result = result;
   state.photosFor = result.id;
+  // Fotos i fuld størrelse til netop dette resultat. Kladden kan ændres bagefter
+  // (ny vare), men et opslag for dette resultat skal altid have dets egne fotos.
+  state.resultPhotos = { id: result.id, images: state.photos.map((p) => p.dataUrl) };
+  // Tjek-skærmen hører til den kørsel, der er færdig nu. Den må ikke kunne
+  // åbnes igen med tilbage-knappen sammen med en ny vares fotos.
+  state.pendingIdent = null;
   state.tab = Object.keys(result.listings)[0] || 'ebay';
   history.unshift(result);
   history = history.slice(0, 30);
@@ -1146,7 +1177,7 @@ async function localAsk({ system, images, prompt, maxTokens, temperature }) {
 }
 
 const CONDITION_DA = { new: 'ny', 'like new': 'som ny', used: 'brugt', worn: 'slidt', broken: 'defekt' };
-const PRIVATE_FACT = /serial|s\/n|\bsn\b|mac\b|imei|password|adgangskode/i;
+const PRIVATE_FACT = /serial|s\/n|\bsn\b|serie\s*-?\s*n(?:r|ummer)|\bser\.?\s*no\b|mac\b|imei|password|adgangskode/i;
 
 // Redder felterne ud af et svar, der er klippet over eller ikke er gyldig JSON.
 function salvageJson(text) {
@@ -1728,7 +1759,7 @@ function viewError() {
     topBar({ title: 'Det lykkedes ikke', left: h('button', { class: 'icon-btn', 'aria-label': 'Tilbage', onclick: () => go('home') }, icon('back'), 'Tilbage') }),
     h('div', { class: 'stack' },
       h('div', { class: 'notice warn' }, h('strong', {}, 'Robotten stoppede'), e.message),
-      restricted ? h('button', { class: 'btn go', onclick: () => { state.photos = []; saveDraft(); go('home'); } }, 'Tag billede af en anden vare') : needsModel
+      restricted ? h('button', { class: 'btn go', onclick: () => { state.photos = []; draftPhotosChanged(); saveDraft(); go('home'); } }, 'Tag billede af en anden vare') : needsModel
         ? h('button', { class: 'btn go', onclick: () => openModelScreen('home') }, 'Åbn AI-model')
         : needsSettings
           ? h('button', { class: 'btn go', onclick: () => go('settings') }, 'Åbn indstillinger')
@@ -1783,7 +1814,7 @@ function viewResult() {
   const r = state.result;
   const out = [
     topBar({
-      left: h('button', { class: 'icon-btn', id: 'btn-home', 'aria-label': 'Tilbage til forsiden', onclick: () => { state.photos = []; state.stand = ''; state.notes = ''; saveDraftForm(); saveDraft(); go('home'); } }, icon('back'), 'Ny vare'),
+      left: h('button', { class: 'icon-btn', id: 'btn-home', 'aria-label': 'Tilbage til forsiden', onclick: () => { state.photos = []; draftPhotosChanged(); state.stand = ''; state.notes = ''; saveDraftForm(); saveDraft(); go('home'); } }, icon('back'), 'Ny vare'),
       right: h('button', { class: 'icon-btn', 'aria-label': 'Indstillinger', onclick: () => go('settings') }, icon('gear')),
     }),
   ];
@@ -1794,7 +1825,13 @@ function viewResult() {
   if (!isLocal() || localAi()) {
     out.push(h('button', { class: 'btn quiet small', id: 'btn-fix', style: 'margin-top:10px', onclick: () => {
       state.pendingIdent = structuredClone(r.ident);
-      if (state.photosFor !== r.id || !state.photos.length) state.photos = listingThumbs(r).map((t) => ({ dataUrl: t, thumb: t }));
+      if (state.photosFor !== r.id || !state.photos.length) {
+        const snap = state.resultPhotos;
+        const thumbs = listingThumbs(r);
+        state.photos = snap && snap.id === r.id && snap.images.length
+          ? snap.images.map((dataUrl, i) => ({ dataUrl, thumb: thumbs[i] || dataUrl }))
+          : thumbs.map((t) => ({ dataUrl: t, thumb: t }));
+      }
       state.photosFor = null;
       state.stand = r.stand || '';
       state.notes = r.notes || '';
@@ -1943,13 +1980,14 @@ const listingThumbs = (r) => r.thumbs?.length ? r.thumbs : r.thumb ? [r.thumb] :
 function publishData(pf) {
   const r = state.result;
   const l = r.listings[pf];
-  const images = state.photos.length && state.photosFor === r.id ? state.photos.map((p) => p.dataUrl) : listingThumbs(r);
+  const snap = state.resultPhotos;
+  const images = snap && snap.id === r.id && snap.images.length ? snap.images : listingThumbs(r);
   return {
     title: l.titel,
     description: l.beskrivelse,
     price: r.priceDkk || 0,
-    priceSek: r.priceDkk ? Math.round(r.priceDkk / settings.rates.SEK / 10) * 10 : 0,
-    priceForeign: r.priceDkk ? Math.round(r.priceDkk / settings.rates.USD) : 0,
+    priceSek: foreignPrice('tradera', r.priceDkk),
+    priceForeign: foreignPrice('ebay', r.priceDkk),
     condition: r.stand || '',
     weightKg: r.packageWeightKg || r.ident.weightKg || 0,
     weightEstimated: !r.packageWeightKg,
@@ -2088,13 +2126,16 @@ let refreshingPrices = false;
 // sammenligninger vises, og strategiknapperne kan anvende det nye prisleje.
 async function refreshPrices() {
   const r = state.result;
+  // Ikke samtidig med dyb søgning: den, der blev færdig sidst, ville ellers overskrive den anden.
+  if (r && deepSearching) { toast('Vent til den dybe søgning er færdig.'); return; }
   if (!r || refreshingPrices || running || !account.active) return;
   refreshingPrices = true;
   toast('Opdaterer priser…');
   try {
     const rs = await research(r.ident, false);
     if (state.result !== r) return;
-    // Manuelt tilføjede sammenligninger må ikke forsvinde ved opdatering.
+    // Manuelt tilføjede sammenligninger må ikke forsvinde ved opdatering (læses først nu,
+    // så også dem, brugeren tilføjede, mens der blev søgt, kommer med).
     const manual = (r.comps || []).filter((c) => c.manual);
     r.comps = window.Market.dedupComps([...manual, ...rs.comps]);
     r.sources = rs.sources || null;
@@ -2121,8 +2162,10 @@ function addManualComp() {
   const r = state.result;
   if (!r) return;
   const title = String($('#mc-title')?.value || '').trim();
-  const price = Number(String($('#mc-price')?.value || '').replace(/\s/g, '').replace(',', '.'));
   const currency = $('#mc-currency')?.value || 'DKK';
+  // Danske tal: "1.299" er tusind tohundrede..., "1.299,50" har decimaler. USD/GBP skrives "12.50".
+  const raw = String($('#mc-price')?.value || '').replace(/\s|kr\.?|dkk|sek|nok|eur|usd|gbp|[€$£]/gi, '').replace(/,-$/, '');
+  const price = /^\d[\d.,]*$/.test(raw) ? window.Market.parseAmount(raw, currency === 'USD' || currency === 'GBP' ? currency : 'DKK') : NaN;
   const source = String($('#mc-source')?.value || '').trim() || 'Manuel';
   const url = String($('#mc-url')?.value || '').trim();
   if (!title) { toast('Skriv en titel på sammenligningen.'); return; }
@@ -2156,7 +2199,6 @@ async function deepSearch() {
   deepSearching = true;
   const btn = $('#btn-deep-search');
   if (btn) { btn.disabled = true; btn.textContent = 'Søger dybt…'; }
-  const manual = (r.comps || []).filter((c) => c.manual);
   const all = [];
   const sources = {};
   try {
@@ -2182,6 +2224,8 @@ async function deepSearch() {
     }
     if (state.result !== r) return;
     // Manuelt tilføjede sammenligninger bevares og går med gennem dubletfilteret.
+    // De læses først nu, så også dem, der blev tilføjet under søgningen, kommer med.
+    const manual = (r.comps || []).filter((c) => c.manual);
     r.comps = window.Market.dedupComps([...manual, ...all]);
     r.sources = Object.keys(sources).length ? sources : null;
     r.deepQueries = queries;
