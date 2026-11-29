@@ -1177,7 +1177,11 @@ async function localAsk({ system, images, prompt, maxTokens, temperature }) {
 }
 
 const CONDITION_DA = { new: 'ny', 'like new': 'som ny', used: 'brugt', worn: 'slidt', broken: 'defekt' };
-const PRIVATE_FACT = /serial|s\/n|\bsn\b|serie\s*-?\s*n(?:r|ummer)|\bser\.?\s*no\b|mac\b|imei|password|adgangskode/i;
+// Fakta med serie-, IMEI- eller MAC-numre bruger de samme regler som tekstlæseren (ocr.js),
+// så "Lego Serie nr. 21", "Passer til Mac mini" og "WD Black SN 850X" bevares. Koder fjernes altid.
+const PRIVATE_WORDS = /password|passcode|adgangskode|kodeord|pin-?kode/i;
+const isPrivateFact = (f) => PRIVATE_WORDS.test(f) ||
+  (window.Ocr ? window.Ocr.isPrivate(f) : /serial|s\/n|\bsn\b|serie\s*-?\s*n(?:r|ummer)|\bser\.?\s*no\b|mac\b|imei/i.test(f));
 
 // Redder felterne ud af et svar, der er klippet over eller ikke er gyldig JSON.
 function salvageJson(text) {
@@ -1301,7 +1305,7 @@ function normalizeIdent(j, product) {
   const attrFacts = [['colour', 'Farve'], ['material', 'Materiale'], ['size', 'Størrelse'], ['other', '']]
     .map(([k, label]) => (attrs[k] ? (label ? `${label}: ${attrs[k]}` : String(attrs[k])) : '')).filter(Boolean);
   const facts = [...attrFacts, ...(Array.isArray(j.facts) ? j.facts : []).map(String), j.condition_notes ? `Synligt slid: ${j.condition_notes}` : '']
-    .filter((f) => f && !PRIVATE_FACT.test(f));
+    .filter((f) => f && !isPrivateFact(f));
   const model = String(j.model || '').trim();
   const searchEn = String(j.search_en || j.search_query || [j.brand, model].filter(Boolean).join(' ') || product).trim();
   return {
@@ -1400,9 +1404,9 @@ function listingNotes(ident, draft) {
 
 function groundedFacts(ident) {
   const facts = draftDetails(ident);
-  if (ident.observedColour && !PRIVATE_FACT.test(ident.observedColour)) facts.push('Farve på billederne: ' + ident.observedColour);
+  if (ident.observedColour && !isPrivateFact(ident.observedColour)) facts.push('Farve på billederne: ' + ident.observedColour);
   if (ident.observedWear && !/(?:virker|funktion|testet|garanti|medfølger|works?|tested|guarantee|included)/i.test(ident.observedWear) &&
-      !PRIVATE_FACT.test(ident.observedWear)) facts.push('Synligt på billederne: ' + ident.observedWear);
+      !isPrivateFact(ident.observedWear)) facts.push('Synligt på billederne: ' + ident.observedWear);
   return [...new Set([...facts, ...answeredFacts(ident)])];
 }
 
@@ -2014,7 +2018,9 @@ async function publish(sites) {
   if (!account.active || !r || publishing || !sites.length) return;
   const data = sites.map((pf) => ({ pf, site: window.Publishers.SITES[pf], d: publishData(pf) }));
   for (const { d } of data) {
-    const safety = window.SaleGuard.check({ ...r.ident, product: [r.name, d.title, d.description].join(' ') });
+    // Kun varens navn og overskrift: beskrivelser nævner ofte tilbehør ("medfølger pistol og lanse").
+    // AI'ens egen sikkerhedskategori (i r.ident) tjekkes stadig.
+    const safety = window.SaleGuard.check({ ...r.ident, product: [r.name, d.title].join(' ') });
     if (!safety.allowed) { toast(safety.message); return; }
   }
   // Feltvalidering før salgssiden åbnes: platformens egne krav til overskrift,

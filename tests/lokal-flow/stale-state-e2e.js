@@ -182,6 +182,24 @@ function phoneMock({ ident, listing, ebay, dba, ocr, confirmFirst }) {
     ok(kept.length === 6, 'alle seks manuelle priser er bevaret: ' + kept.length);
     ok(t.errors.length === 0, 'ingen JS-fejl: ' + t.errors.join(' | '));
     await t.ctx.close();
+
+    console.log('\n[S7] Tilbehør i beskrivelsen stopper ikke udgivelsen, et våben i overskriften gør');
+    t = await mk();
+    await addPhoto(t.page, photoA);
+    await t.page.click('#btn-run');
+    await t.page.waitForSelector('#btn-publish', { timeout: 15000 });
+    await t.page.click('.tabs button:has-text("DBA")');
+    await t.page.fill('#l-desc', 'Pæn og velholdt. Medfølger pistol og lanse fra den gamle højtryksrenser. Kan afhentes i Kolding.');
+    await t.page.click('#btn-publish');
+    await t.page.waitForFunction(() => window.__pub.length === 1, null, { timeout: 10000 }).catch(() => {});
+    ok(await t.page.evaluate(() => window.__pub.length) === 1, 'salgssiden åbnes, selv om beskrivelsen nævner "pistol og lanse"');
+    await t.page.waitForFunction(() => !publishing, null, { timeout: 10000 });
+    await t.page.fill('#l-title', 'Glock 17 pistol');
+    await t.page.click('#btn-publish');
+    await t.page.waitForTimeout(400);
+    ok(await t.page.evaluate(() => window.__pub.length) === 1, 'et våben i overskriften stopper stadig udgivelsen');
+    ok(t.errors.length === 0, 'ingen JS-fejl: ' + t.errors.join(' | '));
+    await t.ctx.close();
   } catch (e) {
     fail++; console.log('  ✗ FEJL: testen stoppede:', e.message);
   } finally {

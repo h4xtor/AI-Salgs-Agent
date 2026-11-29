@@ -76,6 +76,8 @@ const ok = (c, m) => { if (c) { pass++; console.log('  ✓', m); } else { fail++
   ok(JSON.stringify(acc) === '[true,false,false,false,true,true]', 'tilbehør "til/for" modellen tæller ikke som varen: ' + JSON.stringify(acc));
   const forSale = await p.evaluate(() => { const f = Market.makeMatcher({ model: 'NXT90' }); return ['Til salg: Emmaljunga NXT90', 'Barnevogn til salg Emmaljunga NXT90', 'Klar til brug Emmaljunga NXT90', 'For sale Emmaljunga NXT90', 'Regnslag til Emmaljunga NXT90', 'Kompatibel med Emmaljunga NXT90'].map(f); });
   ok(JSON.stringify(forSale) === '[true,true,true,true,false,false]', '"til salg"/"for sale" foran modellen er stadig varen: ' + JSON.stringify(forSale));
+  const salesTalk = await p.evaluate(() => { const f = Market.makeMatcher({ model: 'WH-1000XM4' }); return ['Perfect for travel Sony WH-1000XM4', 'Sælges til god pris WH-1000XM4', 'Brand new for 2024: Sony WH-1000XM4', 'Perfekt til rejsen Sony WH-1000XM4', 'Etui til Sony WH-1000XM4', 'Ear pads perfect for Sony WH-1000XM4'].map(f); });
+  ok(JSON.stringify(salesTalk) === '[true,true,true,true,false,false]', 'salgstekst ("perfect for travel", "til god pris", "for 2024") er ikke tilbehør: ' + JSON.stringify(salesTalk));
   const gulChallenge = await p.evaluate(() => Market.looksBlocked({ finalUrl: 'https://www.guloggratis.dk/kategori/q-Lego%20Challenge', title: 'Lego Challenge | GulogGratis' }, 'Lego Challenge'));
   ok(gulChallenge === false, 'GulogGratis-søgning på "Lego Challenge" er ikke en spærring');
   const year = await p.evaluate(() => { const f = Market.makeMatcher({ model: 'iPad 2020' }); return ['Apple iPad 2020 32GB', 'MacBook Air 2020', 'Samsung TV 2020'].map(f); });

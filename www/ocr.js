@@ -95,15 +95,31 @@
   }
 
   const lineText = (line) => String(line?.text ?? line ?? '').trim();
-  // Serie-, IMEI- og MAC-numre i alle almindelige stavemåder: "S/N", "SN:", "Serial No.",
-  // "Serienr.", "Serienummer", "Ser. No.", "IMEI1:", "MAC ID:". Efter etiketten skal der stå
-  // et kolon eller et langt nummer, så "WD Black SN 850X", "Serie nr. 21" og "Mac mini" bevares.
-  const PRIVATE_LABEL = /(?:^|\s)(?:(?:s\s*\/\s*n|serial(?:\s*(?:no|nr|number)\.?)?|serie\s*-?\s*n(?:r|ummer)\.?|ser\.?\s*no\.?|imei\s*\d?|mac\s*(?:id|address|adresse))(?=\s*[:#]|\s+(?=\S*\d)\S{5,})|sn(?=\s*[:#]|\s+(?=\S*\d)\S{8,})|mac(?=\s*[:#]))/i;
+  // Serie-, IMEI- og MAC-numre i alle almindelige stavemåder. Alt fra etiketten og frem fjernes.
+  // Der må stå tegnsætning foran ("(S/N: …)", "P/N:1;S/N:2"), men ikke et bogstav eller tal.
+  const NOT_AFTER_WORD = '(?<![a-z0-9])';
+  const DIGIT_TOKEN = (min) => `(?=\\S*\\d)\\S{${min},}`;
+  const MAC_VALUE = '(?:[0-9a-f]{2}[:-]?){5}[0-9a-f]{2}(?![0-9a-z])';
+  const PRIVATE_LABEL = new RegExp([
+    // Entydige etiketter ("S/N", "Serial No", "Serienummer", "Ser. No.", "IMEI", "MEID", "MAC-adresse"): altid privat.
+    `${NOT_AFTER_WORD}(?:s\\s*\\/\\s*n|serial\\s*(?:no|nr|number|nummer)\\.?|serie\\s*-?\\s*nummer|ser\\.?\\s*no\\.?|imei(?:\\s*\\d)?|meid|mac[\\s-]*(?:id|address|adresse|addr)\\.?)(?![a-zæøå])`,
+    // Tvetydige etiketter kun med kolon eller et nummer, der ligner et serienummer,
+    // så "USB Serial adapter", "Lego Serie nr. 21", "WD Black SN 850X", "Siemens SN 23HI60CE" og "Mac mini" bevares.
+    `${NOT_AFTER_WORD}serial(?=\\s*[:#]|\\s+${DIGIT_TOKEN(5)})`,
+    `${NOT_AFTER_WORD}serie\\s*-?\\s*nr\\.?(?=\\s*[:#]|\\s+${DIGIT_TOKEN(5)})`,
+    `${NOT_AFTER_WORD}sn(?=\\s*[:#]|\\s+\\d{6,}(?![a-z])|\\s+${DIGIT_TOKEN(10)}|\\s+\\d{3,}(?:[\\s-]\\d{3,})+)`,
+    `${NOT_AFTER_WORD}mac(?=\\s*[:#]|\\s+${MAC_VALUE})`,
+    // Selve numrene, også uden etiket: MAC-adresser med skilletegn og 15-cifrede IMEI-numre.
+    `${NOT_AFTER_WORD}(?:[0-9a-f]{2}[:-]){5}[0-9a-f]{2}(?![0-9a-z])`,
+    '(?<!\\d)\\d{15}(?!\\d)',
+  ].join('|'), 'i');
   function publicText(line) {
     const text = lineText(line);
     const suffix = text.search(PRIVATE_LABEL);
     return suffix < 0 ? text : text.slice(0, suffix).trimEnd();
   }
+  /** Indeholder teksten et serie-, IMEI- eller MAC-nummer (samme regler som tekstlæseren)? */
+  const isPrivate = (text) => PRIVATE_LABEL.test(String(text || ''));
 
   const modelKey = (value) => value.toUpperCase().replace(/[‐‑‒–—−]/g, '-').replace(/\s+/g, '');
   const sameValue = (field, value) => field === 'brand'
@@ -317,7 +333,8 @@
     }
     const lines = ocr.lines || [];
     const byImage = {};
-    lines.forEach((l) => { byImage[l.img] = (byImage[l.img] ? byImage[l.img] + '\n' : '') + l.text; });
+    // Gemmes i historikken: kun den offentlige tekst, aldrig serie-, IMEI- eller MAC-numre.
+    lines.forEach((l) => { byImage[l.img] = (byImage[l.img] ? byImage[l.img] + '\n' : '') + publicText(l); });
     ident.ocr = { engine: ocr.engine || '', ms: ocr.ms || 0, lineCount: lines.length, text: evidence(lines, 600), byImage, imageCount: ocr.imageCount || 0 };
     const labels = modelLabels(lines);
     const distinct = new Set(labels.map(({ value }) => modelKey(value)));
@@ -373,7 +390,7 @@
     return ident;
   }
 
-  const api = { norm, canon, lev, exactBounded, findCode, modelFromLabels, flatten, evidence, labelFacts, labelScore, labelRegion, verify };
+  const api = { norm, canon, lev, exactBounded, findCode, modelFromLabels, flatten, evidence, labelFacts, labelScore, labelRegion, verify, isPrivate };
   if (typeof module !== 'undefined' && module.exports) module.exports = api;
   root.Ocr = api;
 })(typeof window !== 'undefined' ? window : globalThis);

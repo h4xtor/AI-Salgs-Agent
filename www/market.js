@@ -167,11 +167,14 @@
   const modelVariants = (model) => modelPatterns(model).map(String);
 
   // "Skuffer til Pax garderobe", "Ear pads for WH-1000XM4": tilbehør TIL varen, ikke varen selv.
-  // Kun de sidste ord lige før varen tæller, og "til salg"/"for sale"/"klar til brug" er ikke tilbehør.
+  // Kun de sidste ord lige før varen tæller. Salgstekst ("til salg", "for sale", "klar til brug",
+  // "til god pris", "for 2024", "perfect for travel") er ikke tilbehør. "Perfect for Sony …" er stadig
+  // tilbehør, fordi ordet efter "for" står lige foran varen.
+  const SALES_TALK = / (?:til salg|for sale|til brug|til afhentning|til (?:god|fast|billig|rimelig|halv) pris|for (?:19|20)\d\d|(?:perfect|perfekt|great|ideal|ideel|good|super) (?:for|til) [a-zæøå0-9]+(?= [a-zæøå0-9]))(?= )/g;
   const ACCESSORY_WORDS = new Set(['til', 'for', 'fits', 'passer', 'compatible', 'kompatibel', 'kompatible']);
   const flat = (s) => ' ' + String(s).toLowerCase().replace(/[^a-z0-9æøåäö]+/g, ' ') + ' ';
   function accessoryBefore(prefix) {
-    const t = flat(prefix).replace(/ (?:til salg|for sale|til brug|til afhentning)(?= )/g, ' ');
+    const t = flat(prefix).replace(SALES_TALK, ' ');
     return t.trim().split(' ').filter(Boolean).slice(-3).some((w) => ACCESSORY_WORDS.has(w));
   }
 
