@@ -382,8 +382,13 @@ async function identify(images, ocr) {
   return ident;
 }
 
-function targetCondition(ident) {
-  const s = (state.stand || ident.stand_gaet || '').toLowerCase();
+function targetCondition(ident, stand = state.stand) {
+  const s = (stand || ident.stand_gaet || '').toLowerCase();
+  if (Market.isChair(ident)) {
+    if (s.startsWith('defekt')) return 'defekt';
+    if (s.startsWith('som ny')) return 'som ny';
+    if (s.startsWith('brugt, slidt') || s === 'slidt') return 'slidt';
+  }
   return s.startsWith('ny') || s.startsWith('som ny') ? 'ny' : 'brugt';
 }
 
@@ -394,14 +399,14 @@ async function research(ident, allowVisual) {
   const field = (value, length) => String(value || '').trim().slice(0, length);
   const input = {
     brand: field(ident.maerke, 80), model: field(ident.model, 80), itemType: field(ident.itemType, 40),
-    variant: field(ident.color, 80), product: field(ident.product || ident.vare, 100), size: field(ident.size, 32),
+    variant: field(ident.color, 80), product: field(ident.product || ident.vare, 100), size: field(ident.details?.size || ident.size, 32),
   };
   let note = '';
   let visual = [];
   if (allowVisual && state.photos.length) {
     try {
       const result = await account.request('/v1/listings/visual', { ...input, image: state.photos[0].dataUrl, consent: true });
-      visual = result.comps;
+      visual = result.comps.map((c) => ({ ...c, priceEvidence: 'visual-match' }));
       if (ident.fieldSource?.model === 'label' || ident.fieldSource?.model === 'user') {
         const localFacts = [state.notes, ...(ident.data || []), ...Object.values(ident.answers || {})].join(' ');
         ident.webSpecs = (result.specs || []).filter(({ name }) => {
@@ -420,11 +425,11 @@ async function research(ident, allowVisual) {
     }
   }
   try {
-    const query = field(ident.searchQuery || ident.vare, 100);
+    const query = field((!ident.customSearch?.searchQuery && Market.chairQuery(ident, 'de')) || ident.searchQuery || ident.vare, 100);
     const { comps } = await account.request('/v1/listings/prices', { ...input, query });
     const seen = new Set(comps.map((c) => c.id));
     const imageMatches = new Map(visual.map((c) => [c.id, c]));
-    return { comps: [...comps.map((c) => ({ ...c, visual: imageMatches.has(c.id), google: imageMatches.get(c.id)?.google })), ...visual.filter((c) => !seen.has(c.id))], note };
+    return { comps: [...comps.map((c) => ({ ...c, priceEvidence: 'market-api', visual: imageMatches.has(c.id), google: imageMatches.get(c.id)?.google })), ...visual.filter((c) => !seen.has(c.id))], note };
   } catch (e) {
     if (e.status === 401) throw e;
     if (allowVisual) return { comps: visual, note: note + ' Prisopslaget kunne ikke gennemføres.' };
@@ -438,7 +443,8 @@ async function researchWithoutServer(ident) {
   const ai = localAi();
   if (ai && ai.fetchPage) {
     const fetchPage = (url) => ai.fetchPage({ url, timeoutMs: 25000, settleMs: 1500 });
-    const r = await window.Market.research(ident, fetchPage);
+    const query = (key, lang) => (!ident.customSearch?.[key] && Market.chairQuery(ident, lang)) || ident[key];
+    const r = await Market.research({ ...ident, searchQuery: query('searchQuery', 'en'), searchQueryDa: query('searchQueryDa', 'da') }, fetchPage);
     const anyOk = Object.values(r.sources).some((src) => src.ok);
     if (!anyOk) throw new ApiError('scrape', 'Ingen af søgesiderne kunne læses: ' + Object.entries(r.sources).map(([k, v]) => `${({ ebay: 'eBay', dba: 'DBA', gul: 'GulogGratis' })[k] || k}: ${v.error}`).join(', '));
     const comps = r.comps.map((c) => ({ ...c, match: ident.model ? 'model' : 'similar', id: c.url || c.titel }));
@@ -465,12 +471,12 @@ Hvis du intet finder, svar {"comps":[],"nypris":null,"note":"hvad du ledte efter
   const comps = (Array.isArray(j.comps) ? j.comps : [])
     .map((c) => ({
       kilde: String(c.kilde || ''), titel: String(c.titel || ''), pris: Number(c.pris),
-      valuta: String(c.valuta || '').toUpperCase(), url: /^https:\/\//.test(c.url || '') ? c.url : '',
+      valuta: String(c.valuta || '').toUpperCase(), priceEvidence: 'ai-summary', url: /^https:\/\//.test(c.url || '') ? c.url : '',
       type: c.type === 'solgt' ? 'solgt' : 'udbudt', stand: c.stand === 'ny' ? 'ny' : 'brugt',
     }))
     .filter((c) => Number.isFinite(c.pris) && c.pris > 0)
     .map((c) => ({ ...c, match: ident.model ? 'model' : 'similar', id: c.url || c.titel }));
-  return { comps, nypris: j.nypris && Number(j.nypris.pris) > 0 ? j.nypris : null, note: String(j.note || '') };
+  return { comps, nypris: !Market.isChair(ident) && j.nypris && Number(j.nypris.pris) > 0 ? j.nypris : null, note: String(j.note || '') };
 }
 
 async function checkImages(images) {
@@ -605,6 +611,37 @@ function computeStats(comps, target) {
   return { n: vals.length, median, mean, q1: quantile(vals, 0.25), q3: quantile(vals, 0.75), min: vals[0], max: vals[vals.length - 1], usedSold: pool === sold };
 }
 
+function assessPrice(ident, comps, target) {
+  if (Market.isChair(ident)) {
+    const { pool, reason, count } = Market.pricePool(ident, comps, target, settings.rates);
+    return { stats: computeStats(pool, target), priceCheck: { reason, count } };
+  }
+  const exact = comps.filter((c) => !c.sandbox && (c.match === 'model' || !c.match));
+  const similar = comps.filter((c) => !c.sandbox && c.match === 'similar' && c.stand === target);
+  return { stats: computeStats(ident.model ? exact : similar.length >= 3 ? similar : [], target), priceCheck: null };
+}
+
+function reassessPrice(result) {
+  const previous = result.stats ? niceDkk(strategyPrice(result.stats, result.strategy)) : 0;
+  const followsSuggestion = result.priceChoice === 'suggested' ||
+    (!result.priceChoice && (!result.priceDkk || result.priceDkk === previous));
+  Object.assign(result, assessPrice(result.ident, result.comps || [], result.target));
+  if (result.priceCheck && followsSuggestion) {
+    result.priceDkk = result.stats ? niceDkk(strategyPrice(result.stats, result.strategy)) : 0;
+    result.priceChoice = 'suggested';
+  }
+}
+
+function checkSavedPrice(result) {
+  if (result.priceCheck || !result.ident || !Market.isChair(result.ident)) return false;
+  if (!Array.isArray(result.comps)) return false;
+  const savedPrice = result.priceDkk;
+  result.target = targetCondition(result.ident, result.stand);
+  reassessPrice(result);
+  if (savedPrice > 0 && savedPrice !== result.priceDkk) result.previousPriceDkk = savedPrice;
+  return true;
+}
+
 function niceDkk(v) {
   const step = v < 200 ? 5 : v < 1000 ? 10 : v < 5000 ? 50 : 100;
   return Math.max(step, Math.round(v / step) * step);
@@ -648,6 +685,7 @@ function onLogin(id) {
   storagePrefix = legacyOwner === id ? '' : id + '.';
   settings = mergeDeep(DEFAULTS, LS.get('sr.settings', {}));
   history = LS.get('sr.history', []);
+  if (Array.isArray(history) && history.map((item) => item && checkSavedPrice(item)).some(Boolean)) saveHistory();
   const savedDraft = LS.get('sr.draft', []) || [];
   state.photos = Array.isArray(savedDraft) ? savedDraft : Array.isArray(savedDraft.photos) ? savedDraft.photos : [];
   draftRevision = Number.isSafeInteger(savedDraft.revision) ? savedDraft.revision : 0;
@@ -836,7 +874,7 @@ function viewHome() {
       h('div', { class: 'field' },
         h('label', { for: 'f-notes' }, 'Noter til annoncen'),
         h('input', { type: 'text', id: 'f-notes', value: state.notes, placeholder: 'Fx: følger med strømkabel, aldrig brugt', oninput: (e) => { state.notes = e.target.value; saveDraftForm(); } })),
-      visualChoice('home-visual'),
+      ...(account.server ? [visualChoice('home-visual')] : []),
       h('button', { class: 'btn go', id: 'btn-run', onclick: runPipeline, disabled: needsKey }, 'Lav annonce'));
   }
   out.push(body);
@@ -857,6 +895,7 @@ function viewHome() {
 function openHistory(id) {
   const it = history.find((x) => x.id === id);
   if (!it) return;
+  if (checkSavedPrice(it)) persistResult(it);
   state.result = it;
   state.tab = Object.keys(it.listings || {})[0] || 'ebay';
   go('result');
@@ -947,9 +986,7 @@ function setStep(key, value) {
 function buildResult(ident, rs, ls, extra) {
   const comps = rs.status === 'fulfilled' ? rs.value.comps : [];
   const target = targetCondition(ident);
-  const exact = comps.filter((c) => !c.sandbox && (c.match === 'model' || !c.match));
-  const similar = comps.filter((c) => !c.sandbox && c.match === 'similar' && c.stand === target);
-  const stats = computeStats(ident.model ? exact : similar.length >= 3 ? similar : [], target);
+  const { stats, priceCheck } = assessPrice(ident, comps, target);
   const strategy = settings.strategy;
   const priceDkk = stats ? niceDkk(strategyPrice(stats, strategy)) : 0;
   return {
@@ -961,7 +998,8 @@ function buildResult(ident, rs, ls, extra) {
     stand: state.stand,
     notes: state.notes,
     shipping: settings.shipping,
-    ident, target, comps, stats, strategy, priceDkk,
+    ident, target, comps, stats, priceCheck, strategy, priceDkk,
+    priceChoice: 'suggested',
     listingEdits: {},
     nypris: rs.status === 'fulfilled' ? (rs.value.nypris || null) : null,
     note: rs.status === 'fulfilled' ? (rs.value.note || '') : '',
@@ -1273,10 +1311,13 @@ function normalizeIdent(j, product) {
     .filter((f) => f && !PRIVATE_FACT.test(f));
   const model = String(j.model || '').trim();
   const searchEn = String(j.search_en || j.search_query || [j.brand, model].filter(Boolean).join(' ') || product).trim();
+  const vare = String(j.product_da || product || model).trim();
+  const proposedType = String(j.item_type || 'other').toLowerCase();
+  const itemType = proposedType === 'other' && Market.isChair({ vare, product, typeDa: j.product_type_da }) ? 'furniture' : proposedType;
   return {
-    vare: String(j.product_da || product || model).trim(),
+    vare,
     product: product || model,
-    itemType: String(j.item_type || 'other').toLowerCase(),
+    itemType,
     listingAllowed: j.listing_allowed !== false,
     safetyCategory: String(j.safety_category || 'none'),
     typeDa: cleanVal(j.product_type_da),
@@ -1292,7 +1333,7 @@ function normalizeIdent(j, product) {
     data: [...new Set(facts)].slice(0, 12),
     labelText: String(j.label_text || '').slice(0, 1500),
     modelOnLabel: !!model && !!j.label_text && (String(j.label_text).toLowerCase().replace(/[^a-z0-9]/g, '').includes(model.toLowerCase().replace(/[^a-z0-9]/g, ''))),
-    weightKg: (Number(j.weight_kg) > 0 && Number(j.weight_kg) < 500) ? Number(j.weight_kg) : (TYPE_WEIGHT[String(j.item_type || 'other').toLowerCase()] ?? 2),
+    weightKg: (Number(j.weight_kg) > 0 && Number(j.weight_kg) < 500) ? Number(j.weight_kg) : (TYPE_WEIGHT[itemType] ?? 2),
     searchQuery: searchEn,
     searchQueryDa: String(j.search_da || j.product_da || searchEn).trim(),
     missing: window.SaleGuard.cleanFacts((Array.isArray(j.missing) ? j.missing : []).map(String).filter(Boolean), j.item_type).slice(0, 3),
@@ -1740,8 +1781,9 @@ function viewError() {
 }
 
 /* ---------- resultat ---------- */
-function setPrice(dkk, { tick = true } = {}) {
+function setPrice(dkk, { tick = true, suggested = false } = {}) {
   const r = state.result;
+  r.priceChoice = suggested ? 'suggested' : 'manual';
   r.priceDkk = Math.max(0, Math.round(dkk));
   const input = $('#price-input');
   if (input && document.activeElement !== input) input.value = r.priceDkk || '';
@@ -1827,7 +1869,7 @@ function viewResult() {
     h('div', { class: 'tag' },
       h('span', { class: 'tag-hole' }),
       h('div', { class: 'tag-shape' },
-        h('div', { class: 'tag-body' }, h('div', { class: 'tag-label' }, 'Sælg til'),
+        h('div', { class: 'tag-body' }, h('div', { class: 'tag-label' }, r.priceCheck?.reason ? 'Din pris' : 'Sælg til'),
           h('div', { class: 'tag-price' }, priceInput, h('span', { class: 'tag-cur' }, 'kr.'))))),
     h('div', { class: 'seg', role: 'group', 'aria-label': 'Prisstrategi' },
       Object.entries(STRATEGIES).map(([k, s]) => h('button', {
@@ -1835,7 +1877,7 @@ function viewResult() {
         'aria-pressed': String(r.strategy === k),
         onclick: () => {
           r.strategy = k;
-          if (r.stats) setPrice(niceDkk(strategyPrice(r.stats, k)));
+          if (r.stats) setPrice(niceDkk(strategyPrice(r.stats, k)), { suggested: true });
           else persistResult(r);
           for (const b of document.querySelectorAll('.seg button')) b.setAttribute('aria-pressed', String(b.dataset.strategy === k));
         },
@@ -1852,12 +1894,21 @@ function viewResult() {
       ` · fra ${fmt(s.min)} til ${fmt(s.max)} kr.`));
     if (s.n < 3) out.push(h('div', { class: 'notice warn', style: 'margin-top:10px' }, h('strong', {}, 'Få sammenligninger'), 'Prisen er et groft bud. Tjek listen herunder, før du bruger den.'));
   } else {
-    out.push(h('div', { class: 'notice warn' }, h('strong', {}, r.comps.length ? 'Skriv din egen pris' : 'Ingen priser fundet'),
-      r.errors?.research || r.note || 'Skriv din egen pris på skiltet.'));
+    const check = r.priceCheck;
+    const explanation = check?.reason === 'damaged'
+      ? 'Stole med skader prissættes individuelt.'
+      : check?.reason === 'spread'
+      ? 'Priserne på de sammenlignelige annoncer ligger for langt fra hinanden.'
+      : check?.reason === 'few'
+        ? `Fandt ${check.count} af de mindst 3 annoncer, der skal til. Vi sammenligner hele stole i samme stand.`
+        : '';
+    out.push(h('div', { class: 'notice warn' }, h('strong', {}, check ? 'Intet sikkert prisforslag' : r.comps.length ? 'Skriv din egen pris' : 'Ingen priser fundet'),
+      r.errors?.research || (explanation ? explanation + ' Du kan skrive din egen pris.' : r.note || 'Skriv din egen pris på skiltet.')));
+    if (r.previousPriceDkk && !r.priceDkk) out.push(h('p', { class: 'hint' }, `Tidligere automatisk forslag: ${fmt(r.previousPriceDkk)} kr.`));
   }
   if (r.sources) {
     const names = { ebay: 'eBay', dba: 'DBA', gul: 'GulogGratis' };
-    out.push(h('p', { class: 'stats' }, Object.entries(r.sources).map(([k, v]) => v.ok ? `${names[k] || k}: ${v.matched} af ${v.found} annoncer ${r.ident.model ? "var samme model" : "lignede din vare"}` : `${names[k] || k}: ${v.error}`).join(' · ') + '.'));
+    out.push(h('p', { class: 'stats' }, Object.entries(r.sources).map(([k, v]) => v.ok ? `${names[k] || k}: ${v.matched} af ${v.found} annoncer matchede søgningen` : `${names[k] || k}: ${v.error}`).join(' · ') + '.'));
   }
   if (r.priceKind === 'udbudt' && r.comps.length) {
     const checkedEbay = r.comps.every((c) => c.kilde === 'eBay DE' && c.checkedAt);
@@ -1882,7 +1933,8 @@ function viewResult() {
         return h('li', { class: 'comp' },
           h('span', { class: 'comp-title' }, c.url ? h('a', { href: c.url, target: '_blank', rel: 'noopener' }, c.titel || c.kilde) : (c.titel || c.kilde)),
           h('span', { class: 'comp-price' }, `${fmt(c.pris)} ${c.valuta}`),
-          h('span', { class: 'comp-meta' }, [c.kilde, c.type, c.stand,
+          h('span', { class: 'comp-meta' }, [c.kilde, c.type, r.priceCheck ? (c.listedCondition ?? c.stand) || 'stand ukendt' : c.stand,
+            c.priceEvidence === 'ai-summary' && r.priceCheck ? 'AI-fund · tjek annoncen' : '',
             c.manual ? 'Manuelt tilføjet' : '',
             c.google ? 'Google fandt billedet' : c.match === 'visual' || c.visual ? 'Billedmatch' : c.match === 'similar' ? 'Lignende vare' : '',
             c.checkedAt ? 'Tjekket ' + new Date(c.checkedAt).toLocaleDateString('da-DK') : '',
@@ -1891,7 +1943,8 @@ function viewResult() {
   }
   out.push(h('details', { class: 'comps', id: 'manual-comp' },
     h('summary', {}, 'Tilføj sammenligning fra en anden side'),
-    h('p', { class: 'hint', style: 'padding:0 16px' }, 'Find varen på en salgsside via søge-linksene nedenfor (fx Tradera eller Vinted), og indtast det, du ser. Din indtastning tæller med i prislejet og markeres som manuel.'),
+    h('p', { class: 'hint', style: 'padding:0 16px' }, 'Find varen på en salgsside via søge-linksene nedenfor (fx Tradera eller Vinted), og indtast det, du ser. ' +
+      (r.priceCheck ? 'Din indtastning markeres som manuel.' : 'Din indtastning tæller med i prislejet og markeres som manuel.')),
     h('div', { style: 'padding:0 16px 12px;display:grid;gap:8px' },
       h('div', { class: 'field' }, h('label', { for: 'mc-title' }, 'Titel'), h('input', { type: 'text', id: 'mc-title', placeholder: 'Fx: IKEA kontorstol sort' })),
       h('div', { class: 'field' }, h('label', { for: 'mc-price' }, 'Pris'), h('input', { type: 'text', id: 'mc-price', inputmode: 'decimal', placeholder: 'Fx: 250' })),
@@ -2083,6 +2136,10 @@ function listingPanel(pf) {
 }
 
 let refreshingPrices = false;
+
+function mergePriceComparisons(result, manual, fetched) {
+  return result.priceCheck ? [...Market.dedupComps(fetched), ...manual] : Market.dedupComps([...manual, ...fetched]);
+}
 // Henter aktuelle markedspriser for samme vare uden at identificere den igen.
 // Sælgerens valgte pris, strategi og redigerede annoncetekst bevares; de nye
 // sammenligninger vises, og strategiknapperne kan anvende det nye prisleje.
@@ -2096,13 +2153,11 @@ async function refreshPrices() {
     if (state.result !== r) return;
     // Manuelt tilføjede sammenligninger må ikke forsvinde ved opdatering.
     const manual = (r.comps || []).filter((c) => c.manual);
-    r.comps = window.Market.dedupComps([...manual, ...rs.comps]);
+    r.comps = mergePriceComparisons(r, manual, rs.comps);
     r.sources = rs.sources || null;
     r.note = rs.note || '';
     r.nypris = rs.nypris || null;
-    const exact = r.comps.filter((c) => !c.sandbox && (c.match === 'model' || !c.match));
-    const similar = r.comps.filter((c) => !c.sandbox && c.match === 'similar' && c.stand === r.target);
-    r.stats = computeStats(r.ident.model ? exact : similar.length >= 3 ? similar : [], r.target);
+    reassessPrice(r);
     r.errors ||= {};
     r.errors.research = '';
     persistResult(r);
@@ -2116,7 +2171,7 @@ async function refreshPrices() {
 // Manuel sammenligning: brugeren indtaster en pris, de selv har set på en anden
 // salgsside (fx Tradera/Vinted, hvor automatisk søgning ikke er tilladt).
 // Indtastningen er brugerens eget udsagn, markeres "Manuelt tilføjet" og tæller
-// med i prislejet på samme vilkår som andre sammenligninger.
+// med i prislejet for varetyper, der kan bruge manuelt indtastede priser.
 function addManualComp() {
   const r = state.result;
   if (!r) return;
@@ -2136,12 +2191,10 @@ function addManualComp() {
     stand: r.target, type: 'udbudt',
     match: r.ident.model ? 'model' : 'similar', manual: true, id: 'manual-' + Date.now(),
   });
-  const exact = r.comps.filter((c) => !c.sandbox && (c.match === 'model' || !c.match));
-  const similar = r.comps.filter((c) => !c.sandbox && c.match === 'similar' && c.stand === r.target);
-  r.stats = computeStats(r.ident.model ? exact : similar.length >= 3 ? similar : [], r.target);
+  reassessPrice(r);
   persistResult(r);
   render();
-  toast('Sammenligning tilføjet – prislejet er opdateret');
+  toast(r.priceCheck ? 'Manuel sammenligning tilføjet' : 'Sammenligning tilføjet – prislejet er opdateret');
 }
 
 // Dyb søgning: flere søgeords-varianter på tværs af alle kilder, runde for runde.
@@ -2165,7 +2218,7 @@ async function deepSearch() {
     for (let i = 0; i < queries.length; i++) {
       if (state.result !== r) return;
       toast(`Dyb søgning ${i + 1}/${queries.length}: "${queries[i]}" – tag god tid…`);
-      const variant = { ...r.ident, searchQuery: queries[i], searchQueryDa: queries[i] };
+      const variant = { ...r.ident, searchQuery: queries[i], searchQueryDa: queries[i], customSearch: { searchQuery: true, searchQueryDa: true } };
       let rs;
       if (usePhone) {
         const fetched = await window.Market.research(variant, (url) => ai.fetchPage({ url, timeoutMs: 35000, settleMs: 2500 }));
@@ -2182,12 +2235,10 @@ async function deepSearch() {
     }
     if (state.result !== r) return;
     // Manuelt tilføjede sammenligninger bevares og går med gennem dubletfilteret.
-    r.comps = window.Market.dedupComps([...manual, ...all]);
+    r.comps = mergePriceComparisons(r, manual, all);
     r.sources = Object.keys(sources).length ? sources : null;
     r.deepQueries = queries;
-    const exact = r.comps.filter((c) => !c.sandbox && (c.match === 'model' || !c.match));
-    const similar = r.comps.filter((c) => !c.sandbox && c.match === 'similar' && c.stand === r.target);
-    r.stats = computeStats(r.ident.model ? exact : similar.length >= 3 ? similar : [], r.target);
+    reassessPrice(r);
     r.errors ||= {};
     r.errors.research = '';
     persistResult(r);

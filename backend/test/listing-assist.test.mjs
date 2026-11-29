@@ -28,6 +28,15 @@ test('price evidence rejects lookalike model numbers, bogus URLs, auctions and d
   assert.ok(Date.parse(match.checkedAt));
 });
 
+test('text furniture search keeps matching chairs after earlier accessory hits', () => {
+  const parts = Array.from({ length: 12 }, (_, i) => fixedItem(String(123456789100 + i), 'Secretlab Titan Evo Gamingstuhl Kissen'));
+  const chairs = [fixedItem('123456789001', 'Secretlab Titan Evo Gamingstuhl'),
+    fixedItem('123456789002', 'Secret Lab Titan Evo Gamingstuhl')];
+  const input = { brand: 'SECRET LAB', model: 'TITAN EVO', product: 'Gamingstuhl', itemType: 'furniture' };
+  const results = listingComparables([...parts, ...chairs], input, 'text');
+  assert.deepEqual(results.slice(-2).map((c) => c.id), ['123456789001', '123456789002']);
+});
+
 test('visual hits require corroboration and stay distinct from model matches', () => {
   const items = [
     fixedItem('123456789001', 'Nike rote Sneaker'),
