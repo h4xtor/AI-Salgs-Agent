@@ -1513,11 +1513,15 @@ async function runLocalPriceAndWrite(allowVisual = false, id) {
   }
   go('working');
   try {
-    setStep('price', 'active');
-    const rs = (await Promise.allSettled([research(ident, allowVisual)]))[0];
+    // The local-only pilot never runs legacy unattended marketplace requests.
+    // A configured backend retains its separate previously existing workflow.
+    setStep('price', account.server ? 'active' : 'skipped');
+    const rs = account.server ? (await Promise.allSettled([research(ident, allowVisual)]))[0] : {
+      status: 'fulfilled', value: { comps: [], note: 'Intet prisopslag er startet. Brug søgelinkene, eller skriv din egen pris.' },
+    };
     if (id !== runId) return;
     if (rs.status === 'rejected' && rs.reason.kind === 'restricted') throw rs.reason;
-    setStep('price', rs.status === 'fulfilled' ? 'done' : 'failed');
+    if (account.server) setStep('price', rs.status === 'fulfilled' ? 'done' : 'failed');
     setStep('write', 'active');
     const seen = rs.status === 'fulfilled' ? rs.value.comps.slice(0, 6).map((c) => c.titel) : [];
     const ls = (await Promise.allSettled([writeListingsLocal(ident, state, seen)]))[0];
@@ -1652,7 +1656,7 @@ function viewConfirm() {
         ident.soegeord = [ident.searchQuery, ident.searchQueryDa].filter(Boolean); // sky-prissøgningen bruger de godkendte søgeord
         const allowVisual = !!$('#c-visual')?.checked;
         if (isLocal()) runLocalPriceAndWrite(allowVisual); else { state.pendingIdent = null; runCloudContinue(ident, undefined, allowVisual); }
-      } }, 'Find pris og skriv annonce')),
+      } }, isLocal() && !account.server ? 'Skriv annonce på telefonen' : 'Find pris og skriv annonce')),
   ];
 }
 
@@ -1668,9 +1672,11 @@ function viewModel(intro = false) {
       h('strong', {}, 'Din AI kører på telefonen'),
       'Den lokale AI genkender varen, læser mærkater og skriver annoncen på din telefon. Dine fotos og kladder gemmes på telefonen.',
       h('p', {}, 'Vælg én af de to gratis modeller nedenfor. Du henter den én gang, gerne på Wi-Fi. Derefter er den klar uden abonnement eller AI-nøgle.')),
-      h('p', { class: 'hint' }, 'Prisopslag bruger nettet og sender oplysninger om varen, fx mærke og model. Når du vælger at lave et opslag på en salgsside, kan siden modtage annoncetekst og billeder til kladden. Du gør selv annoncen offentlig ved at trykke Udgiv på salgssiden.'));
+      h('p', { class: 'hint' }, (account.server ? 'Prisopslag bruger nettet og sender oplysninger om varen. ' :
+        'Prisopslag bruger nettet, men den lokale kladde starter ikke et opslag. Når du selv åbner et søgelink, får salgssiden kun søgeordene. ') +
+        'Hvis du opretter et opslag, så log ind direkte på salgssiden. Salgsassistent beder ikke om din adgangskode til salgssiden. Siden kan modtage annoncetekst og billeder til kladden. Du gør selv annoncen offentlig ved at trykke Udgiv på salgssiden.'));
     if (account.server || !isLocal()) {
-      body.append(h('p', { class: 'hint' }, 'Sky-AI og frivillig billedsøgning kan sende varefotos til den valgte tjeneste. Hvis din konto kræver billedkontrol, får du besked, før billederne sendes.'));
+      body.append(h('p', { class: 'hint' }, 'Hvis du vælger Sky-AI eller frivillig billedsøgning, kan varefotos blive sendt til den valgte tjeneste. Hvis din konto kræver billedkontrol, får du besked, før billederne sendes.'));
     }
   } else {
     body.append(h('div', { class: 'notice' },
@@ -1779,6 +1785,12 @@ function stepPrice(direction) {
   setPrice(Math.max(0, v + direction * step));
 }
 
+function localMarketQuery(ident) {
+  const part = (value) => String(value || '').trim().replace(/\s+/gu, ' ');
+  const query = [ident.maerke, ident.model, ident.typeDa || ident.product, ident.size].map(part).filter(Boolean).join(' ');
+  return query.length <= 100 && /^[\p{L}\p{M}\p{N}\s.,+()'’/\-]+$/u.test(query) ? query : '';
+}
+
 function viewResult() {
   const r = state.result;
   const out = [
@@ -1800,9 +1812,9 @@ function viewResult() {
       state.notes = r.notes || '';
       state.visualRequested = false;
       go('confirm');
-    } }, 'Forkert vare? Ret og søg igen'));
+    } }, isLocal() && !account.server ? 'Forkert vare? Ret oplysningerne' : 'Forkert vare? Ret og søg igen'));
   }
-  if (!r.ident.model) out.push(h('p', { class: 'hint', style: 'margin-top:10px' }, 'Intet modelnummer fundet. Robotten søger efter lignende varer ud fra mærke og type. Tjek pris og detaljer før udgivelse.'));
+  if (!r.ident.model) out.push(h('p', { class: 'hint', style: 'margin-top:10px' }, 'Intet modelnummer fundet. Sammenlign varer med samme mærke og type. Tjek pris og detaljer før udgivelse.'));
 
   if (r.ident.sikkerhed && r.ident.sikkerhed < 0.6) {
     out.push(h('div', { class: 'notice warn', style: 'margin-top:12px' },
@@ -1901,17 +1913,21 @@ function viewResult() {
       h('button', { class: 'btn quiet small', id: 'btn-add-comp', onclick: addManualComp }, 'Tilføj sammenligning'))));
   // Manuelle søge-links på tværs af platforme (brugerstyret handoff). Virker også
   // når appen ikke kunne hente priser, og respekterer at brugeren selv søger/loger ind.
-  const manualQueryDa = r.ident.searchQueryDa || r.name;
-  const manualQuery = r.ident.searchQuery || r.name;
+  const localHandoff = isLocal() && !account.server;
+  const manualQuery = localHandoff ? localMarketQuery(r.ident) : r.ident.searchQuery || r.name;
+  const manualQueryDa = localHandoff ? manualQuery : r.ident.searchQueryDa || r.name;
   const manualLinks = [
     ['DBA', 'https://www.dba.dk/recommerce/forsale/search?q=' + encodeURIComponent(manualQueryDa), manualQueryDa],
     ['GulogGratis', 'https://www.guloggratis.dk/kategori/q-' + encodeURIComponent(manualQueryDa), manualQueryDa],
     ['eBay', 'https://www.ebay.com/sch/i.html?_nkw=' + encodeURIComponent(manualQuery), manualQuery],
     ['Tradera', 'https://www.tradera.com/search?q=' + encodeURIComponent(manualQuery), manualQuery],
+    ...(localHandoff ? [['Vinted', 'https://www.vinted.dk/catalog?search_text=' + encodeURIComponent(manualQuery), manualQuery]] : []),
   ].filter(([, , q]) => q);
-  if (manualLinks.length) out.push(h('div', { class: 'row', style: 'flex-wrap:wrap;gap:8px;margin-top:12px' },
-    manualLinks.map(([name, href]) => h('a', { class: 'btn quiet small', href, target: '_blank', rel: 'noopener noreferrer' }, `Søg selv på ${name}`))));
-  out.push(h('div', { class: 'row', style: 'flex-wrap:wrap;gap:8px;margin-top:10px' },
+  if (manualLinks.length) out.push(h('div', { id: 'local-price-links' },
+    localHandoff ? h('p', { class: 'hint' }, `Når du åbner en side, sendes kun disse søgeord: ${manualQuery}. Ingen fotos sendes.`) : null,
+    h('div', { class: 'row', style: 'flex-wrap:wrap;gap:8px;margin-top:12px' },
+      manualLinks.map(([name, href]) => h('a', { class: 'btn quiet small', href, target: '_blank', rel: 'noopener noreferrer' }, `Søg selv på ${name}`)))));
+  if (!localHandoff) out.push(h('div', { class: 'row', style: 'flex-wrap:wrap;gap:8px;margin-top:10px' },
     h('button', { class: 'btn quiet small', id: 'btn-refresh-prices', onclick: refreshPrices }, 'Opdater priser'),
     h('button', { class: 'btn quiet small', id: 'btn-deep-search', onclick: deepSearch }, 'Søg dybt – grundig søgning')));
   if (r.deepQueries?.length) out.push(h('p', { class: 'hint' }, `Dyb søgning brugte: ${r.deepQueries.join(' · ')}`));
@@ -2088,7 +2104,7 @@ let refreshingPrices = false;
 // sammenligninger vises, og strategiknapperne kan anvende det nye prisleje.
 async function refreshPrices() {
   const r = state.result;
-  if (!r || refreshingPrices || running || !account.active) return;
+  if (!r || refreshingPrices || running || !account.active || (isLocal() && !account.server)) return;
   refreshingPrices = true;
   toast('Opdaterer priser…');
   try {
@@ -2150,7 +2166,7 @@ function addManualComp() {
 let deepSearching = false;
 async function deepSearch() {
   const r = state.result;
-  if (!r || deepSearching || refreshingPrices || running || !account.active) return;
+  if (!r || deepSearching || refreshingPrices || running || !account.active || (isLocal() && !account.server)) return;
   const queries = [...new Set([r.ident.searchQuery, r.ident.searchQueryDa, r.ident.model].filter((q) => q && String(q).trim()))].slice(0, 3);
   if (!queries.length) { toast('Ingen søgeord at søge dybt på.'); return; }
   deepSearching = true;
@@ -2240,7 +2256,8 @@ function viewSettings() {
     h('option', { value: 'local', selected: p === 'local' }, 'Lokal på telefonen (gratis) – anbefalet'),
     h('option', { value: 'anthropic', selected: p === 'anthropic' }, 'Anthropic (Claude) med API-nøgle'),
     h('option', { value: 'openai', selected: p === 'openai' }, 'OpenAI-kompatibel (fx OpenRouter)')),
-    p === 'local' ? 'AI-modellen kører på telefonen. Prisopslag bruger eBay.' : 'Vælg en model, der kan se billeder. Priser hentes separat fra eBay.');
+    p === 'local' ? (account.server ? 'AI-modellen kører på telefonen. Prisopslag bruger nettet.' :
+      'AI-modellen kører på telefonen. Markedssøgning starter først, når du selv åbner et søgelink.') : 'Vælg en model, der kan se billeder. Priser hentes separat fra eBay.');
 
   let aiFields;
   if (p === 'local') {

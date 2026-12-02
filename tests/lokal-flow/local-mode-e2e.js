@@ -72,7 +72,7 @@ function phoneMock({ ident, listing, ebay, dba, downloaded, onboarded, legacy, c
     ok(await t.page.locator('#m-pick option').count() === 2, 'første start viser begge gratis modeller');
     const intro = await t.page.locator('#app').innerText();
     ok(intro.includes('Din AI kører på telefonen') && intro.includes('Vælg én af de to gratis modeller') &&
-      intro.includes('Prisopslag bruger nettet') && intro.includes('trykke Udgiv på salgssiden'),
+      intro.includes('Prisopslag bruger nettet') && intro.includes('trykke Udgiv på salgssiden') && intro.includes('log ind direkte på salgssiden'),
       'velkomsten forklarer lokal AI, modelvalg, prisopslag og udgivelse');
     ok(!intro.split('\n').some(line => line.trim() === 'null'), 'velkomsten viser ingen tom downloadfejl');
     await t.page.click('#btn-download');
@@ -83,18 +83,28 @@ function phoneMock({ ident, listing, ebay, dba, downloaded, onboarded, legacy, c
     ok(t.errors.length === 0, 'ingen JS-fejl' + (t.errors.length ? ': ' + t.errors.join(' | ') : ''));
     await t.ctx.close();
 
-    console.log('\n[L2] Hele flowet på telefonen: billede → pris fra eBay og DBA → annonce');
+    console.log('\n[L2] Hele flowet på telefonen: billede → lokal annonce → brugeråbnede prissøgninger');
     t = await mk({});
     await t.page.waitForSelector('#btn-camera');
     await addPhoto(t.page);
     ok(await t.page.locator('#home-visual').count() === 0, 'billedsøgning (kræver server) vises ikke');
     await t.page.click('#btn-run');
     await t.page.waitForSelector('#price-input', { timeout: 15000 });
-    ok(await t.page.locator('#btn-confirm').count() === 0, 'bekræftet vare går direkte til pris og annonce uden login');
-    const fetched = await t.page.evaluate(() => window.__fetched);
-    ok(fetched.some((u) => u.startsWith('https://www.ebay.com/')) && fetched.some((u) => u.startsWith('https://www.dba.dk/')), 'søgte priser direkte på eBay og DBA: ' + fetched.length + ' sider');
+    ok((await t.page.evaluate(() => window.__fetched)).length === 0, 'standardkladden sender ingen søgeord til markedspladser');
+    ok((await t.page.inputValue('#l-title')).startsWith('Allied Telesis AT-FS750/48'), 'lokal annonce er klar uden prissøgning');
+    ok(await t.page.inputValue('#price-input') === '', 'der gættes ikke en pris');
+    const links = await t.page.locator('#local-price-links a').evaluateAll(nodes => nodes.map(a => ({
+      host: new URL(a.href).host, href: a.href, rel: a.rel,
+    })));
+    ok(links.map(l => l.host).join(',') === 'www.dba.dk,www.guloggratis.dk,www.ebay.com,www.tradera.com,www.vinted.dk', 'resultatet viser fem officielle, brugeråbnede søgelinks');
+    ok(links.every(l => decodeURIComponent(l.href).includes('Allied Telesis AT-FS750/48') &&
+      l.rel.includes('noreferrer') && !l.href.includes('data:image')), 'søgelinkene har kun vareoplysninger, uden foto eller henviser');
+    ok(await t.page.locator('#btn-refresh-prices, #btn-deep-search').count() === 0, 'lokal pilot kan ikke starte appens gamle automatisk prisopslag');
+    await t.page.fill('#price-input', '150');
+    await t.page.locator('.item-name').click();
     const price = await t.page.inputValue('#price-input');
-    ok(Number(price) > 0, 'prisforslag kan bruges med ét tryk: ' + price + ' kr.');
+    ok(Number(price) === 150, 'brugeren kan stadig selv sætte en pris: ' + price + ' kr.');
+    ok(await t.page.locator('#btn-confirm').count() === 0, 'bekræftet vare går direkte til lokal annonce uden login');
     ok((await t.page.inputValue('#l-title')).startsWith('Allied Telesis AT-FS750/48'), 'annoncen har den rigtige vare');
     ok(t.dialogs.length === 0, 'ingen spørgsmål om at sende billeder til Google');
     ok(t.errors.length === 0, 'ingen JS-fejl' + (t.errors.length ? ': ' + t.errors.join(' | ') : ''));

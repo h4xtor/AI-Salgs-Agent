@@ -4,6 +4,7 @@ const { chromium } = require('playwright');
 const sharp = require('sharp');
 const { serveApp } = require('./browser');
 const markets = require('./lokal-flow/fixtures');
+const { installAccountFixture, signInFixture } = require('./account-fixture');
 
 let browser, http;
 const baseline = process.env.SALGS_FLOW_BASELINE === '1';
@@ -23,6 +24,13 @@ after(async () => { await browser?.close(); await new Promise(resolve => http ? 
 
 function installMock({ ident, ocr, minHeight, listing, ebay }) {
   window.flow = { calls: [], reads: [], exports: [], fetches: [] };
+  // The backend switch is a fixture only, independent of the no-server pilot gate.
+  window.__priceFixture = async (input) => {
+    const item = { model: input.model, maerke: input.brand, itemType: input.itemType,
+      vare: input.product, searchQuery: input.query, searchQueryDa: input.query };
+    const evidence = await window.Market.research(item, url => window.__LOCALAI_MOCK.fetchPage({ url }));
+    return evidence.comps.map(comp => ({ ...comp, match: item.model ? 'model' : 'similar', id: comp.url }));
+  };
   const measure = async (data) => Promise.all(data.map(async (src) => {
     const img = new Image();
     img.src = src;
@@ -65,7 +73,9 @@ async function session(t, options) {
     }));
   }, options.settings || {});
   await page.addInitScript(installMock, { ocr: [], listing: legacyListing, ebay: marketHTML, ...options });
+  if (options.server) await page.addInitScript(installAccountFixture);
   await page.goto(url());
+  if (options.server) await signInFixture(page);
   return page;
 }
 async function run(page) {
@@ -96,10 +106,10 @@ test('sharp label gives a copy-ready grounded draft and protects edits and price
   assert.match(draft.desc, /Kun strømkabel medfølger/);
   assert.match(draft.desc, /Brugt, god stand/);
   assert.doesNotMatch(draft.desc, /oplader|perfekt|999 kr/i);
-  assert.ok(Number(draft.price) > 0);
-  assert.doesNotMatch(await page.locator('#panel-price').innerText(), /Ikke valgt/);
+  assert.equal(draft.price, '');
+  assert.match(await page.locator('#panel-price').innerText(), /Ikke valgt/);
   if (process.env.SALGS_DRAFT_SCREENSHOT) await page.screenshot({ path: process.env.SALGS_DRAFT_SCREENSHOT, fullPage: true });
-  await page.getByRole('button', { name: 'God tid' }).click();
+  await page.locator('#price-input').fill('450');
   const selected = await page.inputValue('#price-input');
   assert.ok(Number(selected) > 0);
   await page.locator('#l-title').fill('Min egen titel');
@@ -337,7 +347,7 @@ test('overview shows honest opened/draft status and items can be removed', async
   await page.locator('.shot').waitFor();
   if (await run(page)) await page.locator('#btn-confirm').click();
   await page.locator('#l-title').waitFor();
-  await page.getByRole('button', { name: 'God tid' }).click();
+  await page.locator('#price-input').fill('450');
   await page.locator('#btn-publish').click();
   await page.waitForFunction(() => window.flow.exports.length === 1);
   // Forsiden → overblik: DBA er åbnet (ikke "udgivet" - det ved appen ikke).
@@ -457,7 +467,7 @@ test('publish blocks over-long title and empty description until the seller fixe
   await page.locator('.shot').waitFor();
   if (await run(page)) await page.locator('#btn-confirm').click();
   await page.locator('#l-title').waitFor();
-  await page.getByRole('button', { name: 'God tid' }).click();
+  await page.locator('#price-input').fill('450');
   // DBA's grænse er 60 tegn (appens egen PLATFORMS.dba.maxTitle).
   await page.locator('#l-title').fill('X'.repeat(61));
   await page.locator('#btn-publish').click();
@@ -480,7 +490,7 @@ test('publish blocks over-long title and empty description until the seller fixe
 
 test('refresh prices re-searches the market without a new AI call or touching seller edits', async t => {
   if (baseline) return;
-  const page = await session(t, { ident: words.laptop, ocr: [laptopLines] });
+  const page = await session(t, { server: true, ident: words.laptop, ocr: [laptopLines] });
   await page.locator('#file-camera').setInputFiles(await photo('laptop', { label: 'NORTHSTAR MODEL N14-82 512 GB' }));
   await page.locator('.shot').waitFor();
   if (await run(page)) await page.locator('#btn-confirm').click();
@@ -530,7 +540,7 @@ test('manual comparison from another marketplace joins the price stats', async t
 
 test('deep search runs multiple query rounds, dedupes and keeps the seller price', async t => {
   if (baseline) return;
-  const page = await session(t, { ident: words.laptop, ocr: [laptopLines] });
+  const page = await session(t, { server: true, ident: words.laptop, ocr: [laptopLines] });
   await page.locator('#file-camera').setInputFiles(await photo('laptop', { label: 'NORTHSTAR MODEL N14-82 512 GB' }));
   await page.locator('.shot').waitFor();
   if (await run(page)) await page.locator('#btn-confirm').click();
@@ -551,7 +561,7 @@ test('deep search runs multiple query rounds, dedupes and keeps the seller price
 
 test('manual comparison survives both Opdater priser and Søg dybt (review #47)', async t => {
   if (baseline) return;
-  const page = await session(t, { ident: words.laptop, ocr: [laptopLines] });
+  const page = await session(t, { server: true, ident: words.laptop, ocr: [laptopLines] });
   await page.locator('#file-camera').setInputFiles(await photo('laptop', { label: 'NORTHSTAR MODEL N14-82 512 GB' }));
   await page.locator('.shot').waitFor();
   if (await run(page)) await page.locator('#btn-confirm').click();
@@ -610,6 +620,7 @@ test('swipe navigation: right swipe goes back; vertical and field swipes are ign
 
 test('toilet photo flow uses only complete matching fixtures for a price suggestion', async t => {
   const page = await session(t, {
+    server: true,
     ident: { product: 'FixtureCo WC-1234 floor-standing toilet', product_da: 'FixtureCo WC-1234 gulvstående toilet', product_type_da: 'Gulvstående toilet', item_type: 'other', brand: 'FixtureCo', model: 'WC-1234', attributes: {}, missing: [], confidence: 0.96 },
     ocr: [asLabels('Brand: FixtureCo', 'Model: WC-1234')],
     ebay: markets.ebay
