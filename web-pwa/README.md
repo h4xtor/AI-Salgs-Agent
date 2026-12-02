@@ -1,18 +1,18 @@
 # AI Salgsagent – browserudgave (privat test)
 
 Separate static web target. Android and its signing setup are unchanged. Serve dist/ via HTTPS.
-The app reads a local image only after the user starts analysis. The browser downloads pinned
-Tesseract (Danish + English) and SmolVLM-256M Q4 weights/runtimes; it does not transmit the photos.
-On a cold start, allow a network connection and enough storage for the model. The app shell has
-offline caching; Safari or browser memory/storage limits can still prevent or evict AI resources.
-Photos and drafts are kept only in the open page. Model/brand are editable. A model code is
-suggested from explicit OCR label evidence only and not from visual inference. A local Danish draft
-can be copied; DBA sees only search terms if the user chooses the external search link.
-Automatic price estimation, moderation guarantees and automatic publishing are not implemented.
+First run downloads pinned SmolVLM2-500M Q4 and a small CLIP classifier. Product photos are processed
+in the browser, not sent to either model host. Local OCR uses PP-OCRv6 small; difficult size tables
+use an independently checked, straightened crop and Tesseract Best. No size is inferred from country
+ratios or an unrelated label. Brand evidence is not an authenticity claim. A model code requires
+explicit label evidence. No automatic pricing, automatic publication, or physical-Safari claims.
 
-Tests: from repo root run npm ci and install Playwright Chromium, serve web-pwa/dist 
-(e.g. python -m http.server 8760 --bind 127.0.0.1 --directory web-pwa/dist), then
-node web-pwa/tests/smoke.cjs. With REAL=1 additionally runs actual model assets; 
-TEST_ITEM may specify a local toilet photograph for the category assertion.
-Test-only reference photo: https://commons.wikimedia.org/wiki/File:Toilet.jpg (public domain).
-Chromium with an iPhone viewport is not physical iPhone Safari verification.
+Browser OCR assets are pinned by SHA-256. From the repository root run
+`bash web-pwa/fetch-models.sh` before serving or bundling dist/. The fetched assets are not Git source.
+Respect upstream redistribution license/notices before compiling a public package.
+
+`node --test web-pwa/tests/check-evidence.mjs` runs deterministic evidence tests.
+Serve dist/ locally and run the existing `web-pwa/tests/smoke.cjs` for the draft, DBA link and app shell.
+Private acceptance material is intentionally out of Git. The tests must pass with real images and
+target physical devices before release. Expected behavior: recognize garments and chair without
+invented model codes, detect a genuine clothes-size token, and abstain on a conflicting table.
