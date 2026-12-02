@@ -14,8 +14,8 @@ if(panel){
    input.value='';choices.replaceChildren();choices.hidden=true;feedback.textContent='';
  }
  $('draft').addEventListener('click',()=>{if(!$('result').hidden)panel.hidden=false;});
- $('photo').addEventListener('change',()=>{panel.hidden=true;clear();});
- for(const id of ['item','brand','model','size','notes'])
+ for(const id of ['photo','label'])$(id).addEventListener('change',()=>{panel.hidden=true;clear();});
+ for(const id of ['item','brand','model','size','notes','material'])
    $(id).addEventListener('input',()=>{panel.hidden=true;clear();});
  input.addEventListener('input',()=>{choices.replaceChildren();choices.hidden=true;feedback.textContent='';});
  $('compute-prices').addEventListener('click',()=>{

@@ -1,9 +1,24 @@
-import {parseClass,readBrand,readApparelSize,makeDraft} from './draft.mjs';
+import {parseClass,readBrand,readApparelSize,readCareMaterials,isApparel,makeDraft} from './draft.mjs';
 import {scanLabel,classify,rankedViews} from './engine.mjs';
 import {makeHandoff} from './marketplace-handoff.mjs';
 import {useVisualEvidence} from './vision-evidence.mjs';
 const $=id=>document.getElementById(id);
 let previewUrl, task=0;
+const labelFields=['brand','model','size','material'];
+const autoValue=new Map();
+function suggest(field,value) {
+  if(!value || $(field).value)return;
+  $(field).value=value;
+  autoValue.set(field,value);
+}
+for(const field of labelFields)$(field).addEventListener('input',()=>autoValue.delete(field));
+function resetLabelSuggestions() {
+  for(const field of labelFields) {
+    if($(field).value===autoValue.get(field))$(field).value='';
+    autoValue.delete(field);
+  }
+}
+
 const searchFields=['item','brand','model','size'];
 const markets=['dba','vinted','tradera','guloggratis','ebay'];
 function clearHandoff() {
@@ -15,6 +30,8 @@ function clearHandoff() {
 for (const id of searchFields) $(id).addEventListener('input',clearHandoff);
 
 function refreshPhoto() {
+  autoValue.clear();
+  $('label').value='';
   task++;
   if (previewUrl) URL.revokeObjectURL(previewUrl);
   const photo=$('photo').files[0];
@@ -24,12 +41,12 @@ function refreshPhoto() {
   $('result').hidden=true;
   clearHandoff();
   $('evidence').hidden=true;
-  for (const id of ['item','brand','model','size','notes','ocr']) $('ocr'===id ? $(id).textContent='' : $(id).value='');
+  for (const id of ['item','brand','model','size','notes','material','ocr']) $('ocr'===id ? $(id).textContent='' : $(id).value='');
   if (photo) $('preview').src=previewUrl=URL.createObjectURL(photo);
   else $('preview').removeAttribute('src');
 }
 $('photo').addEventListener('change',refreshPhoto);
-$('label').addEventListener('change',()=>{clearHandoff();task++; $('status').textContent=''; $('analyze').disabled=!$('photo').files[0]; $('evidence').hidden=true;});
+$('label').addEventListener('change',()=>{clearHandoff();resetLabelSuggestions();$('result').hidden=true;$('ocr').textContent='';task++; $('status').textContent=''; $('analyze').disabled=!$('photo').files[0]; $('evidence').hidden=true;});
 async function jpeg(file,max) {
   const img=new Image(), url=URL.createObjectURL(file);
   try {
@@ -73,17 +90,17 @@ $('analyze').addEventListener('click',async()=>{
       $('evidence').hidden=!ocr.trim();$('ocr').textContent=ocr.trim();
       const lines=ocr.split('\n').map((text,index)=>({text,img:0,top:index,left:0}));
       const model=globalThis.Ocr.verify({model:'',searchQuery:'',searchQueryDa:''},{lines});
-      if(model.fieldSource.model==='label-only') $('model').value ||= model.model;
+      if(model.fieldSource.model==='label-only') suggest('model',model.model);
       if(model.fieldSource.model==='label-conflict') errors.push('Mærkatet viser flere mulige modelnumre. Vælg selv.');
       const brand=ocr.match(/^\s*(?:brand|mærke|fabrikat|manufacturer)\s*[:=]\s*([^\n]{2,45})$/im)?.[1]?.trim();
-      if(brand) $('brand').value ||= brand;
+      if(brand) suggest('brand',brand);
     } catch {errors.push('Tekstgenkendelse kunne ikke køres. Skriv evt. mærkatets oplysninger selv.');}
     try {
       const visualInput=await jpeg(photo,512);
       const raw=await classify(visualInput,status);
       if(id!==task)return;
       const brand=readBrand(labelText, raw, !!label);
-      if (brand) $('brand').value ||= brand;
+      if (brand) suggest('brand',brand);
       let hint=parseClass(raw,$('brand').value);
       const unconfirmedMark=readBrand(labelText, raw, true);
       if (!hint || /^(?:jakke|t-shirt|stol)$/i.test(hint)) {
@@ -91,13 +108,15 @@ $('analyze').addEventListener('click',async()=>{
           const views=await rankedViews(visualInput,status);
           if(id!==task)return;
           hint=useVisualEvidence(views,hint,unconfirmedMark==='Secretlab');
-          if (hint==='Gamerstol' && unconfirmedMark==='Secretlab') $('brand').value ||= 'Secretlab';
+          if (hint==='Gamerstol' && unconfirmedMark==='Secretlab') suggest('brand','Secretlab');
         } catch { hint=''; }
       }
-      if (label && /^(?:trøje|sweatshirt|jakke|træningsjakke|t-shirt|kjole|bukser|sko)$/i.test(hint)) {
+      if (label && isApparel(hint)) {
+        const material=readCareMaterials(labelText);
+        if(material) suggest('material',material);
         const labeled=readApparelSize(labelText,$('brand').value);
         const size=labeled && sizeHint && labeled!==sizeHint ? '' : labeled || sizeHint;
-        if (size) $('size').value ||= size;
+        if (size) suggest('size',size);
         else errors.push('Størrelsen skal bekræftes. Brug et skarpere nærfoto, eller skriv den selv.');
       }
       if(hint) $('item').value ||= hint;
