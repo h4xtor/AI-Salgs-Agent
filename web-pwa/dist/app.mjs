@@ -1,8 +1,19 @@
 import {parseClass,readBrand,readApparelSize,makeDraft} from './draft.mjs';
 import {scanLabel,classify,rankedViews} from './engine.mjs';
+import {makeHandoff} from './marketplace-handoff.mjs';
 import {useVisualEvidence} from './vision-evidence.mjs';
 const $=id=>document.getElementById(id);
 let previewUrl, task=0;
+const searchFields=['item','brand','model','size'];
+const markets=['dba','vinted','tradera','guloggratis','ebay'];
+function clearHandoff() {
+  $('handoff-query').textContent='';
+  $('handoff-stale').hidden=$('result').hidden;
+  $('handoff-links').hidden=true;
+  for (const id of markets) $(id).removeAttribute('href');
+}
+for (const id of searchFields) $(id).addEventListener('input',clearHandoff);
+
 function refreshPhoto() {
   task++;
   if (previewUrl) URL.revokeObjectURL(previewUrl);
@@ -11,13 +22,14 @@ function refreshPhoto() {
   $('analyze').disabled=!photo;
   $('status').textContent='';
   $('result').hidden=true;
+  clearHandoff();
   $('evidence').hidden=true;
   for (const id of ['item','brand','model','size','notes','ocr']) $('ocr'===id ? $(id).textContent='' : $(id).value='');
   if (photo) $('preview').src=previewUrl=URL.createObjectURL(photo);
   else $('preview').removeAttribute('src');
 }
 $('photo').addEventListener('change',refreshPhoto);
-$('label').addEventListener('change',()=>{task++; $('status').textContent=''; $('analyze').disabled=!$('photo').files[0]; $('evidence').hidden=true;});
+$('label').addEventListener('change',()=>{clearHandoff();task++; $('status').textContent=''; $('analyze').disabled=!$('photo').files[0]; $('evidence').hidden=true;});
 async function jpeg(file,max) {
   const img=new Image(), url=URL.createObjectURL(file);
   try {
@@ -46,6 +58,7 @@ async function labelInput(file) {
 $('analyze').addEventListener('click',async()=>{
   const photo=$('photo').files[0], label=$('label').files[0];
   if (!photo) return;
+  clearHandoff();
   const id=++task;
   const status=s=>{if(id===task)$('status').textContent=s;};
   $('analyze').disabled=true;
@@ -94,10 +107,17 @@ $('analyze').addEventListener('click',async()=>{
   } finally {if(id===task) $('analyze').disabled=false;}
 });
 $('draft').addEventListener('click',()=>{
-  const draft=makeDraft(Object.fromEntries(['item','brand','model','size','notes'].map(k=>[k,$(k).value])));
+  const reviewed=Object.fromEntries([...searchFields,'notes'].map(k=>[k,$(k).value]));
+  const draft=makeDraft(reviewed);
   if(!draft){$('item').setCustomValidity('Indtast en varetype.');$('item').reportValidity();$('item').addEventListener('input',()=> $('item').setCustomValidity(''),{once:true});return;}
   $('title').value=draft.title;$('body').value=draft.body;
-  $('dba').href='https://www.dba.dk/recommerce/forsale/search?q='+encodeURIComponent(draft.query);
+  const handoff=makeHandoff(reviewed);
+  if (handoff) {
+    $('handoff-query').textContent=handoff.query;
+    $('handoff-links').hidden=false;
+    $('handoff-stale').hidden=true;
+    for (const [id,url] of Object.entries(handoff.urls)) $(id).href=url;
+  }
   $('result').hidden=false;$('copy-status').textContent='';
   $('result').scrollIntoView({block:'start'});
 });
