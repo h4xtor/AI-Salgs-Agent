@@ -1,4 +1,4 @@
-import {supportedItems,parseClass,makeDraft} from './draft.mjs';
+import {parseClass,makeDraft} from './draft.mjs';
 import {scanLabel,classify} from './engine.mjs';
 const $=id=>document.getElementById(id);
 let previewUrl, task=0;
@@ -51,7 +51,8 @@ $('analyze').addEventListener('click',async()=>{
       if(brand) $('brand').value ||= brand;
     } catch {errors.push('Tekstgenkendelse kunne ikke køres. Skriv evt. mærkatets oplysninger selv.');}
     try {
-      const hint=parseClass(await classify(await jpeg(photo,512),Object.keys(supportedItems),status));
+      const raw=await classify(await jpeg(photo,512),status);
+      const hint=parseClass(raw);
       if(id!==task)return;
       if(hint) $('item').value ||= hint;
       else errors.push('Varetypen var usikker. Skriv den selv.');

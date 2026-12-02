@@ -26,14 +26,14 @@ async function openVision(onStatus) {
   const model=await mod.AutoModelForVision2Seq.from_pretrained(VISION_MODEL,{...cachedOpt,device:'wasm',dtype:{embed_tokens:'q4',vision_encoder:'q4',decoder_model_merged:'q4'}});
   return {processor,model,RawImage:mod.RawImage};
 }
-export async function classify(blob, options, onStatus) {
+export async function classify(blob, onStatus) {
   visionEngine??=openVision(onStatus).catch(e=>{visionEngine=null;throw e;});
   const {processor,model,RawImage}=await visionEngine;
   onStatus('Genkender varen på enheden…');
   const image=await RawImage.fromBlob(blob);
-  const messages=[{role:'user',content:[{type:'image'},{type:'text',text:'Choose ONE exact label for the main item in the picture. Reply with ONLY its label and no explanation. Is it a '+options.join(', ')+'? For any uncertain or unsupported item choose other.'}]}];
+  const messages=[{role:'user',content:[{type:'image'},{type:'text',text:'What is the main physical object in this picture? Name the object in English in just a few words.'}]}];
   const prompt=processor.apply_chat_template(messages,{add_generation_prompt:true});
   const inputs=await processor(prompt,[image],{do_image_splitting:false});
-  const output=await model.generate({...inputs,max_new_tokens:12,do_sample:false});
+  const output=await model.generate({...inputs,max_new_tokens:20,do_sample:false});
   return processor.batch_decode(output.slice(null,[inputs.input_ids.dims.at(-1),null]),{skip_special_tokens:true})[0];
 }
