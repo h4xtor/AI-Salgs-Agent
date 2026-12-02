@@ -607,3 +607,24 @@ test('swipe navigation: right swipe goes back; vertical and field swipes are ign
   assert.equal(await page.locator('#btn-run').count(), 1);
   assert.equal(await page.locator('.shot').count(), 1);
 });
+
+test('toilet photo flow uses only complete matching fixtures for a price suggestion', async t => {
+  const page = await session(t, {
+    ident: { product: 'FixtureCo WC-1234 floor-standing toilet', product_da: 'FixtureCo WC-1234 gulvstående toilet', product_type_da: 'Gulvstående toilet', item_type: 'other', brand: 'FixtureCo', model: 'WC-1234', attributes: {}, missing: [], confidence: 0.96 },
+    ocr: [asLabels('Brand: FixtureCo', 'Model: WC-1234')],
+    ebay: markets.ebay
+      .replace('Allied Telesis AT-FS750/48-Port 10/100 Mbps WebSmart Switch', 'FixtureCo WC-1234 gulvstående toilet med cisterne')
+      .replace('Allied Telesis AT-FS750/48 48-Port 10/100 Mbps WebSmart Switch - INCL RACK EARS', 'FixtureCo WC-1234 gulvstående toilet med sæde')
+      .replace('Allied Telesis AT-FS750 48 port 10/100TX WebSmart switch with 2 SFP combo ports', 'FixtureCo WC-1234 toiletsæde soft close')
+      .replace('Allied Telesis AT-FS708 8x100 Mb RJ45 Switch', 'FixtureCo WC-1234 væghængt toilet'),
+  });
+  await page.locator('#file-camera').setInputFiles(await photo('toilet-model-label', { label: 'FixtureCo WC-1234' }));
+  await page.locator('.shot').waitFor();
+  if (await run(page)) await page.locator('#btn-confirm').click();
+  const draft = await listing(page);
+  assert.match(draft.title, /Gulvstående toilet.*WC-1234/i);
+  assert.ok(Number(draft.price) > 0);
+  const links = await page.locator('a[href*="/itm/"]').evaluateAll(nodes => nodes.map(n => n.getAttribute('href')));
+  assert.ok(links.some(link => link.includes('/itm/111')) && links.some(link => link.includes('/itm/222')), JSON.stringify(links));
+  assert.ok(!links.some(link => /\/itm\/(333|444)/.test(link)), JSON.stringify(links));
+});
