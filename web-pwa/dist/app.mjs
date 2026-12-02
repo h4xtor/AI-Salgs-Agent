@@ -126,7 +126,7 @@ $('analyze').addEventListener('click',async()=>{
   } finally {if(id===task) $('analyze').disabled=false;}
 });
 $('draft').addEventListener('click',()=>{
-  const reviewed=Object.fromEntries([...searchFields,'notes'].map(k=>[k,$(k).value]));
+  const reviewed=Object.fromEntries([...searchFields,'notes','material'].map(k=>[k,$(k).value]));
   const draft=makeDraft(reviewed);
   if(!draft){$('item').setCustomValidity('Indtast en varetype.');$('item').reportValidity();$('item').addEventListener('input',()=> $('item').setCustomValidity(''),{once:true});return;}
   $('title').value=draft.title;$('body').value=draft.body;
