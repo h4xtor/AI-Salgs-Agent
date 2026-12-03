@@ -2047,6 +2047,8 @@ function setPrice(dkk, { tick = true, manual = true } = {}) {
   if (tag && tick) { tag.classList.remove('tick'); void tag.offsetWidth; tag.classList.add('tick'); }
   const el = $('#panel-price');
   if (el) fillPanelPrice(el);
+  const facebook = $('#facebook-export-text');
+  if (facebook) facebook.value = facebookDraftText(r);
   persistResult();
 }
 
@@ -2272,6 +2274,12 @@ function viewResult() {
   }
   if (account.preview && account.previewBrowserMarkets?.includes('vinted') && r.ident.itemType==='clothing' && keys.length &&
       window.SaleGuard.check(r.ident).allowed) out.push(vintedHandoff(r));
+  if (account.preview && keys.length) {
+    const facebook = facebookDraftText(r);
+    if (window.SaleGuard.check({ ...r.ident, product: [r.name, facebook].join(' ') }).allowed) {
+      out.push(facebookHandoff(facebook));
+    }
+  }
   return out;
 }
 
@@ -2289,6 +2297,27 @@ function vintedHandoff(r) {
       catch { const area=$('#vinted-export-text'); area.focus(); area.select(); toast('Kopiér den markerede kladde.'); }
     }}, 'Kopiér Vinted-kladde'),
     h('a', {class:'btn quiet small',id:'btn-vinted-handoff',href:'https://www.vinted.dk/items/new',target:'_blank',rel:'noopener noreferrer'}, 'Åbn Vinted'));
+}
+
+// TEST: plain-text export only. Never pass any listing data to Facebook.
+function facebookDraftText(r) {
+  const draft = danishDrafts(r.ident, r, ['facebook']).facebook;
+  return [draft.titel, draft.beskrivelse, r.priceDkk > 0 ? `Pris: ${fmt(r.priceDkk)} kr.` : ''].filter(Boolean).join('\n\n');
+}
+
+function facebookHandoff(text) {
+  const area = h('textarea', {id:'facebook-export-text', readOnly:true}, text);
+  return h('section', {class:'panel', id:'facebook-export'},
+    h('h2', {}, 'Facebook Marketplace: kladde til manuel udgivelse'),
+    h('p', {class:'hint'}, 'Kopiér kladden. Log selv ind på Facebook, indsæt tekst og pris, tilføj billeder, og udgiv selv. Appen sender ingen annonceoplysninger, når du åbner siden.'),
+    h('label', {for:'facebook-export-text'}, 'Din Facebook-kladde'),
+    area,
+    h('button', {class:'btn quiet small', id:'btn-facebook-copy', onclick:async()=>{
+      try { await navigator.clipboard.writeText(area.value); toast('Facebook-kladden er kopieret.'); }
+      catch { area.focus(); area.select(); toast('Kopiér den markerede kladde.'); }
+    }}, 'Kopiér Facebook-kladde'),
+    h('a', {class:'btn quiet small', id:'btn-facebook-handoff', href:'https://www.facebook.com/marketplace/create/item',
+      target:'_blank', rel:'noopener noreferrer'}, 'Åbn Facebook Marketplace'));
 }
 
 /* ---------- opslag på salgssiderne ---------- */

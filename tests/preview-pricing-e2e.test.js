@@ -445,3 +445,25 @@ test('Gul & Gratis: real UUID + slug and listed condition reach TEST prices, wit
   assert.equal(links.length,4);
   assert.ok(links.every(url=>url.startsWith('https://www.guloggratis.dk/annonce/')&&url.endsWith('adidas-sweatshirt-xl')));
 });
+
+
+test('TEST: Facebook handoff keeps the Danish draft and current price local until the user opens a fixed link',async t=>{
+  const page=await open(t,{configured:false});
+  await page.locator('#price-input').waitFor();
+  const facebook=page.locator('#facebook-export-text');
+  assert.match(await facebook.inputValue({timeout:3000}),/Adidas sweatshirt/);
+  assert.doesNotMatch(await facebook.inputValue(),/Pris:/,'never copy a missing price as zero');
+  await page.fill('#price-input','499');
+  await page.locator('#facebook-export').getByRole('heading').click();
+  assert.match(await facebook.inputValue(),/Pris: 499 kr[.]/);
+  await page.evaluate(()=>Object.defineProperty(navigator,'clipboard',{value:{writeText:async text=>{window.__fbCopy=text;}}}));
+  await page.click('#btn-facebook-copy');
+  assert.equal(await page.evaluate(()=>window.__fbCopy),await facebook.inputValue());
+  assert.equal((await page.evaluate(()=>window.__marketBrowserCalls)).length,0);
+  assert.equal((await page.evaluate(()=>window.__accountCalls)).length,0);
+  const target='https://www.facebook.com/marketplace/create/item';
+  assert.equal(await page.locator('#btn-facebook-handoff').getAttribute('href'),target);
+  await page.context().route(target,route=>route.fulfill({body:'Facebook navigation fixture'}));
+  const [popup]=await Promise.all([page.waitForEvent('popup'),page.click('#btn-facebook-handoff')]);
+  await popup.waitForURL(target);
+});
