@@ -440,7 +440,10 @@ async function research(ident, allowVisual) {
 }
 
 function previewPriceInput(ident) {
-  if (ident.itemType === 'clothing') return window.PreviewPricing.requestInput(ident);
+  if (ident.itemType === 'clothing') {
+    return window.PreviewPricing.requestInput(ident) ||
+      (localAi()?.fetchPage ? window.PreviewPricing.browserInputWithoutSize(ident) : null);
+  }
   if (ident.detailConflicts?.length || ident.modelUnverified) return null;
   const query = localMarketQuery(ident);
   return query ? {query, model: ident.model, publicOnly: true} : null;
@@ -448,7 +451,7 @@ function previewPriceInput(ident) {
 
 function previewBrowserQueries(ident, input) {
   const clean = q => typeof q === 'string' && q.length <= 100 && /^[\p{L}\p{M}\p{N}.,+'’ /&()-]+$/u.test(q) ? q : '';
-  const alt = input.publicOnly
+  const alt = input.publicOnly && !input.sizeUnconfirmed
     ? [ident.typeDa || ident.product, ident.maerke, ident.model].filter(Boolean).join(' ')
     : [input.product, input.brand, input.model, input.size].filter(Boolean).join(' ');
   return [...new Set([input.query, alt].map(clean).filter(Boolean))];
@@ -471,9 +474,9 @@ async function researchPreviewPublicGul(ident, input, condition, {deep = false} 
           final.username || final.password || final.search || final.hash || window.Market.looksBlocked(page))
         return result(window.Market.dedupComps(found), 'blocked', 'Gul & Gratis bad om adgang eller blokerede opslaget. Appen gjorde ikke et nyt forsøg.', deep ? attempted : undefined);
       const rows = window.Market.parseGul(page.html,{publicEvidence:true});
-      const comps = input.publicOnly
-        ? window.PreviewPricing.readGulProductComparables(rows, ident, input, condition)
-        : window.PreviewPricing.readGulComparables(rows, input, condition);
+      const comps = input.itemType === 'clothing'
+        ? window.PreviewPricing.readGulComparables(rows, input, condition)
+        : window.PreviewPricing.readGulProductComparables(rows, ident, input, condition);
       found.push(...comps);
     } catch (e) {
       const blocked = e?.code === 'PUBLIC_MARKET_BLOCKED';
@@ -521,6 +524,10 @@ async function researchPreviewLegacyBrowser(ident, input, condition, sourceKeys,
   return {comps:market.dedupComps(comps),previewSources:window.PreviewPricing.sourceLabels(statuses),deepQueries:attempted};
 }
 
+function previewSizeNotice(input, note) {
+  return input.sizeUnconfirmed ? 'Størrelse er ikke bekræftet. Sammenligningerne kan være i andre størrelser. ' + (note || '') : note;
+}
+
 async function researchPreview(ident, condition=targetCondition(ident), {deep = false} = {}) {
   const safety = window.SaleGuard.check(ident);
   if (!safety.allowed) throw new ApiError('restricted', safety.message);
@@ -549,7 +556,7 @@ async function researchPreview(ident, condition=targetCondition(ident), {deep = 
     throw standard.reason;
   }
   return {comps,previewSources,deepQueries,note:previewStats(comps,condition)
-    ? 'Forslagene er udbudspriser fra de viste annoncer, ikke bekræftede salg.'
+    ? previewSizeNotice(input,'Forslagene er udbudspriser fra de viste annoncer, ikke bekræftede salg.')
     : (primary?.note || 'For få dokumenterede sammenligninger. Udkastet er klar uden pris.')};
 }
 
@@ -558,7 +565,10 @@ async function researchPreviewDefault(ident, condition, {deep = false} = {}) {
   if (!safety.allowed) throw new ApiError('restricted', safety.message);
   const input = previewPriceInput(ident);
   if (!input) return { comps: [], note: 'Der mangler bekræftede vareoplysninger. Ret dem for at søge priser.' };
-  if (!account.server || input.publicOnly) return researchPreviewPublicGul(ident,input,condition,{deep});
+  if (!account.server || input.publicOnly) {
+    const result = await researchPreviewPublicGul(ident,input,condition,{deep});
+    return {...result,note:previewSizeNotice(input,result.note)};
+  }
   let remote, error;
   try {
     const { comps: evidence, soldQuote, sources } = await account.request('/v1/listings/test-prices', { ...input, condition });
