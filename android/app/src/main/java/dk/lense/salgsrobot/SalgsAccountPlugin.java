@@ -13,7 +13,8 @@ import com.getcapacitor.annotation.CapacitorPlugin;
 public class SalgsAccountPlugin extends Plugin {
     @PluginMethod
     public void configuration(PluginCall call) {
-        call.resolve(new JSObject().put("origin", BuildConfig.SALGS_API_ORIGIN));
+        call.resolve(new JSObject().put("origin", BuildConfig.SALGS_API_ORIGIN)
+            .put("preview", "preview".equals(BuildConfig.FLAVOR)));
     }
 
     @PluginMethod

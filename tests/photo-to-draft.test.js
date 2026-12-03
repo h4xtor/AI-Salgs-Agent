@@ -73,7 +73,11 @@ async function session(t, options) {
     }));
   }, options.settings || {});
   await page.addInitScript(installMock, { ocr: [], listing: legacyListing, ebay: marketHTML, ...options });
-  if (options.server) await page.addInitScript(installAccountFixture);
+  if (options.server || options.preview) await page.addInitScript(installAccountFixture);
+  if (options.preview) await page.route('**/account.js', async route => {
+    const original = await route.fetch();
+    await route.fulfill({ response: original, body: 'window.__SALGS_ACCOUNT_FIXTURE.preview=true; window.__SALGS_ACCOUNT_FIXTURE.localMode=true;\n' + await original.text() });
+  });
   await page.goto(url());
   if (options.server) await signInFixture(page);
   return page;
@@ -638,4 +642,39 @@ test('toilet photo flow uses only complete matching fixtures for a price suggest
   const links = await page.locator('a[href*="/itm/"]').evaluateAll(nodes => nodes.map(n => n.getAttribute('href')));
   assert.ok(links.some(link => link.includes('/itm/111')) && links.some(link => link.includes('/itm/222')), JSON.stringify(links));
   assert.ok(!links.some(link => /\/itm\/(333|444)/.test(link)), JSON.stringify(links));
+});
+
+test('Danish clothing title uses an evidenced size, keeps the category Danish, and preserves corrections', async t => {
+  const adidas = { product: 'Adidas trefoil sweatshirt', product_da: 'Adidas sweatshirt XXL', product_type_da: 'Sweatshirt XXL', item_type: 'clothing', category: 'Clothing', brand: 'Adidas', model: '', attributes: { size: 'XXL' }, missing: [], confidence: 0.96 };
+  const page = await session(t, { ident: adidas, preview: true, ocr: [asLabels('Brand: Adidas', 'Size: XL')] });
+  await page.locator('#file-camera').setInputFiles(await photo('adidas-fixture', { label: 'ADIDAS SIZE XL' }));
+  await page.locator('.shot').waitFor();
+  if (await run(page)) await page.locator('#btn-confirm').click();
+  const draft = await listing(page);
+  assert.equal(draft.title, 'Adidas sweatshirt – XL');
+  assert.equal(await page.locator('.item-name').innerText(), draft.title);
+  assert.equal(await page.locator('.item-sub').innerText(), 'Tøj');
+  assert.match(draft.desc, /Størrelse: XL/);
+  assert.doesNotMatch(draft.title + draft.desc, /XXL/);
+  await page.locator('#btn-fix').click();
+  await page.locator('#c-name').fill('Min egen sweatshirt');
+  await page.locator('#c-size').fill('L');
+  await page.locator('#btn-confirm').click();
+  const corrected = await listing(page);
+  assert.equal(corrected.title, 'Min egen sweatshirt');
+  assert.equal(await page.locator('.item-name').innerText(), corrected.title);
+  assert.match(corrected.desc, /Størrelse: L/);
+});
+
+test('Danish clothing title does not show a vision-only size', async t => {
+  const adidas = { product: 'Adidas sweatshirt XL', product_da: 'Adidas sweatshirt XL', product_type_da: 'Sweatshirt XL', item_type: 'clothing', category: 'Clothing', brand: 'Adidas', model: '', attributes: { size: 'XL' }, missing: [], confidence: 0.96 };
+  const page = await session(t, { ident: adidas, preview: true, ocr: [asLabels('Brand: Adidas')] });
+  await page.locator('#file-camera').setInputFiles(await photo('adidas-no-size', { label: 'ADIDAS' }));
+  await page.locator('.shot').waitFor();
+  assert.ok(await run(page));
+  assert.equal(await page.locator('#c-size').inputValue(), '');
+  await page.locator('#btn-confirm').click();
+  const draft = await listing(page);
+  assert.equal(draft.title, 'Adidas sweatshirt');
+  assert.doesNotMatch(draft.title + draft.desc, /\bXL\b/);
 });

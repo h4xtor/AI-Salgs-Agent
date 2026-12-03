@@ -3,6 +3,7 @@ import Fastify from 'fastify';
 import rateLimit from '@fastify/rate-limit';
 import sharp from 'sharp';
 import { registerListingAssist } from './listing-assist.mjs';
+import { registerTestPricing } from './test-pricing.mjs';
 
 const imageFormats = { 'image/jpeg': 'jpeg', 'image/png': 'png', 'image/webp': 'webp' };
 const uploadBytes = 8 * 1024 * 1024;
@@ -17,7 +18,7 @@ async function cleanImage(bytes, format, maximum) {
   return image.jpeg({ quality: maximum ? 83 : 92 }).toBuffer();
 }
 
-export function createApp({ verify, store, objects, mobile, assist, trustProxy = false }) {
+export function createApp({ verify, store, objects, mobile, assist, testPricing, trustProxy = false }) {
   const app = Fastify({
     logger: false, trustProxy, bodyLimit: uploadBytes, requestTimeout: 20_000, connectionTimeout: 30_000,
     ajv: { customOptions: { removeAdditional: false, coerceTypes: false } },
@@ -63,6 +64,7 @@ export function createApp({ verify, store, objects, mobile, assist, trustProxy =
   app.register(async (routes) => {
     routes.get('/healthz', { config: { rateLimit: false } }, async () => ({ status: 'ok' }));
     if (mobile) registerListingAssist(routes, { mobile, assist, authenticate: authenticateMobile, reserveCapacity, cleanImage });
+    if (mobile && testPricing) registerTestPricing(routes, { mobile, authenticate: authenticateMobile, providers: testPricing });
     const apiAuth = mobile ? (request, reply) => authenticateWith(async (authorization) =>
       await mobile.verify(authorization) || await verify(authorization), request, reply) : authenticate;
     routes.post('/v1/uploads', { onRequest: [apiAuth, reserveCapacity], bodyLimit: uploadBytes }, async (request, reply) => {

@@ -145,6 +145,13 @@ function strategyPrice(stats, key) {
   if (key === 'marked' || stats.n < 4) return stats.median * st.factor;
   return key === 'under' ? stats.q1 : stats.q3;
 }
+function resultStrategyPrice(r, key) {
+  if (r.previewQuote) {
+    const field = key === 'under' ? 'low' : key === 'over' ? 'high' : 'suggested';
+    return toDkk(r.previewQuote[field], r.previewQuote.currency);
+  }
+  return r.stats ? strategyPrice(r.stats, key) : null;
+}
 const SHIPPING = {
   koeber: 'Køber betaler fragt',
   delt: 'Fragten deles',
@@ -432,6 +439,27 @@ async function research(ident, allowVisual) {
   }
 }
 
+async function researchPreview(ident, condition=targetCondition(ident)) {
+  if (!account.server) return { comps: [], note: 'TEST-prisserver er ikke tilsluttet. Der er ikke hentet markedspriser.' };
+  const safety = window.SaleGuard.check(ident);
+  if (!safety.allowed) throw new ApiError('restricted', safety.message);
+  const input = window.PreviewPricing.requestInput(ident);
+  if (!input) return { comps: [], note: 'Der mangler bekræftet mærke, tøjtype eller størrelse. Ret oplysningerne for at søge priser.' };
+  try {
+    const { comps: evidence, soldQuote } = await account.request('/v1/listings/test-prices', { ...input, condition });
+    const comps = window.PreviewPricing.readComparables(evidence, input, condition);
+    const previewQuote = condition === 'brugt' ? window.PreviewPricing.readSoldQuote(soldQuote) : null;
+    return { comps, previewQuote, note: previewQuote ? '' : comps.length < 4
+      ? 'For få dokumenterede sammenligninger med samme mærke, type, størrelse og stand. Der vises ikke gættede priser.'
+      : 'Prisforslag fra kontrollerede, aktive eBay-annoncer med samme mærke, type, størrelse og stand. Det er udbudspriser, ikke bekræftede salg.' };
+  } catch (e) {
+    throw new ApiError('price', e.status === 401 ? 'TEST-login er udløbet. Log ind igen for at hente priser.' :
+      e.status === 429 ? 'Grænsen for TEST-prisopslag er nået. Prøv senere.' :
+      e.status === 404 || e.code === 'test_price_not_configured' ? 'Der er ingen godkendt priskilde på TEST-serveren endnu.' :
+      'Den godkendte TEST-priskilde svarede ikke. Kladden er gemt uden pris.');
+  }
+}
+
 // Lokal tilstand (ingen server): priser hentes direkte fra eBay og DBA via telefonens usynlige browser,
 // som i 2.5.1. Uden telefonbrowser (fx på en computer) bruges sky-AI'ens websøgning, hvis en sky-AI er valgt.
 async function researchWithoutServer(ident) {
@@ -504,6 +532,7 @@ function appendWebSpecs(description, ident, platform) {
 }
 
 function visualChoice(id, checked = false) {
+  if (account.preview && isLocal()) return null;
   if (!account.server) return null; // billedsøgning kræver serveren
   return h('div', {},
     h('label', { class: 'check' }, h('input', { type: 'checkbox', id, checked }), 'Krydstjek varen med billedsøgning'),
@@ -925,7 +954,7 @@ const STEP_DEFS = {
 };
 
 function viewWorking() {
-  const phoneSearch = !account.server && !!(localAi() && localAi().fetchPage);
+  const phoneSearch = !account.preview && !account.server && !!(localAi() && localAi().fetchPage);
   const steps = state.stepSet === 'localFull' ? [...STEP_DEFS.localSee, ...STEP_DEFS.localPrice] : STEP_DEFS[state.stepSet || 'cloud'];
   const defs = steps.map((d) => d[0] === 'price' && phoneSearch ? ['price', 'Søger priser på eBay, DBA og GulogGratis', 'Sammenligner aktive annoncer'] : d);
   return [
@@ -944,24 +973,32 @@ function setStep(key, value) {
   if (el) el.setAttribute('data-state', value);
 }
 
+function previewStats(comps, target) {
+  const stats = computeStats(comps.filter(c => !c.manual && c.stand === target), target);
+  return stats?.n >= 4 ? stats : null;
+}
+
 function buildResult(ident, rs, ls, extra) {
   const comps = rs.status === 'fulfilled' ? rs.value.comps : [];
   const target = targetCondition(ident);
   const exact = comps.filter((c) => !c.sandbox && (c.match === 'model' || !c.match));
   const similar = comps.filter((c) => !c.sandbox && c.match === 'similar' && c.stand === target);
-  const stats = computeStats(ident.model ? exact : similar.length >= 3 ? similar : [], target);
+  const verifiedPreview = extra?.priceKind === 'preview-evidence';
+  const stats = verifiedPreview ? previewStats(comps, target) : computeStats(ident.model ? exact : similar.length >= 3 ? similar : [], target);
   const strategy = settings.strategy;
-  const priceDkk = stats ? niceDkk(strategyPrice(stats, strategy)) : 0;
+  const previewQuote = verifiedPreview && rs.status === 'fulfilled' ? rs.value.previewQuote || null : null;
+  const estimate = resultStrategyPrice({ previewQuote, stats }, strategy);
+  const priceDkk = estimate ? niceDkk(estimate) : 0;
   return {
     id: 'r' + Date.now(),
     ts: Date.now(),
     thumb: state.photos[0]?.thumb || '',
     thumbs: state.photos.map((p) => p.thumb),
-    name: ident.vare,
+    name: account.preview && ident.itemType === 'clothing' ? danishTitle(ident) : ident.vare,
     stand: state.stand,
     notes: state.notes,
     shipping: settings.shipping,
-    ident, target, comps, stats, strategy, priceDkk,
+    ident, target, comps, stats, strategy, priceDkk, ...(verifiedPreview ? { previewQuote } : {}),
     listingEdits: {},
     nypris: rs.status === 'fulfilled' ? (rs.value.nypris || null) : null,
     note: rs.status === 'fulfilled' ? (rs.value.note || '') : '',
@@ -1285,7 +1322,7 @@ function normalizeIdent(j, product) {
     suggestedSize: attrs.size || '',
     maerke: String(j.brand || '').trim(),
     model,
-    kategori: String(j.category || ''),
+    kategori: account.preview && String(j.item_type || '').toLowerCase() === 'clothing' ? 'Tøj' : String(j.category || ''),
     color: attrs.colour || '',
     size: attrs.size || '',
     stand_gaet: CONDITION_DA[String(j.condition_guess || '').toLowerCase()] || '',
@@ -1375,8 +1412,39 @@ function groundedFacts(ident) {
   return [...new Set([...facts, ...answeredFacts(ident)])];
 }
 
+// Strip a model's inline apparel-size guess before composing the Danish title.
+const APPAREL_LETTER_SIZE = /(?:^|[\s,;/–—-])(?:størrelse\s*|str\.?\s*|size\s*)?(?:X{0,4}[SL]|M|[2-5]X[SL])\s*$/i;
+function clothingTitle(ident, max) {
+  const sizeSource = ident.fieldSource?.size;
+  const size = (sizeSource === 'user' || (sizeSource === 'label' && !ident.detailConflicts?.includes('size')))
+    ? String(ident.details?.size || '').trim() : '';
+  const brand = String(ident.maerke || '').trim();
+  let type = withoutIdentity(ident.typeDa || ident.vare || '', brand, ident.model);
+  for (const suffix of [ident.suggestedSize, size]) {
+    const value = String(suffix || '').trim();
+    if (value && type.toLocaleLowerCase('da-DK').endsWith(value.toLocaleLowerCase('da-DK'))) {
+      const prefix = type.slice(0, -value.length);
+      if (prefix && /[\s,;:/–—-]$/.test(prefix)) type = prefix.trimEnd();
+    }
+  }
+  type = type.replace(APPAREL_LETTER_SIZE, '').replace(/(?:[\s,;:/–—-]|(?:\b(?:str\.?|størrelse|size))\s*)+$/i, '').trim() || 'Tøj';
+  // With a brand first, ordinary garment nouns follow Danish sentence casing.
+  if (brand && !/^[A-ZÆØÅ](?:[-.]|[A-ZÆØÅ])/.test(type)) {
+    type = type[0].toLocaleLowerCase('da-DK') + type.slice(1);
+  }
+  const model = String(ident.model || '').trim();
+  const titleModel = model && !APPAREL_LETTER_SIZE.test(model) && ['label', 'user'].includes(ident.fieldSource?.model) ? model : '';
+  const base = [brand, type, titleModel].filter(Boolean).join(' ');
+  // Never abbreviate or partially include the size. It also remains in the details.
+  const ending = size && size.length <= 20 && base.length + size.length + 3 <= max ? ' – ' + size : '';
+  if (base.length <= max) return base + ending;
+  const shortened = base.slice(0, max + 1).replace(/\s+\S*$/, '');
+  return shortened && shortened.length <= max ? shortened : base.slice(0, max).trimEnd();
+}
+
 function danishTitle(ident) {
   if (ident.titleEdited && ident.vare) return ident.vare;
+  if (account.preview && ident.itemType === 'clothing') return clothingTitle(ident, PLATFORMS.dba.maxTitle);
   const type = ident.typeDa || withoutIdentity(ident.vare || '', ident.maerke, ident.model) || 'Vare';
   const identity = [ident.maerke, ident.model].filter(Boolean).join(' ');
   const max = PLATFORMS.dba.maxTitle;
@@ -1481,7 +1549,11 @@ async function runLocalIdentify() {
   go('working');
   const images = state.photos.map((p) => p.dataUrl);
   try {
-    await account.check();
+    try { await account.check(); }
+    catch (e) {
+      // A temporary TEST server outage must not prevent on-device OCR and an editable draft.
+      if (!account.preview || !account.active || e.status === 401) throw e;
+    }
     setStep('ocr', 'active');
     const ocr = await runOcr();
     if (id !== runId) return;
@@ -1516,18 +1588,19 @@ async function runLocalPriceAndWrite(allowVisual = false, id) {
     // The local-only pilot never runs legacy unattended marketplace requests.
     // A configured backend retains its separate previously existing workflow.
     setStep('price', account.server ? 'active' : 'skipped');
-    const rs = account.server ? (await Promise.allSettled([research(ident, allowVisual)]))[0] : {
-      status: 'fulfilled', value: { comps: [], note: 'Intet prisopslag er startet. Brug søgelinkene, eller skriv din egen pris.' },
-    };
+    const rs = account.preview ? (await Promise.allSettled([researchPreview(ident)]))[0] :
+      account.server ? (await Promise.allSettled([research(ident, allowVisual)]))[0] : {
+        status: 'fulfilled', value: { comps: [], note: 'Intet prisopslag er startet. Brug søgelinkene, eller skriv din egen pris.' },
+      };
     if (id !== runId) return;
     if (rs.status === 'rejected' && rs.reason.kind === 'restricted') throw rs.reason;
     if (account.server) setStep('price', rs.status === 'fulfilled' ? 'done' : 'failed');
     setStep('write', 'active');
-    const seen = rs.status === 'fulfilled' ? rs.value.comps.slice(0, 6).map((c) => c.titel) : [];
+    const seen = !account.preview && rs.status === 'fulfilled' ? rs.value.comps.slice(0, 6).map((c) => c.titel) : [];
     const ls = (await Promise.allSettled([writeListingsLocal(ident, state, seen)]))[0];
     if (id !== runId) return;
     setStep('write', ls.status === 'fulfilled' ? 'done' : 'failed');
-    showResult(buildResult(ident, rs, ls, { priceKind: 'udbudt' }));
+    showResult(buildResult(ident, rs, ls, { priceKind: account.preview ? 'preview-evidence' : 'udbudt' }));
   } catch (e) { if (id === runId) fail(e); }
 }
 
@@ -1540,6 +1613,9 @@ function reviewIdentification(ident) {
 // Skal brugeren se varen, før appen går videre? Aldrig et modelnummer, der ikke står på mærkaten, uden at spørge.
 function needsCheck(ident) {
   if (settings.confirmFirst) return true;
+  if (account.preview && isLocal() && ident.itemType === 'clothing' && !ident.model &&
+      !ident.lowResolutionLabel && !ident.modelUnverified && ident.sikkerhed >= 0.7 && !(ident.missing || []).length &&
+      window.PreviewPricing.requestInput(ident)) return false;
   if (!ident.model) return true;
   if (ident.maerke && !['label', 'user'].includes(ident.fieldSource?.brand)) return true;
   if (ident.modelUnverified || ident.lowResolutionLabel || ident.detailConflicts?.length || (ident.suggestedSize && !ident.details?.size)) return true;
@@ -1800,8 +1876,9 @@ function viewResult() {
     }),
   ];
 
-  out.push(h('h1', { class: 'item-name' }, r.name),
-    h('p', { class: 'item-sub' }, [r.ident.kategori, r.stand].filter(Boolean).join(' · ')));
+  const clothing = account.preview && r.ident.itemType === 'clothing';
+  out.push(h('h1', { class: 'item-name' }, clothing ? danishTitle(r.ident) : r.name),
+    h('p', { class: 'item-sub' }, [clothing ? 'Tøj' : r.ident.kategori, r.stand].filter(Boolean).join(' · ')));
 
   if (!isLocal() || localAi()) {
     out.push(h('button', { class: 'btn quiet small', id: 'btn-fix', style: 'margin-top:10px', onclick: () => {
@@ -1845,19 +1922,27 @@ function viewResult() {
       Object.entries(STRATEGIES).map(([k, s]) => h('button', {
         'data-strategy': k,
         'aria-pressed': String(r.strategy === k),
+        disabled: r.priceKind === 'preview-evidence' && !r.stats && !r.previewQuote,
         onclick: () => {
           r.strategy = k;
-          if (r.stats) setPrice(niceDkk(strategyPrice(r.stats, k)));
+          const estimate = resultStrategyPrice(r, k);
+          if (estimate) setPrice(niceDkk(estimate));
           else persistResult(r);
           for (const b of document.querySelectorAll('.seg button')) b.setAttribute('aria-pressed', String(b.dataset.strategy === k));
         },
-      }, s.label, r.stats ? h('small', { class: 'seg-price' }, fmt(niceDkk(strategyPrice(r.stats, k))) + ' kr.') : null))),
+      }, s.label, (r.stats || r.previewQuote) ? h('small', { class: 'seg-price' }, fmt(niceDkk(resultStrategyPrice(r, k))) + ' kr.') : null))),
     h('div', { class: 'row', style: 'width:100%' },
       h('button', { class: 'btn quiet small', 'aria-label': 'Sænk prisen', onclick: () => stepPrice(-1) }, '− Billigere'),
       h('button', { class: 'btn quiet small', 'aria-label': 'Hæv prisen', onclick: () => stepPrice(1) }, '+ Dyrere'))));
 
   // beviser for prisen
-  if (r.stats) {
+  if (r.previewQuote) {
+    const q = r.previewQuote;
+    out.push(h('p', { class: 'stats', id: 'preview-sold-source' },
+      'De tre forslag bygger på sammenlignelige salg på Tradera i Sverige: ', h('b', {}, `${fmt(q.low)} / ${fmt(q.suggested)} / ${fmt(q.high)} SEK`),
+      '. Omregnet til DKK. Tradera oplyser ikke de enkelte salg eller en standfordeling. ',
+      h('a', { href: 'https://api.tradera.com/documentation/changelog', target: '_blank', rel: 'noopener noreferrer' }, 'Priskildens metode')));
+  } else if (r.stats) {
     const s = r.stats;
     out.push(h('p', { class: 'stats' },
       'Midtpris ', h('b', {}, `${fmt(s.median)} kr.`), ` af ${s.n} ${s.usedSold ? 'solgte' : 'annoncer'} · gennemsnit `, h('b', {}, `${fmt(s.mean)} kr.`),
@@ -1871,12 +1956,12 @@ function viewResult() {
     const names = { ebay: 'eBay', dba: 'DBA', gul: 'GulogGratis' };
     out.push(h('p', { class: 'stats' }, Object.entries(r.sources).map(([k, v]) => v.ok ? `${names[k] || k}: ${v.matched} af ${v.found} annoncer ${r.ident.model ? "var samme model" : "lignede din vare"}` : `${names[k] || k}: ${v.error}`).join(' · ') + '.'));
   }
-  if (r.priceKind === 'udbudt' && r.comps.length) {
+  if ((r.priceKind === 'udbudt' || r.priceKind === 'preview-evidence') && r.comps.length) {
     const checkedEbay = r.comps.every((c) => c.kilde === 'eBay DE' && c.checkedAt);
     out.push(h('p', { class: 'stats' }, (checkedEbay ? 'Udbudspriser fra eBay Tyskland.' : 'Udbudspriser fra de viste annoncer.') +
       (r.ident.model ? ' Beløbene i kroner er omtrentlige.' : ' Lignende varer kan have en anden model, stand eller størrelse.')));
   }
-  if (r.comps.some((c) => c.valuta && c.valuta !== 'DKK')) {
+  if (r.previewQuote || r.comps.some((c) => c.valuta && c.valuta !== 'DKK')) {
     out.push(h('p', { class: 'hint', id: 'fx-hint' }, settings.ratesAt
       ? `Valutakurser: ${settings.ratesSource || 'ukendt kilde'}, ${settings.ratesAt}.`
       : 'Fremmed valuta er omregnet med indbyggede ca.-kurser uden dato.'));
@@ -1903,7 +1988,7 @@ function viewResult() {
   }
   out.push(h('details', { class: 'comps', id: 'manual-comp' },
     h('summary', {}, 'Tilføj sammenligning fra en anden side'),
-    h('p', { class: 'hint', style: 'padding:0 16px' }, 'Find varen på en salgsside via søge-linksene nedenfor (fx Tradera eller Vinted), og indtast det, du ser. Din indtastning tæller med i prislejet og markeres som manuel.'),
+    h('p', { class: 'hint', style: 'padding:0 16px' }, r.priceKind === 'preview-evidence' ? 'En manuel sammenligning er en note til dig. Den ændrer ikke de dokumenterede automatiske prisforslag.' : 'Find varen på en salgsside via søge-linksene nedenfor (fx Tradera eller Vinted), og indtast det, du ser. Din indtastning tæller med i prislejet og markeres som manuel.'),
     h('div', { style: 'padding:0 16px 12px;display:grid;gap:8px' },
       h('div', { class: 'field' }, h('label', { for: 'mc-title' }, 'Titel'), h('input', { type: 'text', id: 'mc-title', placeholder: 'Fx: IKEA kontorstol sort' })),
       h('div', { class: 'field' }, h('label', { for: 'mc-price' }, 'Pris'), h('input', { type: 'text', id: 'mc-price', inputmode: 'decimal', placeholder: 'Fx: 250' })),
@@ -1927,7 +2012,9 @@ function viewResult() {
     localHandoff ? h('p', { class: 'hint' }, `Når du åbner en side, sendes kun disse søgeord: ${manualQuery}. Ingen fotos sendes.`) : null,
     h('div', { class: 'row', style: 'flex-wrap:wrap;gap:8px;margin-top:12px' },
       manualLinks.map(([name, href]) => h('a', { class: 'btn quiet small', href, target: '_blank', rel: 'noopener noreferrer' }, `Søg selv på ${name}`)))));
-  if (!localHandoff) out.push(h('div', { class: 'row', style: 'flex-wrap:wrap;gap:8px;margin-top:10px' },
+  if (r.priceKind === 'preview-evidence' && account.server && window.PreviewPricing.requestInput(r.ident))
+    out.push(h('button', {class:'btn quiet small',id:'btn-test-price-retry',onclick:retryPreviewPrices}, 'Hent markedspriser igen'));
+  if (!localHandoff && !(account.preview && isLocal())) out.push(h('div', { class: 'row', style: 'flex-wrap:wrap;gap:8px;margin-top:10px' },
     h('button', { class: 'btn quiet small', id: 'btn-refresh-prices', onclick: refreshPrices }, 'Opdater priser'),
     h('button', { class: 'btn quiet small', id: 'btn-deep-search', onclick: deepSearch }, 'Søg dybt – grundig søgning')));
   if (r.deepQueries?.length) out.push(h('p', { class: 'hint' }, `Dyb søgning brugte: ${r.deepQueries.join(' · ')}`));
@@ -2133,6 +2220,35 @@ async function refreshPrices() {
 // salgsside (fx Tradera/Vinted, hvor automatisk søgning ikke er tilladt).
 // Indtastningen er brugerens eget udsagn, markeres "Manuelt tilføjet" og tæller
 // med i prislejet på samme vilkår som andre sammenligninger.
+let previewPriceRefreshing = false;
+async function retryPreviewPrices() {
+  const r = state.result;
+  if (!r || r.priceKind !== 'preview-evidence' || !account.active || previewPriceRefreshing) return;
+  previewPriceRefreshing = true;
+  const btn = $('#btn-test-price-retry');
+  if (btn) { btn.disabled = true; btn.textContent = 'Henter priser…'; }
+  try {
+    const data = await researchPreview(r.ident, r.target);
+    if (r !== state.result) return;
+    r.comps = [...data.comps, ...r.comps.filter(c => c.manual)];
+    r.previewQuote = data.previewQuote || null;
+    r.stats = previewStats(r.comps,r.target);
+    r.note = data.note;
+    r.errors ||= {};
+    r.errors.research = '';
+    if (!r.priceDkk) {
+      const estimate = resultStrategyPrice(r, r.strategy);
+      if (estimate) r.priceDkk = niceDkk(estimate);
+    }
+    persistResult(r);
+  } catch (e) {
+    if (r === state.result) toast(e.message || 'Prisopslaget kunne ikke gennemføres.');
+  } finally {
+    previewPriceRefreshing = false;
+    if (r === state.result && screen === 'result') render();
+  }
+}
+
 function addManualComp() {
   const r = state.result;
   if (!r) return;
@@ -2152,12 +2268,14 @@ function addManualComp() {
     stand: r.target, type: 'udbudt',
     match: r.ident.model ? 'model' : 'similar', manual: true, id: 'manual-' + Date.now(),
   });
-  const exact = r.comps.filter((c) => !c.sandbox && (c.match === 'model' || !c.match));
-  const similar = r.comps.filter((c) => !c.sandbox && c.match === 'similar' && c.stand === r.target);
-  r.stats = computeStats(r.ident.model ? exact : similar.length >= 3 ? similar : [], r.target);
+  if (r.priceKind !== 'preview-evidence') {
+    const exact = r.comps.filter((c) => !c.sandbox && (c.match === 'model' || !c.match));
+    const similar = r.comps.filter((c) => !c.sandbox && c.match === 'similar' && c.stand === r.target);
+    r.stats = computeStats(r.ident.model ? exact : similar.length >= 3 ? similar : [], r.target);
+  }
   persistResult(r);
   render();
-  toast('Sammenligning tilføjet – prislejet er opdateret');
+  toast(r.priceKind === 'preview-evidence' ? 'Manuel sammenligning tilføjet' : 'Sammenligning tilføjet – prislejet er opdateret');
 }
 
 // Dyb søgning: flere søgeords-varianter på tværs af alle kilder, runde for runde.
