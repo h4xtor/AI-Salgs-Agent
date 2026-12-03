@@ -116,6 +116,17 @@
     }
     return out;
   }
+  function gulOfferLink(value) {
+    let url;
+    try { url = new URL(value); } catch { return null; }
+    if (url.origin !== 'https://www.guloggratis.dk' || url.username || url.password) return null;
+    const pathname = url.pathname.replace(/\/$/,'');
+    // Keep legacy one-segment links. The current public listing format is a
+    // UUID followed by a slug; use only the UUID as identity to avoid duplicates.
+    const real = pathname.match(/^\/annonce\/([0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12})(?:\/[a-z0-9_-]+)?$/i);
+    if (!real && !/^\/annonce\/[^/?#]+$/.test(pathname)) return null;
+    return { key: real ? '/annonce/'+real[1].toLowerCase() : pathname, href: url.origin+pathname };
+  }
   function readGulComparables(raw,input,target,now=Date.now()) {
     const seen=new Set(), out=[];
     const garment=garments.find(([,key])=>key===input.product);
@@ -124,13 +135,10 @@
          typeof c.pris!=='number'||!Number.isFinite(c.pris)||c.pris<=0||c.pris>10000||typeof c.titel!=='string'||
          c.titel.length>200||!contains(c.titel,input.brand)||getGarment({typeDa:c.titel})?.[1]!==input.product||
          (!input.sizeUnconfirmed&&!matchesSize(c.titel,input.size))||(input.model&&!contains(c.titel,input.model)))continue;
-      let url;
-      try{url=new URL(c.url);}catch{continue;}
-      if(url.origin!=='https://www.guloggratis.dk'||url.username||url.password||!/^\/annonce\/[^/?#]+\/?$/.test(url.pathname))continue;
-      const key=url.pathname.replace(/\/$/,'');
-      if(seen.has(key))continue;
-      seen.add(key);
-      out.push({id:'gul:'+key,titel:c.titel.trim(),url:url.origin+key,kilde:'Gul & Gratis',pris:c.pris,valuta:'DKK',
+      const link = gulOfferLink(c.url);
+      if (!link || seen.has(link.key)) continue;
+      seen.add(link.key);
+      out.push({id:'gul:'+link.key,titel:c.titel.trim(),url:link.href,kilde:'Gul & Gratis',pris:c.pris,valuta:'DKK',
         type:'udbudt',stand:target,match:input.model?'model':'similar',checkedAt:new Date(now).toISOString()});
     }
     return out;
@@ -143,13 +151,10 @@
       if (!c || c.kilde !== 'GulogGratis' || c.type !== 'udbudt' || c.valuta !== 'DKK' || c.stand !== target ||
           !Number.isFinite(c.pris) || c.pris <= 0 || typeof c.titel !== 'string' || c.titel.length > 200 ||
           !matches(c.titel) || market.isVehiclePart(ident,c)) continue;
-      let url;
-      try { url = new URL(c.url); } catch { continue; }
-      if (url.origin !== 'https://www.guloggratis.dk' || url.username || url.password || !/^\/annonce\/[^/?#]+\/?$/.test(url.pathname)) continue;
-      const key = url.pathname.replace(/\/$/,'');
-      if (seen.has(key)) continue;
-      seen.add(key);
-      out.push({id:'gul:'+key,titel:c.titel.trim(),url:url.origin+key,kilde:'Gul & Gratis',pris:c.pris,valuta:'DKK',
+      const link = gulOfferLink(c.url);
+      if (!link || seen.has(link.key)) continue;
+      seen.add(link.key);
+      out.push({id:'gul:'+link.key,titel:c.titel.trim(),url:link.href,kilde:'Gul & Gratis',pris:c.pris,valuta:'DKK',
         type:'udbudt',stand:target,match:input.model?'model':'similar',checkedAt:new Date(now).toISOString()});
     }
     return out;

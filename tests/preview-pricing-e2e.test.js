@@ -429,3 +429,19 @@ test('S24: current Vinted grid cards use the seller price and structured size, n
   assert.equal(await page.locator('.seg-price').count(),3);
   assert.deepEqual((await page.locator('.comp-price').allTextContents()).sort(),['155 DKK','188 DKK','220 DKK','260 DKK']);
 });
+
+test('Gul & Gratis: real UUID + slug and listed condition reach TEST prices, with one count per UUID',async t=>{
+  const cards=[100,130,165,200].map((p,i)=>
+    `<article><a href="/annonce/83c85185-3835-4223-93e1-c9cac5f9000${i}/adidas-sweatshirt-xl"><h4>Adidas sweatshirt XL</h4></a><p>${p} kr.</p><span>God, men brugt</span></article>`
+  ).join('')+`<article><a href="/annonce/83c85185-3835-4223-93e1-c9cac5f90000/opdateret-titel"><h4>Adidas sweatshirt XL</h4></a><p>120 kr.</p><span>Næsten som ny</span></article>
+    <article><a href="https://invalid.example/annonce/83c85185-3835-4223-93e1-c9cac5f90001/adidas-sweatshirt-xl"><h4>Adidas sweatshirt XL</h4></a><p>5 kr.</p><span>God, men brugt</span></article>
+    <article><a href="/annonce/83c85185-3835-4223-93e1-c9cac5f90005/adidas-sweatshirt-xl"><h4>Adidas sweatshirt XL</h4></a><p>Fragt 25 kr.</p><span>God, men brugt</span></article>
+    <article><a href="/annonce/83c85185-3835-4223-93e1-c9cac5f90006/adidas-sweatshirt-xl"><h4>Adidas sweatshirt XL</h4></a><p>30 kr.</p></article>`;
+  const page=await open(t,{configured:false,browserReply:{html:cards}});
+  await page.locator('#price-input').waitFor();
+  assert.equal(await page.locator('.seg-price').count(),3);
+  assert.match(await page.locator('#preview-price-basis').innerText({timeout:1500}),/Gul & Gratis: 4/);
+  const links=await page.locator('.comp a').evaluateAll(nodes=>nodes.map(a=>a.href));
+  assert.equal(links.length,4);
+  assert.ok(links.every(url=>url.startsWith('https://www.guloggratis.dk/annonce/')&&url.endsWith('adidas-sweatshirt-xl')));
+});
