@@ -93,6 +93,7 @@ function phoneMock({ ident, listing, ebay, dba, downloaded, onboarded, legacy, c
     ok((await t.page.evaluate(() => window.__fetched)).length === 0, 'standardkladden sender ingen søgeord til markedspladser');
     ok((await t.page.inputValue('#l-title')).startsWith('Allied Telesis AT-FS750/48'), 'lokal annonce er klar uden prissøgning');
     ok(await t.page.inputValue('#price-input') === '', 'der gættes ikke en pris');
+    ok(await t.page.locator('#facebook-export, a[href*="facebook.com"]').count() === 0, 'standardappen viser ikke Facebook Marketplace-kladden');
     const links = await t.page.locator('#local-price-links a').evaluateAll(nodes => nodes.map(a => ({
       host: new URL(a.href).host, href: a.href, rel: a.rel,
     })));
