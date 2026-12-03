@@ -3,7 +3,11 @@ import {scanLabel,classify,rankedViews} from './engine.mjs';
 import {makeHandoff} from './marketplace-handoff.mjs';
 import {useVisualEvidence} from './vision-evidence.mjs';
 const $=id=>document.getElementById(id);
-let previewUrl, task=0;
+let previewUrl, task=0, analyzing=false;
+function syncAnalysisButton() {
+  $('analyze').disabled=analyzing || !$('photo').files[0];
+}
+const waitingForPrevious='Afslutter forrige analyse på enheden. Vent lidt, og start derefter med de nye billeder.';
 const labelFields=['brand','model','size','material'];
 const autoValue=new Map();
 function suggest(field,value) {
@@ -36,8 +40,8 @@ function refreshPhoto() {
   if (previewUrl) URL.revokeObjectURL(previewUrl);
   const photo=$('photo').files[0];
   $('preview').hidden=!photo;
-  $('analyze').disabled=!photo;
-  $('status').textContent='';
+  syncAnalysisButton();
+  $('status').textContent=photo && analyzing ? waitingForPrevious : '';
   $('result').hidden=true;
   clearHandoff();
   $('evidence').hidden=true;
@@ -46,7 +50,7 @@ function refreshPhoto() {
   else $('preview').removeAttribute('src');
 }
 $('photo').addEventListener('change',refreshPhoto);
-$('label').addEventListener('change',()=>{clearHandoff();resetLabelSuggestions();$('result').hidden=true;$('ocr').textContent='';task++; $('status').textContent=''; $('analyze').disabled=!$('photo').files[0]; $('evidence').hidden=true;});
+$('label').addEventListener('change',()=>{clearHandoff();resetLabelSuggestions();$('result').hidden=true;$('ocr').textContent='';task++; $('status').textContent=analyzing ? waitingForPrevious : ''; syncAnalysisButton(); $('evidence').hidden=true;});
 async function jpeg(file,max) {
   const img=new Image(), url=URL.createObjectURL(file);
   try {
@@ -74,17 +78,20 @@ async function labelInput(file) {
 }
 $('analyze').addEventListener('click',async()=>{
   const photo=$('photo').files[0], label=$('label').files[0];
-  if (!photo) return;
+  if (!photo || analyzing) return;
+  analyzing=true;
   clearHandoff();
   const id=++task;
   const status=s=>{if(id===task)$('status').textContent=s;};
-  $('analyze').disabled=true;
+  syncAnalysisButton();
   status('Klargør foto på enheden…');
   const errors=[];
   let labelText='', sizeHint='';
   try {
     try {
-      const candidate=await scanLabel(await labelInput(label || photo),status,!!label);
+      const labelBlob=await labelInput(label || photo);
+      if(id!==task)return;
+      const candidate=await scanLabel(labelBlob,status,!!label);
       const ocr=labelText=candidate.text; sizeHint=candidate.sizeHint;
       if(id!==task)return;
       $('evidence').hidden=!ocr.trim();$('ocr').textContent=ocr.trim();
@@ -95,8 +102,10 @@ $('analyze').addEventListener('click',async()=>{
       const brand=ocr.match(/^\s*(?:brand|mærke|fabrikat|manufacturer)\s*[:=]\s*([^\n]{2,45})$/im)?.[1]?.trim();
       if(brand) suggest('brand',brand);
     } catch {errors.push('Tekstgenkendelse kunne ikke køres. Skriv evt. mærkatets oplysninger selv.');}
+    if(id!==task)return;
     try {
       const visualInput=await jpeg(photo,512);
+      if(id!==task)return;
       const raw=await classify(visualInput,status);
       if(id!==task)return;
       const brand=readBrand(labelText, raw, !!label);
@@ -123,7 +132,11 @@ $('analyze').addEventListener('click',async()=>{
       else errors.push('Varetypen var usikker. Skriv den selv.');
     } catch {errors.push('Billedgenkendelse kunne ikke startes på denne enhed. Tjek forbindelsen eller udfyld varetypen selv.');}
     status(errors.length?errors.join(' '):'Analysen er klar. Tjek oplysningerne nedenfor.');
-  } finally {if(id===task) $('analyze').disabled=false;}
+  } finally {
+    analyzing=false;
+    syncAnalysisButton();
+    if(id!==task)$('status').textContent=$('photo').files[0] ? 'Klar til at analysere de nye billeder.' : '';
+  }
 });
 $('draft').addEventListener('click',()=>{
   const reviewed=Object.fromEntries([...searchFields,'notes','material'].map(k=>[k,$(k).value]));
