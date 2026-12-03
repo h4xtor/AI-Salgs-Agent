@@ -42,7 +42,9 @@ async function open(t,{rows=comps,configured=true,soldQuote=null,rpc,offline=fal
       fetchPage:async data=>{
         if (!browserReply) throw new Error('Browser fixture unavailable');
         window.__marketBrowserCalls.push(data);
-        const reply = browserReply.byHost ? browserReply.byHost[new URL(data.url).host] : browserReply;
+        const url = new URL(data.url);
+        const query = url.searchParams.get('q') || url.searchParams.get('search_text') || url.searchParams.get('_nkw') || decodeURIComponent(url.pathname.split('/q-')[1] || '');
+        const reply = browserReply.byQuery?.[url.host]?.[query] || (browserReply.byHost ? browserReply.byHost[url.host] : browserReply);
         if (!reply) throw new Error('No fixture for host');
         if (window.__blockMarket || reply.blocked) throw Object.assign(new Error('PUBLIC_MARKET_BLOCKED'),{code:'PUBLIC_MARKET_BLOCKED'});
         return {...reply,finalUrl:data.url};
@@ -337,9 +339,9 @@ test('S24 regression: unconfirmed size still searches all five approved browser 
   const page=await open(t,{configured:true,unconfirmedSize:true,browserMarkets:['dba','ebay','tradera','vinted'],browserReply:{byHost:catalog}});
   await page.locator('#price-input').waitFor();
   const calls=await page.evaluate(()=>window.__marketBrowserCalls);
-  assert.deepEqual(calls.map(c=>new URL(c.url).host).sort(),['www.dba.dk','www.ebay.com','www.guloggratis.dk','www.tradera.com','www.vinted.dk']);
+  assert.deepEqual([...new Set(calls.map(c=>new URL(c.url).host))].sort(),['www.dba.dk','www.ebay.com','www.guloggratis.dk','www.tradera.com','www.vinted.dk']);
   for (const c of calls) {
-    assert.match(decodeURIComponent(c.url).replace(/\+/g,' '),/Adidas sweatshirt/i);
+    assert.match(decodeURIComponent(c.url).replace(/\+/g,' '),/Adidas (?:sweatshirt|sweattrøje|collegetröja)/i);
     assert.doesNotMatch(decodeURIComponent(c.url),/XL|notes|data:image/i);
   }
   assert.equal((await page.evaluate(()=>window.__accountCalls)).filter(c=>c.path==='/v1/listings/test-prices').length,0);
@@ -358,7 +360,7 @@ test('S24: Som ny still gets used asking prices, all five source statuses, and a
   });
   await page.locator('#price-input').waitFor();
   const calls=await page.evaluate(()=>window.__marketBrowserCalls);
-  assert.deepEqual(calls.map(c=>new URL(c.url).host).sort(),['www.dba.dk','www.ebay.com','www.guloggratis.dk','www.tradera.com','www.vinted.dk']);
+  assert.deepEqual([...new Set(calls.map(c=>new URL(c.url).host))].sort(),['www.dba.dk','www.ebay.com','www.guloggratis.dk','www.tradera.com','www.vinted.dk']);
   assert.ok(Number(await page.inputValue('#price-input'))>0,'Som ny should not require factory-new comparisons');
   assert.equal(await page.locator('.seg-price').count(),3);
   assert.match(await page.locator('#preview-source-status').innerText(),/eBay: blokering/);
@@ -375,4 +377,55 @@ test('S24: with several markets but insufficient evidence, the result never blam
   assert.equal(await page.locator('.seg-price').count(),0);
   assert.match(await page.locator('.notice.warn').first().innerText(),/på tværs af markedspladserne/);
   assert.doesNotMatch(await page.locator('.notice.warn').first().innerText(),/fra Gul & Gratis/);
+});
+
+test('S24 coverage: a full DBA result does not stop careful search of other markets',async t=>{
+  const catalog={
+    ...browserMarketHtml,
+    'www.ebay.com':{blocked:true},
+    'www.tradera.com':{html:''},
+    'www.vinted.dk':{html:''},
+  };
+  const page=await open(t,{configured:false,unconfirmedSize:true,browserMarkets:['dba','ebay','tradera','vinted'],
+    browserReply:{byHost:catalog,byQuery:{
+      'www.tradera.com':{'Adidas collegetröja':{html:'<article><a href="/item/100000/90000001/adidas"><h3>Adidas collegetröja XL</h3></a><p>Mycket gott skick</p><p>Köp nu 280 kr</p></article>'}},
+      'www.vinted.dk':{'Adidas sweattrøje':{html:'<article><a href="/items/7833183500-adidas"><h3>Adidas sweattrøje XL</h3></a><p>Meget god</p><p data-testid="item-price">220 kr</p></article>'}},
+      'www.guloggratis.dk':{'Adidas sweattrøje':{html:publicCards('Adidas sweattrøje XL')}},
+    }}
+  });
+  await page.locator('#price-input').waitFor();
+  const calls=await page.evaluate(()=>window.__marketBrowserCalls);
+  const count=host=>calls.filter(c=>new URL(c.url).host===host).length;
+  assert.equal(count('www.ebay.com'),1,'no retry after an access challenge');
+  assert.equal(count('www.dba.dk'),1,'no unnecessary repeat with four matches');
+  assert.equal(count('www.tradera.com'),2,'second safe Swedish query finds a relevant offer');
+  assert.equal(count('www.vinted.dk'),2);
+  assert.equal(count('www.guloggratis.dk'),2);
+  const basis = await page.locator('#preview-price-basis').innerText({timeout:1500});
+  assert.match(basis,/DBA: 4/);
+  assert.match(basis,/Tradera: 1/);
+  assert.match(basis,/Vinted: 1/);
+  assert.match(basis,/Gul & Gratis: 4/);
+  assert.doesNotMatch(basis,/eBay/);
+  assert.equal(await page.locator('.seg-price').count(),3);
+});
+
+test('S24: current Vinted grid cards use the seller price and structured size, never buyer protection',async t=>{
+  const cards=[155,188,220,260].map((p,i)=>{
+    const id=8511419914+i, prefix='product-item-id-'+id;
+    return `<div data-testid="grid-item"><div data-testid="${prefix}">
+      <a href="/items/${id}-sweatshirt?referrer=catalog" data-testid="${prefix}--overlay-link" aria-labelledby="name-${id}">
+        <span id="name-${id}" hidden>Adidas sweattrøje, varemærke: adidas, artiklens stand: Meget god, størrelse: XL / 42 / 14, ${p}.00 kr, ${p+9}.00 kr</span>
+      </a><p data-testid="${prefix}--description-title">adidas</p>
+      <p data-testid="${prefix}--description-subtitle">XL / 42 / 14 · Meget god</p>
+      <span data-testid="${prefix}--price-text">${p},00 kr.</span><button>${p+9},00 kr. inkl. køberbeskyttelse</button>
+    </div></div>`;
+  }).join('');
+  const page=await open(t,{configured:false,browserMarkets:['dba','ebay','tradera','vinted'],
+    browserReply:{byHost:{'www.guloggratis.dk':{html:''},'www.dba.dk':{html:''},'www.ebay.com':{blocked:true},
+      'www.tradera.com':{html:''},'www.vinted.dk':{html:''}},byQuery:{'www.vinted.dk':{'Adidas sweattrøje':{html:cards}}}}});
+  await page.locator('#price-input').waitFor();
+  assert.match(await page.locator('#preview-price-basis').innerText({timeout:1500}),/Vinted: 4/);
+  assert.equal(await page.locator('.seg-price').count(),3);
+  assert.deepEqual((await page.locator('.comp-price').allTextContents()).sort(),['155 DKK','188 DKK','220 DKK','260 DKK']);
 });

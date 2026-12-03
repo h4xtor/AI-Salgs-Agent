@@ -457,14 +457,21 @@ function previewBrowserQueries(ident, input) {
   return [...new Set([input.query, alt].map(clean).filter(Boolean))];
 }
 
+function previewQueriesForMarket(ident, input, key, deep) {
+  const followup = ['dba','ebay','tradera','vinted'].every(m => account.previewBrowserMarkets?.includes(m))
+    ? window.PreviewPricing.browserFallback(input,key) : '';
+  return [...new Set([input.query,followup,...(deep ? previewBrowserQueries(ident,input) : [])].filter(Boolean))];
+}
+
 async function researchPreviewPublicGul(ident, input, condition, {deep = false} = {}) {
   const ai = localAi();
   const result = (comps, state, note, deepQueries) => ({comps, note, gulState: state, deepQueries,
     previewSources: window.PreviewPricing.sourceLabels({gul:state, ebay:'disabled', tradera:'disabled'})});
   if (!ai?.fetchPage) return result([], 'unavailable', 'Denne enhed har ingen lokal søgebrowser til Gul & Gratis.');
   const attempted = [], found = [];
-  const queries = deep ? previewBrowserQueries(ident, input) : [input.query];
+  const queries = previewQueriesForMarket(ident,input,'gul',deep);
   for (const query of queries) {
+    if (!deep && found.length) break;
     const lookup = window.Market.searchUrls(query).gul;
     attempted.push(query);
     try {
@@ -493,35 +500,36 @@ async function researchPreviewPublicGul(ident, input, condition, {deep = false} 
 }
 
 async function researchPreviewLegacyBrowser(ident, input, condition, sourceKeys, deep) {
-  const market = window.Market, ai = localAi(), comps = [], statuses = {};
-  const queries = deep ? previewBrowserQueries(ident,input) : [input.query];
-  const attempted = [];
-  let remaining = sourceKeys;
-  for (const query of queries) {
-    if (!remaining.length) break;
-    attempted.push(query);
-    const rs = await market.research({...ident, model: input.model || '', searchQuery:query,searchQueryDa:query},
-      async (url,key) => {
-        const page = await ai.fetchPage({url,strictPublicMarket:key,timeoutMs:12000,settleMs:1500});
-        const expected = new URL(url), final = new URL(page.finalUrl);
-        const queryKey = {dba:'q',ebay:'_nkw',tradera:'q',vinted:'search_text'}[key];
-        if (final.origin!==expected.origin || final.pathname.replace(/\/$/,'')!==expected.pathname.replace(/\/$/,'') ||
-            final.username || final.password || final.hash ||
-            final.searchParams.get(queryKey)!==expected.searchParams.get(queryKey)) {
-          throw Object.assign(new Error('Søgesiden omdirigerede uden for opslaget'), {code:'PUBLIC_MARKET_BLOCKED'});
-        }
-        return page;
-      },{sourceKeys:remaining,retryNetwork:false});
-    const rows = window.PreviewPricing.readLegacyBrowserComparables(rs.comps,input,condition);
-    comps.push(...rows);
-    remaining = remaining.filter(key => {
+  const market = window.Market, ai = localAi();
+  const routes = await Promise.all(sourceKeys.map(async key => {
+    const comps = [], attempted = [];
+    let state = 'unavailable';
+    for (const query of previewQueriesForMarket(ident,input,key,deep)) {
+      if (!deep && comps.length) break;
+      attempted.push(query);
+      const rs = await market.research({...ident, model: input.model || '', searchQuery:query,searchQueryDa:query},
+        async (url) => {
+          const page = await ai.fetchPage({url,strictPublicMarket:key,timeoutMs:12000,settleMs:1500});
+          const expected = new URL(url), final = new URL(page.finalUrl);
+          const queryKey = {dba:'q',ebay:'_nkw',tradera:'q',vinted:'search_text'}[key];
+          if (final.origin!==expected.origin || final.pathname.replace(/\/$/,'')!==expected.pathname.replace(/\/$/,'') ||
+              final.username || final.password || final.hash ||
+              final.searchParams.get(queryKey)!==expected.searchParams.get(queryKey)) {
+            throw Object.assign(new Error('Søgesiden omdirigerede uden for opslaget'), {code:'PUBLIC_MARKET_BLOCKED'});
+          }
+          return page;
+        },{sourceKeys:[key],retryNetwork:false});
       const result = rs.sources[key];
-      const verified = rows.some(x => x.kilde.toLowerCase()===key);
-      statuses[key] = result?.blocked ? 'blocked' : verified || statuses[key]==='ready' ? 'ready' : result?.ok ? 'insufficient' : 'unavailable';
-      return result?.ok;
-    });
-  }
-  return {comps:market.dedupComps(comps),previewSources:window.PreviewPricing.sourceLabels(statuses),deepQueries:attempted};
+      const rows = window.PreviewPricing.readLegacyBrowserComparables(rs.comps,input,condition);
+      comps.push(...rows);
+      state = result?.blocked ? 'blocked' : comps.length ? 'ready' : result?.ok ? 'insufficient' : 'unavailable';
+      if (!result?.ok) break;
+    }
+    return {key,comps,attempted,state};
+  }));
+  const statuses = Object.fromEntries(routes.map(r=>[r.key,r.state]));
+  return {comps:market.dedupComps(routes.flatMap(r=>r.comps)),
+    previewSources:window.PreviewPricing.sourceLabels(statuses),deepQueries:routes.flatMap(r=>r.attempted)};
 }
 
 function previewSizeNotice(input, note) {
@@ -766,22 +774,28 @@ function quantile(sorted, q) {
   return sorted[lo] + (sorted[hi] - sorted[lo]) * (pos - lo);
 }
 
-function computeStats(comps, target) {
+function computeStats(comps, target, trackSources=false) {
   const withDkk = comps.map((c) => ({ ...c, dkk: toDkk(c.pris, c.valuta) })).filter((c) => c.dkk);
   let pool = withDkk.filter((c) => c.stand === target);
   if (pool.length < 3) pool = withDkk;
   const sold = pool.filter((c) => c.type === 'solgt');
-  if (sold.length >= 3) pool = sold;
+  const usedSold = sold.length >= 3;
+  if (usedSold) pool = sold;
   if (!pool.length) return null;
   let vals = pool.map((c) => c.dkk).sort((a, b) => a - b);
   if (vals.length >= 5) {
     const q1 = quantile(vals, 0.25), q3 = quantile(vals, 0.75), iqr = q3 - q1;
     const kept = vals.filter((v) => v >= q1 - 1.5 * iqr && v <= q3 + 1.5 * iqr);
-    if (kept.length >= 3) vals = kept;
+    if (kept.length >= 3) {
+      vals = kept;
+      if (trackSources) pool = pool.filter(c => c.dkk >= q1 - 1.5 * iqr && c.dkk <= q3 + 1.5 * iqr);
+    }
   }
+  const sourceCounts = trackSources ? Object.fromEntries([...new Set(pool.map(c=>c.kilde))]
+    .map(source=>[source,pool.filter(c=>c.kilde===source).length])) : undefined;
   const median = quantile(vals, 0.5);
   const mean = vals.reduce((s, v) => s + v, 0) / vals.length;
-  return { n: vals.length, median, mean, q1: quantile(vals, 0.25), q3: quantile(vals, 0.75), min: vals[0], max: vals[vals.length - 1], usedSold: pool === sold };
+  return { n: vals.length, median, mean, q1: quantile(vals, 0.25), q3: quantile(vals, 0.75), min: vals[0], max: vals[vals.length - 1], usedSold, ...(trackSources ? {sourceCounts} : {}) };
 }
 
 function niceDkk(v) {
@@ -1134,7 +1148,7 @@ function setStep(key, value) {
 }
 
 function previewStats(comps, target) {
-  const stats = computeStats(comps.filter(c => !c.manual && c.stand === target), target);
+  const stats = computeStats(comps.filter(c => !c.manual && c.stand === target), target, true);
   return stats?.n >= 4 ? stats : null;
 }
 
@@ -1372,30 +1386,70 @@ function salvageJson(text) {
 
 /* ---------- tekstlæser (OCR) ---------- */
 // Kører Googles tekstlæser på telefonen. Fejler den, fortsætter appen uden (og er så mere forsigtig med modelnumre).
+async function readOcrBatch(ai, images, timeoutMs) {
+  let timer;
+  try {
+    return await Promise.race([ai.ocr({ images }), new Promise((_, reject) => {
+      timer = setTimeout(() => reject(new Error('Tekstlæseren svarede ikke i tide.')), timeoutMs);
+    })]);
+  } finally { clearTimeout(timer); }
+}
+
+function needsLabelZoom(lines, region) {
+  return lines.some(({ box, conf, img }) => {
+    if (img !== region.img || !Array.isArray(box) || !box.every(Number.isFinite)) return false;
+    const [x, y, w, h] = box;
+    return w > 0 && h > 0 && x < region.x + region.w && y < region.y + region.h &&
+      x + w > region.x && y + h > region.y && (h < 20 || (conf > 0 && conf < 0.85));
+  });
+}
+
 async function runOcr() {
   await draftReady;
   const ai = localAi();
   if (!ai || typeof ai.ocr !== 'function') return null;
-  const hi = state.photos.map((p) => p.ocrUrl || p.dataUrl);
+  const photos = state.photos.slice();
+  const id = runId;
+  const hi = photos.map((p) => p.ocrUrl || p.dataUrl);
   try {
-    const res = await Promise.race([ai.ocr({ images: hi }), new Promise((_, rej) => setTimeout(() => rej(new Error('Tekstlæseren svarede ikke inden 60 sekunder')), 60000))]);
+    const res = await readOcrBatch(ai, hi, 60000);
     const lines = Ocr.flatten(res);
     const pack = { lines, engine: res.engine || '', ms: res.ms || 0, crop: null, imageCount: hi.length,
-      fullSize: state.photos.map(photo => Boolean(photo.ocrUrl)) };
+      fullSize: photos.map(photo => Boolean(photo.ocrUrl)) };
     const region = Ocr.labelRegion(res);
-    if (region) { try { pack.crop = await cropImage(hi[region.img], region); } catch (e) { logError('ocr-crop', e); } }
+    if (region) {
+      try {
+        pack.crop = await cropImage(hi[region.img], region);
+        // TEST: med små eller usikkert læste bogstaver, læs ét forstørret
+        // mærkat på telefonen. Brug kun et udsnit af det originale store foto.
+        if (account.preview && isLocal() && pack.fullSize[region.img] && id === runId && needsLabelZoom(lines, region)) {
+          const zoom = await cropImage(hi[region.img], region, { scaleUp: 2 });
+          if (id !== runId) return pack;
+          const second = await readOcrBatch(ai, [zoom], 8000);
+          const reread = Ocr.flatten(second);
+          pack.ms += Number(second.ms) || 0;
+          // Bevar første aflæsning. Forskellige værdier skal vises til kontrol,
+          // ikke afgøres ud fra hvilket svar der kom sidst. Isolér udsnittet så
+          // en løs overskrift ikke matches med næste linje på det andet foto.
+          if (reread.length && reread.every(line => line.conf >= 0.85)) {
+            pack.fullSize.push(true);
+            pack.lines.push(...reread.map(line => ({ ...line, img: hi.length })));
+          }
+        }
+      } catch (e) { logError('ocr-crop', e); }
+    }
     return pack;
   } catch (e) { logError('ocr', e); return null; }
 }
 
-function cropImage(dataUrl, r) {
+function cropImage(dataUrl, r, { scaleUp = 1 } = {}) {
   return new Promise((resolve, reject) => {
     const img = new Image();
     img.onload = () => {
       // Boksene er målt på det billede, tekstlæseren fik. Skaler, hvis browseren ser en anden størrelse.
       const sx = img.naturalWidth / (r.w0 || img.naturalWidth), sy = img.naturalHeight / (r.h0 || img.naturalHeight);
       const x = r.x * sx, y = r.y * sy, w = r.w * sx, hgt = r.h * sy;
-      const scale = Math.min(1, 1024 / Math.max(w, hgt));
+      const scale = Math.min(scaleUp, 1024 / Math.max(w, hgt));
       const c = document.createElement('canvas');
       c.width = Math.max(1, Math.round(w * scale)); c.height = Math.max(1, Math.round(hgt * scale));
       c.getContext('2d').drawImage(img, x, y, w, hgt, 0, 0, c.width, c.height);
@@ -2115,6 +2169,12 @@ function viewResult() {
       r.errors?.research || r.note || 'Skriv din egen pris på skiltet.'));
   }
   if (r.stats && previewLikeNew(r.ident,r.stand)) out.push(h('p', {class:'hint'}, 'Som ny sammenlignes med udbudspriser på brugtmarkedet. Tjek standen i de viste annoncer.'));
+  if (r.priceKind === 'preview-evidence' && !r.previewQuote && r.stats?.sourceCounts) {
+    const basis = Object.entries(r.stats.sourceCounts);
+    out.push(h('p', {class:'stats',id:'preview-price-basis'},
+      'Annoncer i prisgrundlaget: ' + basis.map(([name,count])=>name + ': ' + count).join(' · ') +
+      (basis.length === 1 ? '. Kun ét marked havde brugbart prisgrundlag.' : '.')));
+  }
   if (r.previewSources?.length) out.push(h('p', { class:'stats', id:'preview-source-status' },
     r.previewSources.map(({name,state}) => name + ': ' + state).join(' · ')));
   if (r.sources) {
