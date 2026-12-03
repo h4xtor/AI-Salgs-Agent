@@ -21,7 +21,7 @@ const comps = [15,25,40,55].map((pris,index)=>({
   pris, valuta:'EUR', type:'udbudt', stand:'brugt', match:'similar',
   url:'https://www.ebay.de/itm/11111111111'+index, checkedAt:new Date().toISOString()
 }));
-async function open(t,{rows=comps,configured=true,soldQuote=null,rpc,offline=false,browserReply=null,nonClothing=false}={}){
+async function open(t,{rows=comps,configured=true,soldQuote=null,rpc,offline=false,browserReply=null,nonClothing=false,browserMarkets=[]}={}){
   const page=await browser.newPage({viewport:{width:390,height:844},locale:'da-DK'});
   t.after(()=>page.close());
   if(rpc)await page.exposeFunction('__previewPricesRPC',rpc);
@@ -42,15 +42,17 @@ async function open(t,{rows=comps,configured=true,soldQuote=null,rpc,offline=fal
       fetchPage:async data=>{
         if (!browserReply) throw new Error('Browser fixture unavailable');
         window.__marketBrowserCalls.push(data);
-        if (window.__blockMarket || browserReply.blocked) throw Object.assign(new Error('PUBLIC_MARKET_BLOCKED'),{code:'PUBLIC_MARKET_BLOCKED'});
-        return {...browserReply,finalUrl:data.url};
+        const reply = browserReply.byHost ? browserReply.byHost[new URL(data.url).host] : browserReply;
+        if (!reply) throw new Error('No fixture for host');
+        if (window.__blockMarket || reply.blocked) throw Object.assign(new Error('PUBLIC_MARKET_BLOCKED'),{code:'PUBLIC_MARKET_BLOCKED'});
+        return {...reply,finalUrl:data.url};
       }
     };
   },{rows,soldQuote,offline,browserReply,nonClothing});
   // Set test audience and simulate a preview build with or without a configured server.
   await page.route('**/account.js',async route=>{
     const original=await route.fetch();
-    const prefix=`window.__SALGS_ACCOUNT_FIXTURE.preview=true; window.__SALGS_ACCOUNT_FIXTURE.localMode=${!configured};\n`;
+    const prefix=`window.__SALGS_ACCOUNT_FIXTURE.preview=true; window.__SALGS_ACCOUNT_FIXTURE.localMode=${!configured}; window.__SALGS_ACCOUNT_FIXTURE.previewBrowserMarkets=${JSON.stringify(browserMarkets)};\n`;
     await route.fulfill({response:original,body:prefix+await original.text()});
   });
   await page.goto(origin);
@@ -264,4 +266,62 @@ test('RESTORE: local refresh and deep search keep a hand-edited price and stop o
   assert.equal(calls.length,3);
   assert.equal(await page.inputValue('#price-input'),'499');
   assert.ok(calls.every(c=>c.strictPublicGul && new URL(c.url).hostname==='www.guloggratis.dk'));
+});
+
+const browserMarketHtml={
+  'www.dba.dk':{html:[165,185,225,250].map((p,i)=>
+    `<article><a href="/recommerce/forsale/item/${1000+i}"><h2>Adidas sweatshirt XL</h2></a><span>${p} kr</span></article>`).join('')},
+  'www.ebay.com':{html:[15,20,30,40].map((p,i)=>
+    `<li class="s-item"><a href="/itm/${1111111100+i}"></a><span class="s-item__title">Adidas sweatshirt XL</span><span class="s-item__price">$${p}.00</span><span class="SECONDARY_INFO">Pre-owned</span></li>`).join('')},
+  'www.guloggratis.dk':{html:''}
+};
+test('BROWSER RESTORE: approved DBA and eBay browser sources power automatic prices without a server',async t=>{
+  const page=await open(t,{configured:false,browserMarkets:['dba','ebay'],browserReply:{byHost:browserMarketHtml}});
+  await page.locator('#price-input').waitFor();
+  const calls=await page.evaluate(()=>window.__marketBrowserCalls);
+  assert.deepEqual(calls.map(c=>new URL(c.url).host).sort(),['www.dba.dk','www.ebay.com','www.guloggratis.dk']);
+  assert.equal((await page.evaluate(()=>window.__accountCalls)).length,0);
+  assert.equal(await page.locator('.seg-price').count(),3);
+  assert.match(await page.locator('#preview-source-status').innerText(),/DBA: data modtaget/);
+  assert.match(await page.locator('#preview-source-status').innerText(),/eBay: data modtaget/);
+  for(const c of calls.filter(c=>!c.strictPublicGul)) assert.ok(['dba','ebay'].includes(c.strictPublicMarket));
+});
+test('BROWSER RESTORE: blocked DBA does not stop eBay or retry the challenge',async t=>{
+  const page=await open(t,{configured:false,browserMarkets:['dba','ebay'],browserReply:{byHost:{...browserMarketHtml,'www.dba.dk':{blocked:true}}}});
+  await page.locator('#price-input').waitFor();
+  const calls=await page.evaluate(()=>window.__marketBrowserCalls);
+  assert.equal(calls.filter(c=>new URL(c.url).hostname==='www.dba.dk').length,1);
+  assert.equal(calls.filter(c=>new URL(c.url).hostname==='www.ebay.com').length,1);
+  assert.equal(await page.locator('.seg-price').count(),3);
+  assert.match(await page.locator('#preview-source-status').innerText(),/DBA: blokering/);
+});
+test('BROWSER RESTORE: the ordinary TEST build does not query unapproved browser sources',async t=>{
+  const page=await open(t,{configured:false,browserReply:{byHost:browserMarketHtml}});
+  await page.locator('#price-input').waitFor();
+  const calls=await page.evaluate(()=>window.__marketBrowserCalls);
+  assert.deepEqual(calls.map(c=>new URL(c.url).host),['www.guloggratis.dk']);
+});
+
+test('BROWSER RESTORE: approved Tradera and Vinted collect fixed asking prices, not bids or buyer fees',async t=>{
+  const catalog={
+    'www.tradera.com':{html:[150,180,210,270].map((p,i)=>
+      `<article><a href="/item/100000/${34567000+i}/adidas"><h3>Adidas sweatshirt XL</h3></a><p>Mycket gott skick</p><p>Köp nu ${p} kr</p></article>`).join('')+
+      '<article><a href="/item/100000/90000001/adidas"><h3>Adidas sweatshirt XL</h3></a><p>Mycket gott skick</p><p>Ledande bud 5 kr</p></article>'},
+    'www.vinted.dk':{html:[130,170,215,265].map((p,i)=>
+      `<article><a href="/items/${7833183500+i}-adidas"><h3>Adidas sweatshirt XL</h3></a><p>Meget god</p><p data-testid="item-price">${p} kr</p><p>${p+17} kr inkl. køberbeskyttelse</p></article>`).join('')},
+    'www.guloggratis.dk':{html:''},
+  };
+  const page=await open(t,{configured:false,browserMarkets:['tradera','vinted'],browserReply:{byHost:catalog}});
+  await page.locator('#price-input').waitFor();
+  const calls=await page.evaluate(()=>window.__marketBrowserCalls);
+  assert.deepEqual(calls.map(c=>new URL(c.url).host).sort(),['www.guloggratis.dk','www.tradera.com','www.vinted.dk']);
+  assert.equal((await page.evaluate(()=>window.__accountCalls)).length,0);
+  assert.equal(await page.locator('.seg-price').count(),3);
+  assert.match(await page.locator('#preview-source-status').innerText(),/Tradera: data modtaget/);
+  assert.match(await page.locator('#preview-source-status').innerText(),/Vinted: data modtaget/);
+  await page.locator('summary').filter({hasText:'Se de 8 sammenligninger'}).click();
+  assert.equal(await page.locator('.comp a').count(),8);
+  assert.ok(!(await page.locator('.comp a').evaluateAll(nodes=>nodes.map(a=>a.href))).some(url=>url.includes('90000001')));
+  const rows=await page.locator('.comp').allTextContents();
+  assert.ok(rows.every(row=>!row.includes('147 kr')));
 });

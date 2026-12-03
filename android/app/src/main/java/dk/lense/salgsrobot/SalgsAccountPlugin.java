@@ -13,8 +13,13 @@ import com.getcapacitor.annotation.CapacitorPlugin;
 public class SalgsAccountPlugin extends Plugin {
     @PluginMethod
     public void configuration(PluginCall call) {
+        boolean preview = "preview".equals(BuildConfig.FLAVOR);
+        com.getcapacitor.JSArray markets = new com.getcapacitor.JSArray();
+        if (preview && !BuildConfig.SALGS_TEST_BROWSER_MARKETS.isEmpty()) {
+            for (String market : BuildConfig.SALGS_TEST_BROWSER_MARKETS.split(",")) markets.put(market);
+        }
         call.resolve(new JSObject().put("origin", BuildConfig.SALGS_API_ORIGIN)
-            .put("preview", "preview".equals(BuildConfig.FLAVOR)));
+            .put("preview", preview).put("previewBrowserMarkets", markets));
     }
 
     @PluginMethod

@@ -136,6 +136,48 @@
     return out;
   }
 
+  // Browser listings only. Do not mix in current bids, shipping or buyer protection.
+  function parseNordicCatalog(html, key) {
+    const tradera = key === 'tradera';
+    const origin = tradera ? 'https://www.tradera.com' : 'https://www.vinted.dk';
+    const doc = new DOMParser().parseFromString(html, 'text/html');
+    const hrefSelector = tradera ? 'a[href*="/item/"]' : 'a[href*="/items/"]';
+    const cards = doc.querySelectorAll('article,[data-testid*="item-card"],li[data-item-id]');
+    const seen = new Set(), rows = [];
+    for (const card of cards) {
+      const links = [...card.querySelectorAll(hrefSelector)];
+      if (!links.length) continue;
+      let url;
+      try { url = new URL(links[0].getAttribute('href'),origin); } catch { continue; }
+      if (url.origin !== origin || url.username || url.password ||
+          !(tradera ? /^\/item\/[0-9]+\/[0-9]+(?:\/[^/]+)?\/?$/ : /^\/items\/[0-9]+(?:-[^/]+)?\/?$/).test(url.pathname)) continue;
+      // Reject composite containers with more than one offer.
+      if (links.some(link => {
+        try { return new URL(link.getAttribute('href'),origin).pathname !== url.pathname; } catch { return true; }
+      })) continue;
+      const titleEl = card.querySelector('h2,h3,h4,[itemprop="name"],[data-testid$="--title"]');
+      const titel = (titleEl?.textContent || links[0].getAttribute('title') || '').replace(/\s+/gu,' ').trim();
+      if (!titel) continue;
+      const priceNodes = [...card.querySelectorAll('p,span,[itemprop="price"]')].filter(n => n.children.length === 0);
+      const tagged = priceNodes.filter(n => n.matches('[itemprop="price"],[data-testid="item-price"],[data-testid$="--price"]'));
+      const acceptable = tradera ? /^(?:köp nu|fast pris)\s*:?\s*[\d.,\s]+\s*(?:kr\.?|SEK)$/i : /^[\d.,\s]+\s*(?:kr\.?|DKK)$/i;
+      const found = [...new Set((!tradera && tagged.length ? tagged : priceNodes)
+        .map(n=>n.textContent.trim()).filter(v=>acceptable.test(v)))];
+      if (found.length !== 1) continue;
+      const p = parsePrice(found[0].replace(/^(?:köp nu|fast pris)\s*:?\s*/i,''));
+      if (!p) continue;
+      const text = card.textContent.replace(/\s+/gu,' ');
+      const cond = /defekt|reservedel|reservdel/i.test(text) ? 'defekt' :
+        /ny med (?:prism[æä]rker|etikett)|ny uden prism[æä]rker|ny utan etikett|helt ny|oanvänd|ubrugt/i.test(text) ? 'ny' :
+        /mycket gott skick|gott skick|begagnad|använd|meget god|god stand|som ny|brugt/i.test(text) ? 'brugt' : '';
+      if (!cond || cond === 'defekt' || seen.has(url.pathname)) continue;
+      seen.add(url.pathname);
+      rows.push({kilde:tradera?'Tradera':'Vinted',titel,pris:p.value,valuta:tradera?'SEK':'DKK',
+        url:url.origin+url.pathname,stand:cond,type:'udbudt'});
+    }
+    return rows;
+  }
+
   /* ---------- samme vare? ---------- */
   const esc = (x) => x.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
 
@@ -206,6 +248,8 @@
       ebay: `https://www.ebay.com/sch/i.html?_nkw=${q}&_ipg=120`,
       dba: `https://www.dba.dk/recommerce/forsale/search?q=${q}`,
       gul: `https://www.guloggratis.dk/kategori/q-${q}`,
+      tradera: `https://www.tradera.com/search?q=${q}`,
+      vinted: `https://www.vinted.dk/catalog?search_text=${q}`,
     };
   }
 
@@ -231,36 +275,41 @@
    * Søger på eBay, DBA og GulogGratis via fetchPage(url) -> {html, finalUrl, title}.
    * Returnerer {comps, sources:{ebay:{ok,found,matched,error}, dba:{...}, gul:{...}}}
    */
-  async function research(ident, fetchPage) {
+  async function research(ident, fetchPage, {sourceKeys = ['ebay','dba','gul'], retryNetwork = true} = {}) {
     const query = ident.searchQuery || ident.model || ident.vare;
     const queryDa = ident.searchQueryDa || query;
-    const urls = { ebay: searchUrls(query).ebay, dba: searchUrls(queryDa).dba, gul: searchUrls(queryDa).gul };
-    const matchers = { ebay: makeMatcher(ident, 'en'), dba: makeMatcher(ident, 'da'), gul: makeMatcher(ident, 'da') };
+    const intl = searchUrls(query), local = searchUrls(queryDa);
+    const urls = { ebay:intl.ebay,dba:local.dba,gul:local.gul,tradera:local.tradera,vinted:local.vinted };
+    const dk = makeMatcher(ident, 'da');
+    const matchers = { ebay: makeMatcher(ident, 'en'), dba: dk, gul: dk, tradera: dk, vinted: dk };
     const sources = {};
     const all = [];
     const jobs = [
       ['ebay', urls.ebay, (h) => parseEbay(h)],
       ['dba', urls.dba, (h) => parseDba(h)],
       ['gul', urls.gul, (h) => parseGul(h)],
-    ];
+      ['tradera', urls.tradera, (h) => parseNordicCatalog(h,'tradera')],
+      ['vinted', urls.vinted, (h) => parseNordicCatalog(h,'vinted')],
+    ].filter(([key]) => sourceKeys.includes(key));
     await Promise.all(jobs.map(async ([key, url, parse]) => {
       try {
         let res;
         try {
-          res = await fetchPage(url);
+          res = await fetchPage(url,key);
         } catch (e1) {
+          if (!retryNetwork || e1?.code === 'PUBLIC_MARKET_BLOCKED') throw e1;
           // Ét ekstra forsøg ved netværksfejl/timeout (mobilnet er ustabilt).
           // Login-/robot-sider retry'es IKKE - de kræver brugerens egen handling.
           await new Promise((r) => setTimeout(r, 700));
-          res = await fetchPage(url);
+          res = await fetchPage(url,key);
         }
-        if (looksBlocked(res)) { sources[key] = { ok: false, url, error: 'Siden bad om login eller robot-tjek' }; return; }
+        if (looksBlocked(res)) { sources[key] = { ok: false, blocked: true, url, error: 'Siden bad om login eller robot-tjek' }; return; }
         const found = parse(res.html);
         const matched = found.filter((c) => matchers[key](c.titel) && c.stand !== 'defekt' && !isVehiclePart(ident, c));
         sources[key] = { ok: true, url, found: found.length, matched: matched.length };
         all.push(...matched);
       } catch (e) {
-        sources[key] = { ok: false, url, error: (e && e.message) || 'Siden kunne ikke hentes' };
+        sources[key] = { ok: false, blocked: e?.code === 'PUBLIC_MARKET_BLOCKED', url, error: (e && e.message) || 'Siden kunne ikke hentes' };
       }
     }));
     // Samme annonce kan optræde to gange (samme URL). Samme vare kan også være

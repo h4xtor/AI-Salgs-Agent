@@ -43,6 +43,38 @@
     if(tagged)explicit.push(cleanSize(tagged[1]));
     return explicit.includes(size) && explicit.every(x=>x===size);
   }
+  function matchesBrowserApparel(c,input) {
+    const garment=garments.find(([,key])=>key===input.product);
+    return !!garment && contains(c.titel,input.brand) &&
+      getGarment({typeDa:c.titel})?.[1]===input.product && matchesSize(c.titel,input.size) &&
+      (!input.model || contains(c.titel,input.model));
+  }
+
+  function readLegacyBrowserComparables(raw,input,target,now=Date.now()) {
+    const seen=new Set(), output=[];
+    for (const c of raw.slice(0,100)) {
+      if (!c || !['DBA','eBay','Tradera','Vinted'].includes(c.kilde) || c.type!=='udbudt' || c.stand!==target ||
+          !Number.isFinite(c.pris) || c.pris<=0 || typeof c.titel!=='string' || c.titel.length>200 ||
+          (!input.publicOnly && !matchesBrowserApparel(c,input))) continue;
+      let url;
+      try { url=new URL(c.url); } catch { continue; }
+      if (url.username || url.password) continue;
+      const valid = {
+        DBA: () => url.origin==='https://www.dba.dk' && /\/item\/[0-9]+\/?$/.test(url.pathname) && c.valuta==='DKK',
+        eBay: () => url.origin==='https://www.ebay.com' && /^\/itm\/(?:[^/]+\/)?[0-9]{9,16}\/?$/.test(url.pathname) &&
+          ['USD','GBP','EUR','DKK'].includes(c.valuta),
+        Tradera: () => url.origin==='https://www.tradera.com' && /^\/item\/[0-9]+\/[0-9]+(?:\/[^/]+)?\/?$/.test(url.pathname) && c.valuta==='SEK',
+        Vinted: () => url.origin==='https://www.vinted.dk' && /^\/items\/[0-9]+(?:-[^/]+)?\/?$/.test(url.pathname) && c.valuta==='DKK',
+      }[c.kilde]();
+      if (!valid) continue;
+      const id=c.kilde.toLowerCase()+':'+url.pathname.replace(/\/$/,'');
+      if (seen.has(id)) continue;
+      seen.add(id);
+      output.push({...c,id,url:url.origin+url.pathname,match:input.model?'model':'similar',checkedAt:new Date(now).toISOString()});
+    }
+    return output;
+  }
+
   function readComparables(raw,input,target,now=Date.now()) {
     const seen=new Set(), out=[];
     const garment=garments.find(([,key])=>key===input.product);
@@ -111,8 +143,8 @@
   const statusLabels = Object.freeze({disabled:'ikke tilsluttet',unavailable:'svarede ikke',
     blocked:'blokering eller login; stoppet',busy:'prøv senere',insufficient:'for få sammenligninger',not_applicable:'ikke relevant for standen',ready:'data modtaget'});
   function sourceLabels(raw) {
-    return Object.entries({ebay:'eBay',tradera:'Tradera',gul:'Gul & Gratis'}).flatMap(([key,name]) =>
+    return Object.entries({dba:'DBA',ebay:'eBay',tradera:'Tradera',vinted:'Vinted',gul:'Gul & Gratis'}).flatMap(([key,name]) =>
       Object.hasOwn(statusLabels,raw?.[key]) ? [{ name, state: statusLabels[raw[key]] }] : []);
   }
-  window.PreviewPricing=Object.freeze({requestInput,handoffQuery,readComparables,readGulComparables,readGulProductComparables,readSoldQuote,sourceLabels});
+  window.PreviewPricing=Object.freeze({requestInput,handoffQuery,readComparables,readGulComparables,readGulProductComparables,readLegacyBrowserComparables,readSoldQuote,sourceLabels});
 })();

@@ -7,6 +7,11 @@ def testApiOrigin = providers.gradleProperty('salgsTestApiOrigin').getOrElse(
     providers.gradleProperty('salgsApiOrigin').getOrElse('')
 )
 def prodApiOrigin = providers.gradleProperty('salgsProdApiOrigin').getOrElse('')
+// Empty by default. Populate only with the public-browser permissions granted for this TEST build.
+def testBrowserMarkets = providers.gradleProperty('salgsTestBrowserMarkets').getOrElse('')
+if (testBrowserMarkets && !(testBrowserMarkets ==~ /(?:dba|ebay|tradera|vinted)(?:,(?:dba|ebay|tradera|vinted))*/)) {
+    throw new GradleException('salgsTestBrowserMarkets must be a comma-separated TEST source list')
+}
 // Firebase App Distribution for the TEST app only (in-app "Opdater"). Values come from
 // GitHub repository variables; empty = self-update is off. Prod never gets them.
 def testFirebase = [
@@ -35,6 +40,7 @@ android {
         versionName "2.5.1"
         manifestPlaceholders = [appLabel: "@string/app_name", activityLabel: "@string/title_activity_main"]
         testInstrumentationRunner "androidx.test.runner.AndroidJUnitRunner"
+        buildConfigField 'String', 'SALGS_TEST_BROWSER_MARKETS', '\"\"'
         ndk { abiFilters "arm64-v8a" }
         aaptOptions {
              // Files and dirs to omit from the packaged assets dir, modified to accommodate modern web apps.
@@ -61,6 +67,7 @@ android {
             versionNameSuffix "-test"
             manifestPlaceholders = [appLabel: "aisalg test", activityLabel: "aisalg test"]
             buildConfigField 'String', 'SALGS_API_ORIGIN', "\"${testApiOrigin}\""
+            buildConfigField 'String', 'SALGS_TEST_BROWSER_MARKETS', '"' + testBrowserMarkets + '"'
             if (testFirebase.google_app_id) {
                 testFirebase.each { name, value -> resValue 'string', name, value }
             }

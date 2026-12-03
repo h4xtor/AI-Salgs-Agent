@@ -489,7 +489,71 @@ async function researchPreviewPublicGul(ident, input, condition, {deep = false} 
     : 'For få dokumenterede sammenligninger fra Gul & Gratis. Du kan stadig redigere udkastet.', deep ? attempted : undefined);
 }
 
+async function researchPreviewLegacyBrowser(ident, input, condition, sourceKeys, deep) {
+  const market = window.Market, ai = localAi(), comps = [], statuses = {};
+  const queries = deep ? previewBrowserQueries(ident,input) : [input.query];
+  const attempted = [];
+  let remaining = sourceKeys;
+  for (const query of queries) {
+    if (!remaining.length) break;
+    attempted.push(query);
+    const rs = await market.research({...ident, model: input.model || '', searchQuery:query,searchQueryDa:query},
+      async (url,key) => {
+        const page = await ai.fetchPage({url,strictPublicMarket:key,timeoutMs:12000,settleMs:1500});
+        const expected = new URL(url), final = new URL(page.finalUrl);
+        const queryKey = {dba:'q',ebay:'_nkw',tradera:'q',vinted:'search_text'}[key];
+        if (final.origin!==expected.origin || final.pathname.replace(/\/$/,'')!==expected.pathname.replace(/\/$/,'') ||
+            final.username || final.password || final.hash ||
+            final.searchParams.get(queryKey)!==expected.searchParams.get(queryKey)) {
+          throw Object.assign(new Error('Søgesiden omdirigerede uden for opslaget'), {code:'PUBLIC_MARKET_BLOCKED'});
+        }
+        return page;
+      },{sourceKeys:remaining,retryNetwork:false});
+    const rows = window.PreviewPricing.readLegacyBrowserComparables(rs.comps,input,condition);
+    comps.push(...rows);
+    remaining = remaining.filter(key => {
+      const result = rs.sources[key];
+      const verified = rows.some(x => x.kilde.toLowerCase()===key);
+      statuses[key] = result?.blocked ? 'blocked' : verified || statuses[key]==='ready' ? 'ready' : result?.ok ? 'insufficient' : 'unavailable';
+      return result?.ok;
+    });
+  }
+  return {comps:market.dedupComps(comps),previewSources:window.PreviewPricing.sourceLabels(statuses),deepQueries:attempted};
+}
+
 async function researchPreview(ident, condition=targetCondition(ident), {deep = false} = {}) {
+  const safety = window.SaleGuard.check(ident);
+  if (!safety.allowed) throw new ApiError('restricted', safety.message);
+  const input = previewPriceInput(ident);
+  const sources = account.previewBrowserMarkets || [];
+  if (!account.preview || !input || !sources.length || !localAi()?.fetchPage)
+    return researchPreviewDefault(ident,condition,{deep});
+  const [legacy, standard] = await Promise.allSettled([
+    researchPreviewLegacyBrowser(ident,input,condition,sources,deep),
+    researchPreviewDefault(ident,condition,{deep}),
+  ]);
+  if (legacy.status !== 'fulfilled') {
+    if (standard.status === 'fulfilled') return standard.value;
+    throw standard.reason;
+  }
+  const route=legacy.value, primary=standard.status==='fulfilled' ? standard.value : null;
+  const labels = new Map((primary?.previewSources || standard.reason?.previewSources || []).map(x=>[x.name,x]));
+  for (const label of route.previewSources) labels.set(label.name,label);
+  const previewSources=[...labels.values()];
+  const deepQueries = deep ? [...new Set([...(primary?.deepQueries || []),...route.deepQueries])] : undefined;
+  if (primary?.previewQuote || (account.server && primary && previewStats(primary.comps,condition)))
+    return {...primary,previewSources,deepQueries};
+  const comps = window.Market.dedupComps([...(primary?.comps || []),...route.comps]);
+  if (!comps.length && standard.status==='rejected') {
+    standard.reason.previewSources=previewSources;
+    throw standard.reason;
+  }
+  return {comps,previewSources,deepQueries,note:previewStats(comps,condition)
+    ? 'Forslagene er udbudspriser fra de viste annoncer, ikke bekræftede salg.'
+    : (primary?.note || 'For få dokumenterede sammenligninger. Udkastet er klar uden pris.')};
+}
+
+async function researchPreviewDefault(ident, condition, {deep = false} = {}) {
   const safety = window.SaleGuard.check(ident);
   if (!safety.allowed) throw new ApiError('restricted', safety.message);
   const input = previewPriceInput(ident);

@@ -9,6 +9,12 @@
   // Lokal tilstand: ingen server er sat op i denne udgave. Appen kører helt på telefonen uden login.
   const LOCAL_ACCOUNT = 'a:' + '0'.repeat(64);
   let origin, flow, session, timer, preview = false, mode = 'pending';
+  let previewBrowserMarkets = [];
+  function readPreviewConfig(config) {
+    preview = config?.preview === true;
+    const configured = Array.isArray(config?.previewBrowserMarkets) ? config.previewBrowserMarkets : [];
+    previewBrowserMarkets = preview ? ['dba','ebay','tradera','vinted'].filter(key => configured.includes(key)) : [];
+  }
 
   function lock() {
     clearTimeout(timer);
@@ -46,16 +52,17 @@
     get mode() { return mode; },
     get server() { return mode === 'server'; },
     get preview() { return preview; },
+    get previewBrowserMarkets() { return [...previewBrowserMarkets]; },
     get active() { return !!session && session.until > Date.now(); },
     get id() { return this.active ? session.account : null; },
     get pending() { return !!flow && flow.until > Date.now(); },
     get pairing() { return this.pending ? flow.pairing : ''; },
     async initialize() {
-      if (fixture && fixture.localMode !== true) { preview = fixture.preview === true; mode = 'server'; return true; }
+      if (fixture && fixture.localMode !== true) { readPreviewConfig(fixture); mode = 'server'; return true; }
       let configured = '';
       try {
         const config = fixture || await plugin?.configuration();
-        preview = config?.preview === true;
+        readPreviewConfig(config);
         configured = config?.origin || '';
       } catch { configured = ''; }
       let url = null;

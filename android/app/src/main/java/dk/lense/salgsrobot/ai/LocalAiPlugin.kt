@@ -291,24 +291,53 @@ class LocalAiPlugin : Plugin() {
             uri.port == -1 && uri.query == null && uri.fragment == null &&
             (uri.encodedPath ?: "").matches(Regex("^/kategori/q-[a-zA-Z0-9._~%+!'()-]{2,520}/?$"))
 
+    private fun publicMarketHost(market: String?) = when (market) {
+        "gul" -> "www.guloggratis.dk"
+        "dba" -> "www.dba.dk"
+        "ebay" -> "www.ebay.com"
+        "tradera" -> "www.tradera.com"
+        "vinted" -> "www.vinted.dk"
+        else -> null
+    }
+
+    private fun isPublicMarketSearch(market: String, uri: Uri): Boolean {
+        if (market == "gul") return isPublicGulSearch(uri)
+        if (uri.scheme != "https" || uri.host != publicMarketHost(market) ||
+            uri.port != -1 || uri.userInfo != null || uri.fragment != null) return false
+        val path = uri.path?.trimEnd('/')
+        val allowed = when (market) {
+            "dba" -> path == "/recommerce/forsale/search" && uri.queryParameterNames == setOf("q")
+            "ebay" -> path == "/sch/i.html" && uri.queryParameterNames.all { it == "_nkw" || it == "_ipg" }
+            "tradera" -> path == "/search" && uri.queryParameterNames == setOf("q")
+            "vinted" -> path == "/catalog" && uri.queryParameterNames == setOf("search_text")
+            else -> false
+        }
+        val term = when (market) { "ebay" -> "_nkw"; "vinted" -> "search_text"; else -> "q" }
+        val value = uri.getQueryParameters(term).singleOrNull() ?: return false
+        return allowed && value.length in 2..100
+    }
+
     // ---------------- usynlig browser ----------------
     @SuppressLint("SetJavaScriptEnabled")
     @PluginMethod
     fun fetchPage(call: PluginCall) {
         val url = call.getString("url") ?: return call.reject("Mangler adresse")
-        val strictPublicGul = call.getBoolean("strictPublicGul", false) == true
-        if (strictPublicGul && (BuildConfig.FLAVOR != "preview" || !isPublicGulSearch(Uri.parse(url)))) {
-            return call.reject("Ikke et offentligt TEST-opslag", "PUBLIC_MARKET_BLOCKED")
+        val strictMarket = if (call.getBoolean("strictPublicGul", false) == true) "gul" else call.getString("strictPublicMarket")
+        val marketHost = publicMarketHost(strictMarket)
+        if (strictMarket != null && (BuildConfig.FLAVOR != "preview" || marketHost == null ||
+                (strictMarket != "gul" && strictMarket !in BuildConfig.SALGS_TEST_BROWSER_MARKETS.split(",")) ||
+                !isPublicMarketSearch(strictMarket, Uri.parse(url)))) {
+            return call.reject("Ikke et tilladt offentligt TEST-opslag", "PUBLIC_MARKET_BLOCKED")
         }
         val allowed = listOf("https://www.ebay.com/", "https://www.ebay.de/", "https://www.ebay.co.uk/", "https://www.dba.dk/", "https://www.guloggratis.dk/", "https://www.tradera.com/", "https://html.duckduckgo.com/")
-        if (allowed.none { url.startsWith(it) }) return call.reject("Siden er ikke tilladt")
+        if (strictMarket == null && allowed.none { url.startsWith(it) }) return call.reject("Siden er ikke tilladt")
         val timeoutMs = (call.getInt("timeoutMs", 25_000) ?: 25_000).toLong()
         val settleMs = (call.getInt("settleMs", 1_200) ?: 1_200).toLong()
         main.post {
             val act = activity ?: return@post call.reject("Appen er ikke åben")
             val root = act.window.decorView as ViewGroup
             val web = WebView(act)
-            if (strictPublicGul) {
+            if (strictMarket != null) {
                 try {
                     if (!WebViewFeature.isFeatureSupported(WebViewFeature.MULTI_PROFILE)) {
                         web.destroy()
@@ -343,27 +372,27 @@ class LocalAiPlugin : Plugin() {
                 var pending: Runnable? = null
                 override fun shouldOverrideUrlLoading(view: WebView, request: WebResourceRequest): Boolean {
                     val u = request.url.toString()
-                    if (strictPublicGul && request.isForMainFrame && (!isPublicGulSearch(request.url) || request.method != "GET")) {
+                    if (strictMarket != null && request.isForMainFrame && (!isPublicMarketSearch(strictMarket, request.url) || request.method != "GET")) {
                         finish(null, "Siden omdirigerede uden for den offentlige søgning", "PUBLIC_MARKET_BLOCKED")
                         return true
                     }
                     return !(u.startsWith("https://") || u.startsWith("http://"))
                 }
                 override fun shouldInterceptRequest(view: WebView, request: WebResourceRequest): WebResourceResponse? {
-                    if (!strictPublicGul) return null
+                    if (strictMarket == null) return null
                     val target = request.url
-                    if (request.method == "GET" && target.scheme == "https" && target.host == "www.guloggratis.dk" &&
-                        target.port == -1 && target.userInfo == null && (!request.isForMainFrame || isPublicGulSearch(target))) return null
+                    if (request.method == "GET" && target.scheme == "https" && target.host == marketHost &&
+                        target.port == -1 && target.userInfo == null && (!request.isForMainFrame || isPublicMarketSearch(strictMarket, target))) return null
                     return WebResourceResponse("text/plain", "UTF-8", ByteArrayInputStream(ByteArray(0)))
                 }
                 override fun onReceivedHttpError(view: WebView, request: WebResourceRequest, response: WebResourceResponse) {
-                    if (!strictPublicGul || !request.isForMainFrame) return
+                    if (strictMarket == null || !request.isForMainFrame) return
                     val code = if (response.statusCode in listOf(401, 403, 429)) "PUBLIC_MARKET_BLOCKED" else "PUBLIC_MARKET_UNAVAILABLE"
                     finish(null, "Søgesiden svarede med HTTP ${response.statusCode}", code)
                 }
                 override fun onPageFinished(view: WebView, finishedUrl: String) {
                     if (done.get()) return
-                    if (strictPublicGul && !isPublicGulSearch(Uri.parse(finishedUrl))) {
+                    if (strictMarket != null && !isPublicMarketSearch(strictMarket, Uri.parse(finishedUrl))) {
                         finish(null, "Søgesiden er ikke offentligt tilgængelig", "PUBLIC_MARKET_BLOCKED")
                         return
                     }
