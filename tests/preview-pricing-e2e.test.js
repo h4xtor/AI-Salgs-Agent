@@ -127,3 +127,41 @@ test('TEST: native interface through the real authenticated TEST backend contrac
   assert.equal(await page.locator('.seg-price').count(),3);
   assert.match(await page.locator('#app').innerText(),/eBay Tyskland/);
 });
+
+test('TEST: price refresh replaces or clears an automatic price when evidence changes', async t=>{
+  const page=await open(t);
+  await page.locator('#price-input').waitFor();
+  const original=+(await page.inputValue('#price-input'));
+  assert.ok(original>0);
+  await page.evaluate(()=>{
+    const previous=window.__priceFixture;
+    window.__priceFixture=async(...args)=>(await previous(...args)).map(c=>({...c,pris:c.pris*2}));
+  });
+  await page.click('#btn-test-price-retry');
+  await page.waitForFunction(()=>!document.querySelector('#btn-test-price-retry').disabled);
+  assert.ok(+(await page.inputValue('#price-input'))>original,'automatically selected price should follow new evidence');
+  await page.evaluate(()=>window.__priceFixture=async()=>[]);
+  await page.click('#btn-test-price-retry');
+  await page.waitForFunction(()=>!document.querySelector('#btn-test-price-retry').disabled);
+  assert.equal(await page.inputValue('#price-input'),'','old automatic price must not outlive its evidence');
+  assert.equal(await page.locator('.seg-price').count(),0);
+});
+
+test('TEST: reviewed size is carried to all marketplace fallback links', async t=>{
+  const page=await open(t);
+  await page.locator('#price-input').waitFor();
+  const links=await page.locator('#local-price-links a').evaluateAll(nodes=>nodes.map(a=>[a.innerText,decodeURIComponent(a.href).replace(/\+/g,' ')]));
+  assert.equal(links.length,5);
+  for(const [name,url] of links) {
+    assert.match(url,/\bAdidas sweatshirt XL\b/i,name);
+    assert.doesNotMatch(url,/XXL|data:image/i,name);
+  }
+});
+
+test('TEST: hoodies do not influence three prices for a regular sweatshirt', async t=>{
+  const page=await open(t,{rows:[...comps.slice(0,3),{...comps[3],titel:'Adidas hooded sweatshirt XL'}]});
+  await page.locator('#price-input').waitFor();
+  assert.equal(await page.locator('.seg-price').count(),0);
+  assert.equal(await page.inputValue('#price-input'),'');
+  assert.match(await page.locator('#app').innerText(),/for få dokumenterede/i);
+});

@@ -998,7 +998,7 @@ function buildResult(ident, rs, ls, extra) {
     stand: state.stand,
     notes: state.notes,
     shipping: settings.shipping,
-    ident, target, comps, stats, strategy, priceDkk, ...(verifiedPreview ? { previewQuote } : {}),
+    ident, target, comps, stats, strategy, priceDkk, ...(verifiedPreview ? { previewQuote, previewManualPrice: false } : {}),
     listingEdits: {},
     nypris: rs.status === 'fulfilled' ? (rs.value.nypris || null) : null,
     note: rs.status === 'fulfilled' ? (rs.value.note || '') : '',
@@ -1822,8 +1822,9 @@ function viewError() {
 }
 
 /* ---------- resultat ---------- */
-function setPrice(dkk, { tick = true } = {}) {
+function setPrice(dkk, { tick = true, manual = true } = {}) {
   const r = state.result;
+  if (r.priceKind === 'preview-evidence') r.previewManualPrice = manual;
   r.priceDkk = Math.max(0, Math.round(dkk));
   const input = $('#price-input');
   if (input && document.activeElement !== input) input.value = r.priceDkk || '';
@@ -1926,7 +1927,7 @@ function viewResult() {
         onclick: () => {
           r.strategy = k;
           const estimate = resultStrategyPrice(r, k);
-          if (estimate) setPrice(niceDkk(estimate));
+          if (estimate) setPrice(niceDkk(estimate), { manual: false });
           else persistResult(r);
           for (const b of document.querySelectorAll('.seg button')) b.setAttribute('aria-pressed', String(b.dataset.strategy === k));
         },
@@ -1998,8 +1999,10 @@ function viewResult() {
       h('button', { class: 'btn quiet small', id: 'btn-add-comp', onclick: addManualComp }, 'Tilføj sammenligning'))));
   // Manuelle søge-links på tværs af platforme (brugerstyret handoff). Virker også
   // når appen ikke kunne hente priser, og respekterer at brugeren selv søger/loger ind.
-  const localHandoff = isLocal() && !account.server;
-  const manualQuery = localHandoff ? localMarketQuery(r.ident) : r.ident.searchQuery || r.name;
+  const localHandoff = isLocal() && (!account.server || account.preview);
+  const reviewClothing = localHandoff && account.preview && r.ident.itemType === 'clothing';
+  const manualQuery = reviewClothing ? window.PreviewPricing.handoffQuery(r.ident) :
+    localHandoff ? localMarketQuery(r.ident) : r.ident.searchQuery || r.name;
   const manualQueryDa = localHandoff ? manualQuery : r.ident.searchQueryDa || r.name;
   const manualLinks = [
     ['DBA', 'https://www.dba.dk/recommerce/forsale/search?q=' + encodeURIComponent(manualQueryDa), manualQueryDa],
@@ -2236,9 +2239,10 @@ async function retryPreviewPrices() {
     r.note = data.note;
     r.errors ||= {};
     r.errors.research = '';
-    if (!r.priceDkk) {
+    if (r.previewManualPrice === false || (r.previewManualPrice == null && !r.priceDkk)) {
       const estimate = resultStrategyPrice(r, r.strategy);
-      if (estimate) r.priceDkk = niceDkk(estimate);
+      r.priceDkk = estimate ? niceDkk(estimate) : 0;
+      r.previewManualPrice = false;
     }
     persistResult(r);
   } catch (e) {

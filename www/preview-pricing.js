@@ -1,8 +1,8 @@
 /* Approved-source pricing for the Android TEST flavor. No photos, OCR dumps or notes leave the phone. */
 (() => {
   const garments = [
+    [/\b(?:hoodie|hooded(?: sweatshirt)?|hættetrøje|kapuzen[- ]?(?:pullover|sweatshirt))\b/i, 'hoodie', /\b(?:hoodie|hooded(?: sweatshirt)?|hættetrøje|kapuzen[- ]?(?:pullover|sweatshirt))\b/i],
     [/\b(?:sweatshirt|sweat shirt)\b/i, 'sweatshirt', /\b(?:sweatshirt|sweat shirt)\b/i],
-    [/\b(?:hoodie|hættetrøje|kapuzenpullover)\b/i, 'hoodie', /\b(?:hoodie|hættetrøje|kapuzenpullover)\b/i],
     [/\b(?:træningsjakke|track jacket|trainingsjacke)\b/i,'trainingsjacke',/\b(?:træningsjakke|track jacket|trainingsjacke)\b/i],
     [/\b(?:t[- ]?shirt)\b/i,'t-shirt',/\bt[- ]?shirt\b/i],
     [/\b(?:jeans)\b/i,'jeans',/\bjeans\b/i],
@@ -22,17 +22,21 @@
   const contains = (text,word) => (' '+canon(text)+' ').includes(' '+canon(word)+' ');
   const getGarment = (ident) => garments.find(([pattern])=>pattern.test(ident.typeDa||''))
     || garments.find(([pattern])=>pattern.test(ident.product||''));
-  function requestInput(ident) {
+  function reviewFacts(ident) {
     const sources=ident.fieldSource || {};
     const brand=trust.includes(sources.brand) ? field(ident.maerke,48) : '';
-    if (!brand || ident.detailConflicts?.length) return null;
-    if (ident.itemType!=='clothing') return null;
+    if (ident.itemType!=='clothing' || !brand || ident.detailConflicts?.length) return null;
     const garment=getGarment(ident), size=trust.includes(sources.size) ? cleanSize(ident.details?.size) : '';
-    if (!garment || !size) return null;
+    if (!garment) return null;
     const model=trust.includes(sources.model) ? field(ident.model,32) : '';
     const query=[brand,garment[1],size,model].filter(Boolean).join(' ');
     return query.length<=100 ? {query,brand,product:garment[1],itemType:'clothing',size,...(model?{model}:{})} : null;
   }
+  function requestInput(ident) {
+    const facts = reviewFacts(ident);
+    return facts?.size ? facts : null;
+  }
+  const handoffQuery = ident => reviewFacts(ident)?.query || '';
   function matchesSize(title,size) {
     const explicit = [...String(title).matchAll(/\b(?:XXXS|XXS|XS|S|M|L|XL|XXL|XXXL|[2-5]XL)\b/gi)].map(m=>cleanSize(m[0]));
     const tagged = String(title).match(/\b(?:größe|grosse|gr\.?|size|str\.?|eu)\s*[:.]?\s*([2-6][0-9](?:[.,]5)?)\b/i);
@@ -45,7 +49,7 @@
     for(const c of (Array.isArray(raw)?raw:[]).slice(0,100)){
       if(!c||!garment||c.sandbox||c.kilde!=='eBay DE'||c.type!=='udbudt'||c.valuta!=='EUR'||
          c.stand!==target||typeof c.pris!=='number'||!Number.isFinite(c.pris)||c.pris<=0||c.pris>10000||
-         typeof c.titel!=='string'||c.titel.length>200||!contains(c.titel,input.brand)||!garment[2].test(c.titel)||
+         typeof c.titel!=='string'||c.titel.length>200||!contains(c.titel,input.brand)||!garment[2].test(c.titel)||getGarment({typeDa:c.titel})?.[1]!==input.product||
          !matchesSize(c.titel,input.size)||(input.model&&!contains(c.titel,input.model)))continue;
       let url;
       try{url=new URL(c.url);}catch{continue;}
@@ -66,5 +70,5 @@
        q.low>q.suggested||q.suggested>q.high)return null;
     return {low:q.low,suggested:q.suggested,high:q.high,currency:'SEK',source:'Tradera',basis:'comparable_sold'};
   }
-  window.PreviewPricing=Object.freeze({requestInput,readComparables,readSoldQuote});
+  window.PreviewPricing=Object.freeze({requestInput,handoffQuery,readComparables,readSoldQuote});
 })();
