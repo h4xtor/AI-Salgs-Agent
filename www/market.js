@@ -186,7 +186,8 @@
   function isVehiclePart(ident, comp) {
     if (ident?.itemType !== 'vehicle') return false;
     const title = String(comp?.titel || '');
-    if (/reservedel|for parts|tilbeh[oø]r|del til/i.test(title)) return true;
+    // \bdel til\b: "del til" som selvstændige ord, så "model til salg" ikke rammes.
+    if (/reservedel|for parts|tilbeh[oø]r|\bdel til\b/i.test(title)) return true;
     // Prisgrænsen gælder kun kroner (DKK/SEK/NOK). En pris i USD/EUR/GBP er
     // et langt større beløb og må ikke sorteres fra som reservedel.
     const price = Number(comp?.pris);
@@ -255,7 +256,7 @@
     });
   }
 
-  const api = { parsePrice, parseEbay, parseDba, parseGul, conditionFromText, makeMatcher, modelVariants, searchUrls, looksBlocked, research, dedupComps };
+  const api = { parsePrice, parseEbay, parseDba, parseGul, conditionFromText, makeMatcher, modelVariants, searchUrls, looksBlocked, isVehiclePart, research, dedupComps };
   if (typeof module !== 'undefined' && module.exports) module.exports = api;
   else root.Market = api;
 })(typeof window !== 'undefined' ? window : globalThis);
