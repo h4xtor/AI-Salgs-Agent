@@ -128,9 +128,9 @@
       const tags = [...art.querySelectorAll('span, small, p')].filter(n => n.children.length === 0)
         .map(n => String(n.textContent).trim().toLowerCase());
       const evidence = /\b(?:brugt|som ny|ubrugt|defekt|helt ny)\b/i.exec(titel)?.[0]?.toLowerCase()
-        || tags.find(x => /^(?:(?:let )?brugt(?:,? (?:i )?god stand)?|som ny|ubrugt|helt ny|ny|defekt)$/i.test(x));
+        || tags.find(x => /^(?:(?:let )?brugt(?:,? (?:i )?god stand)?|god, men brugt|(?:næsten )?som ny|slidt|ubrugt|helt ny|ny|defekt)$/i.test(x));
       if (publicEvidence && !evidence) continue;
-      const stand = publicEvidence ? evidence === 'som ny' ? 'brugt' : conditionFromText(evidence) : conditionFromText(titel);
+      const stand = publicEvidence ? /^(?:næsten )?som ny$/i.test(evidence) ? 'brugt' : conditionFromText(evidence) : conditionFromText(titel);
       out.push({ kilde: 'GulogGratis', titel, pris: price.value, valuta: price.currency, url: url.replace(/\?.*$/, ''), stand, type: 'udbudt' });
     }
     return out;
