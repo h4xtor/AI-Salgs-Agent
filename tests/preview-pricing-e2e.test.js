@@ -21,17 +21,17 @@ const comps = [15,25,40,55].map((pris,index)=>({
   pris, valuta:'EUR', type:'udbudt', stand:'brugt', match:'similar',
   url:'https://www.ebay.de/itm/11111111111'+index, checkedAt:new Date().toISOString()
 }));
-async function open(t,{rows=comps,configured=true,soldQuote=null,rpc,offline=false}={}){
+async function open(t,{rows=comps,configured=true,soldQuote=null,rpc,offline=false,browserReply=null}={}){
   const page=await browser.newPage({viewport:{width:390,height:844},locale:'da-DK'});
   t.after(()=>page.close());
   if(rpc)await page.exposeFunction('__previewPricesRPC',rpc);
   await page.route('**/*',r=>r.request().url().startsWith(origin+'/')?r.continue():r.abort());
   await page.route('**/v6/latest/DKK',r=>r.fulfill({json:erapi}));
   await page.addInitScript(installAccountFixture);
-  await page.addInitScript(({rows,soldQuote,offline})=>{
+  await page.addInitScript(({rows,soldQuote,offline,browserReply})=>{
     localStorage.setItem('sr.onboarded','true');
     localStorage.setItem('sr.settings',JSON.stringify({provider:'local',platforms:{ebay:false,dba:true,gul:false,tradera:false}}));
-    window.__previewSoldQuote=soldQuote; window.__priceOutage=offline;
+    window.__previewSoldQuote=soldQuote; window.__priceOutage=offline; window.__marketBrowserCalls=[];
     window.__priceFixture=async()=>rows;
     window.__LOCALAI_MOCK={
       status:async()=>({downloaded:true,loaded:true,backend:'cpu'}),
@@ -39,9 +39,14 @@ async function open(t,{rows=comps,configured=true,soldQuote=null,rpc,offline=fal
         {text:'Brand: Adidas',conf:.98,box:[50,60,250,42]},{text:'Size: XL',conf:.98,box:[50,115,200,40]}
       ]}))}),
       generate:async()=>({text:JSON.stringify({product:'Adidas sweatshirt XXL',product_da:'sweatshirt adidas',product_type_da:'sweatshirt',brand:'Adidas',item_type:'clothing',category:'clothing',attributes:{size:'XXL'},confidence:.98,missing:[]}),ms:0}),
-      fetchPage:async()=>{throw new Error('Unapproved background marketplace scraping');}
+      fetchPage:async data=>{
+        if (!browserReply) throw new Error('Browser fixture unavailable');
+        window.__marketBrowserCalls.push(data);
+        if (browserReply.blocked) throw Object.assign(new Error('PUBLIC_MARKET_BLOCKED'),{code:'PUBLIC_MARKET_BLOCKED'});
+        return {...browserReply,finalUrl:data.url};
+      }
     };
-  },{rows,soldQuote,offline});
+  },{rows,soldQuote,offline,browserReply});
   // Set test audience and simulate a preview build with or without a configured server.
   await page.route('**/account.js',async route=>{
     const original=await route.fetch();
@@ -192,4 +197,26 @@ test('TEST: Google discovery starts only on click and sends reviewed search word
   await popup.waitForURL('https://www.google.com/search?*');
   assert.equal(new URL(requested).searchParams.get('q'),'Adidas sweatshirt XL');
   await popup.close();
+});
+
+test('TEST: approved public catalog can produce traceable prices without an API account',async t=>{
+  const html=[100,130,165,200].map((p,i)=>`<article><a href="/annonce/adidas-sweatshirt-xl-${1000+i}"><h4>Adidas sweatshirt XL</h4></a><p>${p} kr.</p><span>Brugt</span></article>`).join('');
+  const page=await open(t,{configured:false,browserReply:{html,title:'Offentlige søgeresultater'}});
+  await page.locator('#price-input').waitFor();
+  const calls=await page.evaluate(()=>window.__marketBrowserCalls);
+  assert.equal(calls.length,1);
+  assert.equal(calls[0].strictPublicGul,true);
+  assert.equal(new URL(calls[0].url).hostname,'www.guloggratis.dk');
+  assert.match(decodeURIComponent(calls[0].url),/Adidas sweatshirt XL/);
+  assert.doesNotMatch(JSON.stringify(calls),/XXL|data:image/i);
+  assert.equal(await page.locator('.seg-price').count(),3);
+  assert.match(await page.locator('#app').innerText(),/udbudspriser.*Gul & Gratis/i);
+});
+test('TEST: a blocked public page stops after one request and keeps the draft',async t=>{
+  const page=await open(t,{configured:false,browserReply:{blocked:true}});
+  await page.locator('#price-input').waitFor();
+  assert.equal((await page.evaluate(()=>window.__marketBrowserCalls)).length,1);
+  assert.equal(await page.locator('.seg-price').count(),0);
+  assert.match(await page.locator('#app').innerText(),/Gul & Gratis: blokering/i);
+  assert.equal(await page.inputValue('#l-title'),'Adidas sweatshirt – XL');
 });

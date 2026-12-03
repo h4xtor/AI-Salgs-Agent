@@ -64,6 +64,25 @@
     }
     return out;
   }
+  function readGulComparables(raw,input,target,now=Date.now()) {
+    const seen=new Set(), out=[];
+    const garment=garments.find(([,key])=>key===input.product);
+    for(const c of (Array.isArray(raw)?raw:[]).slice(0,100)){
+      if(!c||!garment||c.kilde!=='GulogGratis'||c.type!=='udbudt'||c.valuta!=='DKK'||c.stand!==target||
+         typeof c.pris!=='number'||!Number.isFinite(c.pris)||c.pris<=0||c.pris>10000||typeof c.titel!=='string'||
+         c.titel.length>200||!contains(c.titel,input.brand)||getGarment({typeDa:c.titel})?.[1]!==input.product||
+         !matchesSize(c.titel,input.size)||(input.model&&!contains(c.titel,input.model)))continue;
+      let url;
+      try{url=new URL(c.url);}catch{continue;}
+      if(url.origin!=='https://www.guloggratis.dk'||url.username||url.password||!/^\/annonce\/[^/?#]+\/?$/.test(url.pathname))continue;
+      const key=url.pathname.replace(/\/$/,'');
+      if(seen.has(key))continue;
+      seen.add(key);
+      out.push({id:'gul:'+key,titel:c.titel.trim(),url:url.origin+key,kilde:'Gul & Gratis',pris:c.pris,valuta:'DKK',
+        type:'udbudt',stand:target,match:input.model?'model':'similar',checkedAt:new Date(now).toISOString()});
+    }
+    return out;
+  }
   function readSoldQuote(q) {
     if(!q||q.currency!=='SEK'||q.source!=='Tradera'||q.basis!=='comparable_sold'||
        ![q.low,q.suggested,q.high].every(n=>typeof n==='number'&&Number.isFinite(n)&&n>0&&n<=100000)||
@@ -71,10 +90,10 @@
     return {low:q.low,suggested:q.suggested,high:q.high,currency:'SEK',source:'Tradera',basis:'comparable_sold'};
   }
   const statusLabels = Object.freeze({disabled:'ikke tilsluttet',unavailable:'svarede ikke',
-    busy:'prøv senere',insufficient:'for få sammenligninger',not_applicable:'ikke relevant for standen',ready:'data modtaget'});
+    blocked:'blokering eller login; stoppet',busy:'prøv senere',insufficient:'for få sammenligninger',not_applicable:'ikke relevant for standen',ready:'data modtaget'});
   function sourceLabels(raw) {
-    return Object.entries({ebay:'eBay',tradera:'Tradera'}).flatMap(([key,name]) =>
+    return Object.entries({ebay:'eBay',tradera:'Tradera',gul:'Gul & Gratis'}).flatMap(([key,name]) =>
       Object.hasOwn(statusLabels,raw?.[key]) ? [{ name, state: statusLabels[raw[key]] }] : []);
   }
-  window.PreviewPricing=Object.freeze({requestInput,handoffQuery,readComparables,readSoldQuote,sourceLabels});
+  window.PreviewPricing=Object.freeze({requestInput,handoffQuery,readComparables,readGulComparables,readSoldQuote,sourceLabels});
 })();

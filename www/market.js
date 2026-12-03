@@ -108,7 +108,7 @@
   // Private annoncer har et /annonce/-link. Kommercielle kort (fx PriceRunner med
   // nypriser og "På lager") har ikke noget annonce-link og må IKKE blandes ind i
   // brugte sammenligninger - de ville fordreje gennemsnitsprisen voldsomt.
-  function parseGul(html) {
+  function parseGul(html, { publicEvidence = false } = {}) {
     const doc = new DOMParser().parseFromString(html, 'text/html');
     const out = [];
     for (const art of doc.querySelectorAll('article')) {
@@ -116,7 +116,8 @@
       if (!a) continue;
       const h = art.querySelector('h4, h2, h3');
       if (!h) continue;
-      const priceEl = [...art.querySelectorAll('p')].find((p) => /\d\s*kr\.?/i.test(p.textContent));
+      const priceEl = [...art.querySelectorAll('p')].find((p) => publicEvidence
+        ? /^\s*[\d.,\s]+\s*kr\.?\s*$/i.test(p.textContent) : /\d\s*kr\.?/i.test(p.textContent));
       if (!priceEl) continue;
       const price = parsePrice(priceEl.textContent);
       if (!price) continue;
@@ -124,7 +125,13 @@
       if (url.startsWith('/')) url = 'https://www.guloggratis.dk' + url;
       const titel = h.textContent.replace(/\s+/g, ' ').trim();
       if (!titel) continue;
-      out.push({ kilde: 'GulogGratis', titel, pris: price.value, valuta: price.currency, url: url.replace(/\?.*$/, ''), stand: conditionFromText(titel), type: 'udbudt' });
+      const tags = [...art.querySelectorAll('span, small, p')].filter(n => n.children.length === 0)
+        .map(n => String(n.textContent).trim().toLowerCase());
+      const evidence = /\b(?:brugt|som ny|ubrugt|defekt|helt ny)\b/i.exec(titel)?.[0]?.toLowerCase()
+        || tags.find(x => /^(?:(?:let )?brugt(?:,? (?:i )?god stand)?|som ny|ubrugt|helt ny|ny|defekt)$/i.test(x));
+      if (publicEvidence && !evidence) continue;
+      const stand = publicEvidence ? evidence === 'som ny' ? 'brugt' : conditionFromText(evidence) : conditionFromText(titel);
+      out.push({ kilde: 'GulogGratis', titel, pris: price.value, valuta: price.currency, url: url.replace(/\?.*$/, ''), stand, type: 'udbudt' });
     }
     return out;
   }

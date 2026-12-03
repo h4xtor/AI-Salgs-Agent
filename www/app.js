@@ -439,12 +439,36 @@ async function research(ident, allowVisual) {
   }
 }
 
+async function researchPreviewPublicGul(ident, input, condition) {
+  const ai = localAi();
+  if (!ai?.fetchPage) return { comps: [], note: 'TEST-prisserver er ikke tilsluttet, og denne enhed har ingen lokal søgebrowser.' };
+  const lookup = window.Market.searchUrls(input.query).gul;
+  const result = (comps, state, note) => ({comps, note, previewSources:window.PreviewPricing.sourceLabels({
+    gul:state, ebay:'disabled', tradera:'disabled'
+  })});
+  try {
+    const page = await ai.fetchPage({url:lookup, strictPublicGul:true, timeoutMs:12000, settleMs:700});
+    const final = new URL(page.finalUrl);
+    if (final.origin !== 'https://www.guloggratis.dk' || final.pathname.replace(/\/$/,'') !== new URL(lookup).pathname ||
+        final.username || final.password || final.search || final.hash || window.Market.looksBlocked(page))
+      return result([], 'blocked','Prissøgningen stoppede, fordi Gul & Gratis ikke viste en offentlig søgeresultatside.');
+    const comps = window.PreviewPricing.readGulComparables(window.Market.parseGul(page.html,{publicEvidence:true}),input,condition);
+    return result(comps,comps.length>=4?'ready':'insufficient',comps.length>=4
+      ? 'Tre forslag fra Gul & Gratis. Beløbene er udbudspriser, ikke bekræftede salg.'
+      : 'For få dokumenterede sammenligninger fra Gul & Gratis. Du kan stadig redigere udkastet.');
+  } catch (e) {
+    if (e?.code === 'PUBLIC_MARKET_BLOCKED')
+      return result([], 'blocked', 'Gul & Gratis bad om adgang eller blokerede opslaget. Appen gjorde ikke et nyt forsøg.');
+    return result([], 'unavailable','TEST-prisserver er ikke tilsluttet, og Gul & Gratis kunne ikke læses anonymt. Udkastet er klar uden pris.');
+  }
+}
+
 async function researchPreview(ident, condition=targetCondition(ident)) {
-  if (!account.server) return { comps: [], note: 'TEST-prisserver er ikke tilsluttet. Der er ikke hentet markedspriser.' };
   const safety = window.SaleGuard.check(ident);
   if (!safety.allowed) throw new ApiError('restricted', safety.message);
   const input = window.PreviewPricing.requestInput(ident);
   if (!input) return { comps: [], note: 'Der mangler bekræftet mærke, tøjtype eller størrelse. Ret oplysningerne for at søge priser.' };
+  if (!account.server) return researchPreviewPublicGul(ident,input,condition);
   try {
     const { comps: evidence, soldQuote, sources } = await account.request('/v1/listings/test-prices', { ...input, condition });
     const comps = window.PreviewPricing.readComparables(evidence, input, condition);
@@ -958,7 +982,12 @@ const STEP_DEFS = {
 function viewWorking() {
   const phoneSearch = !account.preview && !account.server && !!(localAi() && localAi().fetchPage);
   const steps = state.stepSet === 'localFull' ? [...STEP_DEFS.localSee, ...STEP_DEFS.localPrice] : STEP_DEFS[state.stepSet || 'cloud'];
-  const defs = steps.map((d) => d[0] === 'price' && phoneSearch ? ['price', 'Søger priser på eBay, DBA og GulogGratis', 'Sammenligner aktive annoncer'] : d);
+  const defs = steps.map(d => {
+    if(d[0] !== 'price') return d;
+    if(account.preview && isLocal() && !account.server)
+      return ['price', 'Søger offentlige priser på Gul & Gratis', 'Kun vareoplysninger, uden login eller fotos'];
+    return phoneSearch ? ['price', 'Søger priser på eBay, DBA og GulogGratis', 'Sammenligner aktive annoncer'] : d;
+  });
   return [
     topBar({ title: 'Arbejder' }),
     h('p', { class: 'hint' }, isLocal() ? 'AI-modellen kører på telefonen. Det kan tage et minut eller to. Lad appen stå åben.' : 'Det kan tage op til et minut. Lad appen stå åben.'),
@@ -1590,14 +1619,15 @@ async function runLocalPriceAndWrite(allowVisual = false, id) {
   try {
     // The local-only pilot never runs legacy unattended marketplace requests.
     // A configured backend retains its separate previously existing workflow.
-    setStep('price', account.server ? 'active' : 'skipped');
+    const priceAvailable = account.server || (account.preview && !!localAi()?.fetchPage);
+    setStep('price', priceAvailable ? 'active' : 'skipped');
     const rs = account.preview ? (await Promise.allSettled([researchPreview(ident)]))[0] :
       account.server ? (await Promise.allSettled([research(ident, allowVisual)]))[0] : {
         status: 'fulfilled', value: { comps: [], note: 'Intet prisopslag er startet. Brug søgelinkene, eller skriv din egen pris.' },
       };
     if (id !== runId) return;
     if (rs.status === 'rejected' && rs.reason.kind === 'restricted') throw rs.reason;
-    if (account.server) setStep('price', rs.status === 'fulfilled' ? 'done' : 'failed');
+    if (priceAvailable) setStep('price', rs.status === 'fulfilled' ? 'done' : 'failed');
     setStep('write', 'active');
     const seen = !account.preview && rs.status === 'fulfilled' ? rs.value.comps.slice(0, 6).map((c) => c.titel) : [];
     const ls = (await Promise.allSettled([writeListingsLocal(ident, state, seen)]))[0];
@@ -1752,7 +1782,7 @@ function viewModel(intro = false) {
       'Den lokale AI genkender varen, læser mærkater og skriver annoncen på din telefon. Dine fotos og kladder gemmes på telefonen.',
       h('p', {}, 'Vælg én af de to gratis modeller nedenfor. Du henter den én gang, gerne på Wi-Fi. Derefter er den klar uden abonnement eller AI-nøgle.')),
       h('p', { class: 'hint' }, (account.server ? 'Prisopslag bruger nettet og sender oplysninger om varen. ' :
-        'Prisopslag bruger nettet, men den lokale kladde starter ikke et opslag. Når du selv åbner et søgelink, får salgssiden kun søgeordene. ') +
+        (account.preview ? 'TEST kan søge offentlige annoncer på Gul & Gratis, anonymt. Kun gennemgåede søgeord sendes, ikke fotos. ' : 'Prisopslag bruger nettet, men den lokale kladde starter ikke et opslag. Når du selv åbner et søgelink, får salgssiden kun søgeordene. ')) +
         'Hvis du opretter et opslag, så log ind direkte på salgssiden. Salgsassistent beder ikke om din adgangskode til salgssiden. Siden kan modtage annoncetekst og billeder til kladden. Du gør selv annoncen offentlig ved at trykke Udgiv på salgssiden.'));
     if (account.server || !isLocal()) {
       body.append(h('p', { class: 'hint' }, 'Hvis du vælger Sky-AI eller frivillig billedsøgning, kan varefotos blive sendt til den valgte tjeneste. Hvis din konto kræver billedkontrol, får du besked, før billederne sendes.'));
@@ -1964,7 +1994,7 @@ function viewResult() {
   }
   if ((r.priceKind === 'udbudt' || r.priceKind === 'preview-evidence') && r.comps.length) {
     const checkedEbay = r.comps.every((c) => c.kilde === 'eBay DE' && c.checkedAt);
-    out.push(h('p', { class: 'stats' }, (checkedEbay ? 'Udbudspriser fra eBay Tyskland.' : 'Udbudspriser fra de viste annoncer.') +
+    out.push(h('p', { class: 'stats' }, (checkedEbay ? 'Udbudspriser fra eBay Tyskland.' : r.comps.every(c => c.kilde === 'Gul & Gratis') ? 'Udbudspriser fra Gul & Gratis.' : 'Udbudspriser fra de viste annoncer.') +
       (r.ident.model ? ' Beløbene i kroner er omtrentlige.' : ' Lignende varer kan have en anden model, stand eller størrelse.')));
   }
   if (r.previewQuote || r.comps.some((c) => c.valuta && c.valuta !== 'DKK')) {
@@ -2024,7 +2054,7 @@ function viewResult() {
     h('a', {class:'btn quiet small',id:'test-google-discovery',target:'_blank',rel:'noopener noreferrer',
       href:'https://www.google.com/search?q='+encodeURIComponent(manualQuery)}, 'Find lignende varer på Google'),
     h('p', {class:'hint'}, 'Google åbner i browseren. Søgeresultater bliver ikke automatisk til prisforslag.')));
-  if (r.priceKind === 'preview-evidence' && account.server && window.PreviewPricing.requestInput(r.ident))
+  if (r.priceKind === 'preview-evidence' && (account.server || localAi()?.fetchPage) && window.PreviewPricing.requestInput(r.ident))
     out.push(h('button', {class:'btn quiet small',id:'btn-test-price-retry',onclick:retryPreviewPrices}, 'Hent markedspriser igen'));
   if (!localHandoff && !(account.preview && isLocal())) out.push(h('div', { class: 'row', style: 'flex-wrap:wrap;gap:8px;margin-top:10px' },
     h('button', { class: 'btn quiet small', id: 'btn-refresh-prices', onclick: refreshPrices }, 'Opdater priser'),

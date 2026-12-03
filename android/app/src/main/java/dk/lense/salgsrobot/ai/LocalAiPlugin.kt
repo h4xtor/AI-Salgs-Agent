@@ -4,6 +4,7 @@ import android.annotation.SuppressLint
 import android.app.ActivityManager
 import android.content.Context
 import android.graphics.Color
+import android.net.Uri
 import android.os.Handler
 import android.os.Looper
 import android.os.StatFs
@@ -12,6 +13,7 @@ import android.view.View
 import android.view.ViewGroup
 import android.view.WindowManager
 import android.webkit.WebResourceRequest
+import android.webkit.WebResourceResponse
 import android.webkit.CookieManager
 import android.webkit.WebView
 import android.webkit.WebViewClient
@@ -23,7 +25,9 @@ import com.getcapacitor.Plugin
 import com.getcapacitor.PluginCall
 import com.getcapacitor.PluginMethod
 import com.getcapacitor.annotation.CapacitorPlugin
+import dk.lense.salgsrobot.BuildConfig
 import org.json.JSONArray
+import java.io.ByteArrayInputStream
 import java.io.File
 import java.io.RandomAccessFile
 import java.net.HttpURLConnection
@@ -281,11 +285,21 @@ class LocalAiPlugin : Plugin() {
         }
     }
 
+    // The automatic TEST path accepts one public catalog only, without cookies or a seller session.
+    private fun isPublicGulSearch(uri: Uri): Boolean =
+        uri.scheme == "https" && uri.host == "www.guloggratis.dk" && uri.userInfo == null &&
+            uri.port == -1 && uri.query == null && uri.fragment == null &&
+            (uri.encodedPath ?: "").matches(Regex("^/kategori/q-[a-zA-Z0-9._~%+!'()-]{2,520}/?$"))
+
     // ---------------- usynlig browser ----------------
     @SuppressLint("SetJavaScriptEnabled")
     @PluginMethod
     fun fetchPage(call: PluginCall) {
         val url = call.getString("url") ?: return call.reject("Mangler adresse")
+        val strictPublicGul = call.getBoolean("strictPublicGul", false) == true
+        if (strictPublicGul && (BuildConfig.FLAVOR != "preview" || !isPublicGulSearch(Uri.parse(url)))) {
+            return call.reject("Ikke et offentligt TEST-opslag", "PUBLIC_MARKET_BLOCKED")
+        }
         val allowed = listOf("https://www.ebay.com/", "https://www.ebay.de/", "https://www.ebay.co.uk/", "https://www.dba.dk/", "https://www.guloggratis.dk/", "https://www.tradera.com/", "https://html.duckduckgo.com/")
         if (allowed.none { url.startsWith(it) }) return call.reject("Siden er ikke tilladt")
         val timeoutMs = (call.getInt("timeoutMs", 25_000) ?: 25_000).toLong()
@@ -294,8 +308,22 @@ class LocalAiPlugin : Plugin() {
             val act = activity ?: return@post call.reject("Appen er ikke åben")
             val root = act.window.decorView as ViewGroup
             val web = WebView(act)
+            if (strictPublicGul) {
+                try {
+                    if (!WebViewFeature.isFeatureSupported(WebViewFeature.MULTI_PROFILE)) {
+                        web.destroy()
+                        return@post call.reject("Telefonens WebView understøtter ikke separat browserprofil", "PUBLIC_MARKET_UNAVAILABLE")
+                    }
+                    WebViewCompat.setProfile(web, "salgs-test-public")
+                    WebViewCompat.getProfile(web).cookieManager.setAcceptCookie(false)
+                } catch (_: Throwable) {
+                    web.destroy()
+                    return@post call.reject("Kunne ikke åbne anonym browserprofil", "PUBLIC_MARKET_UNAVAILABLE")
+                }
+                CookieManager.getInstance().setAcceptThirdPartyCookies(web, false)
+            }
             val done = AtomicBoolean(false)
-            fun finish(html: String?, error: String?) {
+            fun finish(html: String?, error: String?, code: String = "FETCH_FAILED") {
                 if (!done.compareAndSet(false, true)) return
                 val finalUrl = web.url ?: url
                 val title = web.title ?: ""
@@ -303,7 +331,7 @@ class LocalAiPlugin : Plugin() {
                     try { root.removeView(web); web.stopLoading(); web.destroy() } catch (_: Throwable) {}
                 }
                 if (html != null) call.resolve(JSObject().apply { put("html", html); put("finalUrl", finalUrl); put("title", title) })
-                else call.reject(error ?: "Siden kunne ikke hentes", "FETCH_FAILED")
+                else call.reject(error ?: "Siden kunne ikke hentes", code)
             }
             web.settings.javaScriptEnabled = true
             web.settings.domStorageEnabled = true
@@ -315,9 +343,30 @@ class LocalAiPlugin : Plugin() {
                 var pending: Runnable? = null
                 override fun shouldOverrideUrlLoading(view: WebView, request: WebResourceRequest): Boolean {
                     val u = request.url.toString()
+                    if (strictPublicGul && request.isForMainFrame && (!isPublicGulSearch(request.url) || request.method != "GET")) {
+                        finish(null, "Siden omdirigerede uden for den offentlige søgning", "PUBLIC_MARKET_BLOCKED")
+                        return true
+                    }
                     return !(u.startsWith("https://") || u.startsWith("http://"))
                 }
+                override fun shouldInterceptRequest(view: WebView, request: WebResourceRequest): WebResourceResponse? {
+                    if (!strictPublicGul) return null
+                    val target = request.url
+                    if (request.method == "GET" && target.scheme == "https" && target.host == "www.guloggratis.dk" &&
+                        target.port == -1 && target.userInfo == null && (!request.isForMainFrame || isPublicGulSearch(target))) return null
+                    return WebResourceResponse("text/plain", "UTF-8", ByteArrayInputStream(ByteArray(0)))
+                }
+                override fun onReceivedHttpError(view: WebView, request: WebResourceRequest, response: WebResourceResponse) {
+                    if (!strictPublicGul || !request.isForMainFrame) return
+                    val code = if (response.statusCode in listOf(401, 403, 429)) "PUBLIC_MARKET_BLOCKED" else "PUBLIC_MARKET_UNAVAILABLE"
+                    finish(null, "Søgesiden svarede med HTTP ${response.statusCode}", code)
+                }
                 override fun onPageFinished(view: WebView, finishedUrl: String) {
+                    if (done.get()) return
+                    if (strictPublicGul && !isPublicGulSearch(Uri.parse(finishedUrl))) {
+                        finish(null, "Søgesiden er ikke offentligt tilgængelig", "PUBLIC_MARKET_BLOCKED")
+                        return
+                    }
                     pending?.let { main.removeCallbacks(it) }
                     val r = Runnable {
                         view.evaluateJavascript("(function(){return document.documentElement.outerHTML;})()") { value ->
