@@ -21,7 +21,7 @@ const comps = [15,25,40,55].map((pris,index)=>({
   pris, valuta:'EUR', type:'udbudt', stand:'brugt', match:'similar',
   url:'https://www.ebay.de/itm/11111111111'+index, checkedAt:new Date().toISOString()
 }));
-async function open(t,{rows=comps,configured=true,soldQuote=null,rpc,offline=false,browserReply=null,nonClothing=false,browserMarkets=[],unconfirmedSize=false}={}){
+async function open(t,{rows=comps,configured=true,soldQuote=null,rpc,offline=false,browserReply=null,nonClothing=false,browserMarkets=[],unconfirmedSize=false,condition=''}={}){
   const page=await browser.newPage({viewport:{width:390,height:844},locale:'da-DK'});
   t.after(()=>page.close());
   if(rpc)await page.exposeFunction('__previewPricesRPC',rpc);
@@ -59,6 +59,7 @@ async function open(t,{rows=comps,configured=true,soldQuote=null,rpc,offline=fal
   if(configured)await signInFixture(page);
   await page.setInputFiles('#file-camera',fixture);
   await page.locator('.shot').first().waitFor();
+  if(condition) await page.selectOption('#f-stand',condition);
   await page.click('#btn-run');
   if(nonClothing||unconfirmedSize){
     const confirm=page.locator('#btn-confirm');
@@ -348,4 +349,30 @@ test('S24 regression: unconfirmed size still searches all five approved browser 
   assert.equal(await page.inputValue('#l-title'),'Adidas sweatshirt');
   await page.locator('summary').filter({hasText:'Se de 4 sammenligninger'}).click();
   assert.ok((await page.locator('.comp a').evaluateAll(nodes=>nodes.map(a=>a.href))).every(x=>x.startsWith('https://www.dba.dk/')));
+});
+
+test('S24: Som ny still gets used asking prices, all five source statuses, and a Vinted draft handoff',async t=>{
+  const page=await open(t,{
+    configured:false,unconfirmedSize:true,condition:'Som ny',browserMarkets:['dba','ebay','tradera','vinted'],
+    browserReply:{byHost:{...browserMarketHtml,'www.ebay.com':{blocked:true},'www.tradera.com':{html:''},'www.vinted.dk':{html:''}}}
+  });
+  await page.locator('#price-input').waitFor();
+  const calls=await page.evaluate(()=>window.__marketBrowserCalls);
+  assert.deepEqual(calls.map(c=>new URL(c.url).host).sort(),['www.dba.dk','www.ebay.com','www.guloggratis.dk','www.tradera.com','www.vinted.dk']);
+  assert.ok(Number(await page.inputValue('#price-input'))>0,'Som ny should not require factory-new comparisons');
+  assert.equal(await page.locator('.seg-price').count(),3);
+  assert.match(await page.locator('#preview-source-status').innerText(),/eBay: blokering/);
+  assert.match(await page.locator('#preview-source-status').innerText(),/Gul & Gratis: for få sammenligninger/);
+  assert.match(await page.locator('#app').innerText(),/Som ny.*brugtmarkedet/);
+  assert.equal(await page.locator('#btn-vinted-handoff').getAttribute('href'),'https://www.vinted.dk/items/new');
+  assert.match(await page.locator('#vinted-export-text').inputValue(),/Adidas sweatshirt.*Som ny/s);
+});
+
+test('S24: with several markets but insufficient evidence, the result never blames only Gul & Gratis',async t=>{
+  const page=await open(t,{configured:false,browserMarkets:['dba','ebay','tradera','vinted'],
+    browserReply:{byHost:{'www.guloggratis.dk':{html:''},'www.dba.dk':{html:''},'www.ebay.com':{blocked:true},'www.tradera.com':{html:''},'www.vinted.dk':{html:''}}}});
+  await page.locator('#price-input').waitFor();
+  assert.equal(await page.locator('.seg-price').count(),0);
+  assert.match(await page.locator('.notice.warn').first().innerText(),/på tværs af markedspladserne/);
+  assert.doesNotMatch(await page.locator('.notice.warn').first().innerText(),/fra Gul & Gratis/);
 });
