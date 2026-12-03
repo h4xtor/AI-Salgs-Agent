@@ -136,17 +136,37 @@
     return out;
   }
 
+  // Public Vinted grid cards expose a seller-price field separate from buyer protection.
+  function readVintedGridCard(doc,card) {
+    const prefix = card.getAttribute('data-testid');
+    if (!/^product-item-id-\d+$/.test(prefix || '')) return null;
+    const node = suffix => card.querySelector(`[data-testid="${prefix}--${suffix}"]`);
+    const link = node('overlay-link');
+    const label = doc.getElementById(link?.getAttribute('aria-labelledby') || '');
+    if (!label || !link.contains(label)) return null;
+    const titel = label.textContent.split(/,\s*varemærke:/i)[0].trim();
+    if (!titel || titel === label.textContent.trim()) return null;
+    const [size,stand] = (node('description-subtitle')?.textContent || '').split('·').map(v=>v.trim());
+    const sellerPrice = node('price-text')?.textContent.trim();
+    const brand = node('description-title')?.textContent.trim();
+    return {link,titel,sellerPrice,stand:stand || size || '',size:stand ? size.split('/')[0].trim() : '',brand};
+  }
+
   // Browser listings only. Do not mix in current bids, shipping or buyer protection.
   function parseNordicCatalog(html, key) {
     const tradera = key === 'tradera';
     const origin = tradera ? 'https://www.tradera.com' : 'https://www.vinted.dk';
     const doc = new DOMParser().parseFromString(html, 'text/html');
     const hrefSelector = tradera ? 'a[href*="/item/"]' : 'a[href*="/items/"]';
-    const cards = doc.querySelectorAll('article,[data-testid*="item-card"],li[data-item-id]');
+    const legacy = 'article,[data-testid*="item-card"],li[data-item-id]';
+    const cards = doc.querySelectorAll(tradera ? legacy : legacy+', [data-testid^="product-item-id-"]');
     const seen = new Set(), rows = [];
     for (const card of cards) {
+      const grid = !tradera ? readVintedGridCard(doc,card) : null;
+      const isGrid = !tradera && card.getAttribute('data-testid')?.startsWith('product-item-id-');
+      if (isGrid && !grid) continue;
       const links = [...card.querySelectorAll(hrefSelector)];
-      if (!links.length) continue;
+      if (!links.length || (grid && grid.link !== links[0])) continue;
       let url;
       try { url = new URL(links[0].getAttribute('href'),origin); } catch { continue; }
       if (url.origin !== origin || url.username || url.password ||
@@ -155,25 +175,26 @@
       if (links.some(link => {
         try { return new URL(link.getAttribute('href'),origin).pathname !== url.pathname; } catch { return true; }
       })) continue;
+      if (grid && !url.pathname.startsWith('/items/'+card.getAttribute('data-testid').slice('product-item-id-'.length)+'-')) continue;
       const titleEl = card.querySelector('h2,h3,h4,[itemprop="name"],[data-testid$="--title"]');
-      const titel = (titleEl?.textContent || links[0].getAttribute('title') || '').replace(/\s+/gu,' ').trim();
+      const titel = (grid?.titel || titleEl?.textContent || links[0].getAttribute('title') || '').replace(/\s+/gu,' ').trim();
       if (!titel) continue;
       const priceNodes = [...card.querySelectorAll('p,span,[itemprop="price"]')].filter(n => n.children.length === 0);
       const tagged = priceNodes.filter(n => n.matches('[itemprop="price"],[data-testid="item-price"],[data-testid$="--price"]'));
       const acceptable = tradera ? /^(?:köp nu|fast pris)\s*:?\s*[\d.,\s]+\s*(?:kr\.?|SEK)$/i : /^[\d.,\s]+\s*(?:kr\.?|DKK)$/i;
-      const found = [...new Set((!tradera && tagged.length ? tagged : priceNodes)
-        .map(n=>n.textContent.trim()).filter(v=>acceptable.test(v)))];
+      const rawPrices = grid ? [grid.sellerPrice] : (!tradera && tagged.length ? tagged : priceNodes).map(n=>n.textContent.trim());
+      const found = [...new Set(rawPrices.filter(v=>typeof v==='string' && acceptable.test(v)))];
       if (found.length !== 1) continue;
       const p = parsePrice(found[0].replace(/^(?:köp nu|fast pris)\s*:?\s*/i,''));
       if (!p) continue;
-      const text = card.textContent.replace(/\s+/gu,' ');
+      const text = (grid ? grid.stand : card.textContent).replace(/\s+/gu,' ');
       const cond = /defekt|reservedel|reservdel/i.test(text) ? 'defekt' :
         /ny med (?:prism[æä]rker|etikett)|ny uden prism[æä]rker|ny utan etikett|helt ny|oanvänd|ubrugt/i.test(text) ? 'ny' :
         /mycket gott skick|gott skick|begagnad|använd|meget god|god stand|som ny|brugt/i.test(text) ? 'brugt' : '';
       if (!cond || cond === 'defekt' || seen.has(url.pathname)) continue;
       seen.add(url.pathname);
       rows.push({kilde:tradera?'Tradera':'Vinted',titel,pris:p.value,valuta:tradera?'SEK':'DKK',
-        url:url.origin+url.pathname,stand:cond,type:'udbudt'});
+        url:url.origin+url.pathname,stand:cond,type:'udbudt',...(grid ? {size:grid.size, brand:grid.brand} : {})});
     }
     return rows;
   }
@@ -305,7 +326,7 @@
         }
         if (looksBlocked(res)) { sources[key] = { ok: false, blocked: true, url, error: 'Siden bad om login eller robot-tjek' }; return; }
         const found = parse(res.html);
-        const matched = found.filter((c) => matchers[key](c.titel) && c.stand !== 'defekt' && !isVehiclePart(ident, c));
+        const matched = found.filter((c) => matchers[key](key==='vinted' ? [c.titel,c.brand,c.size].filter(Boolean).join(' ') : c.titel) && c.stand !== 'defekt' && !isVehiclePart(ident, c));
         sources[key] = { ok: true, url, found: found.length, matched: matched.length };
         all.push(...matched);
       } catch (e) {

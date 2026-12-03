@@ -22,7 +22,7 @@ const marketHTML = markets.ebay.replaceAll('AT-FS750/48', 'N14-82').replaceAll('
 before(async () => { http = await serveApp(); browser = await chromium.launch(); });
 after(async () => { await browser?.close(); await new Promise(resolve => http ? http.server.close(resolve) : resolve()); });
 
-function installMock({ ident, ocr, minHeight, listing, ebay }) {
+function installMock({ ident, ocr, minHeight, listing, ebay, secondOcr }) {
   window.flow = { calls: [], reads: [], exports: [], fetches: [] };
   // The backend switch is a fixture only, independent of the no-server pilot gate.
   window.__priceFixture = async (input) => {
@@ -42,7 +42,8 @@ function installMock({ ident, ocr, minHeight, listing, ebay }) {
     ocr: async ({ images }) => {
       const dims = await measure(images);
       window.flow.reads.push(dims);
-      return { engine: 'fixture', images: dims.map((dim, i) => ({ ...dim, lines: !minHeight || dim.h >= minHeight ? ocr[i] || [] : [] })) };
+      const batch = secondOcr && window.flow.reads.length === 2 ? secondOcr : ocr;
+      return { engine: 'fixture', ms: 14, images: dims.map((dim, i) => ({ ...dim, lines: !minHeight || dim.h >= minHeight ? batch[i] || [] : [] })) };
     },
     generate: async ({ images, prompt }) => {
       window.flow.calls.push({ dims: await measure(images), prompt });
@@ -677,4 +678,33 @@ test('Danish clothing title does not show a vision-only size', async t => {
   const draft = await listing(page);
   assert.equal(draft.title, 'Adidas sweatshirt');
   assert.doesNotMatch(draft.title + draft.desc, /\bXL\b/);
+});
+
+const zoomFixture = { product: 'Adidas sweatshirt XXL', product_da: 'Adidas sweatshirt XXL', product_type_da: 'Sweatshirt XXL', item_type: 'clothing', category: 'Clothing', brand: 'Adidas', model: '', attributes: { size: 'XXL' }, missing: [], confidence: 0.96 };
+const tinyBrand = [{text:'Brand: Adidas',conf:0.73,box:[230,310,100,13]}];
+
+test('TEST: uncertain lettering is checked on one enlarged local crop, not by waiting', async t => {
+  const page = await session(t, { ident: zoomFixture, preview: true, ocr: [tinyBrand],
+    secondOcr: [asLabels('Brand: Adidas', 'Size: XL')] });
+  await page.locator('#file-camera').setInputFiles(await photo('adidas-small', { label: 'ADIDAS SIZE XL' }));
+  await page.locator('.shot').waitFor();
+  if (await run(page)) await page.locator('#btn-confirm').click();
+  const draft = await listing(page);
+  assert.equal(draft.title, 'Adidas sweatshirt – XL');
+  assert.match(draft.desc, /Størrelse: XL/);
+  assert.equal(draft.reads.length, 2);
+  assert.ok(draft.reads[1][0].w < draft.reads[0][0].w && draft.reads[1][0].w > 100);
+  assert.equal(draft.imageInputs.length, 1);
+  assert.doesNotMatch(draft.title, /XXL/);
+});
+
+test('TEST: contradictory crop OCR stops for review instead of picking a size', async t => {
+  const page = await session(t, { ident: zoomFixture, preview: true,
+    ocr: [[...tinyBrand, {text:'Size: L',conf:0.80,box:[230,325,70,12]}]],
+    secondOcr: [asLabels('Brand: Adidas', 'Size: XL')] });
+  await page.locator('#file-camera').setInputFiles(await photo('adidas-conflict', { label: 'ADIDAS SIZE XL' }));
+  await page.locator('.shot').waitFor();
+  assert.ok(await run(page));
+  assert.equal(await page.inputValue('#c-size'),'');
+  assert.equal((await page.evaluate(() => window.flow.reads)).length, 2);
 });

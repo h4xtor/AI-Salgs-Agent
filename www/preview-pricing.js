@@ -1,13 +1,13 @@
 /* Approved-source pricing for the Android TEST flavor. No photos, OCR dumps or notes leave the phone. */
 (() => {
   const garments = [
-    [/\b(?:hoodie|hooded(?: sweatshirt)?|hættetrøje|kapuzen[- ]?(?:pullover|sweatshirt))\b/i, 'hoodie', /\b(?:hoodie|hooded(?: sweatshirt)?|hættetrøje|kapuzen[- ]?(?:pullover|sweatshirt))\b/i],
-    [/\b(?:sweatshirt|sweat shirt)\b/i, 'sweatshirt', /\b(?:sweatshirt|sweat shirt)\b/i],
-    [/\b(?:træningsjakke|track jacket|trainingsjacke)\b/i,'trainingsjacke',/\b(?:træningsjakke|track jacket|trainingsjacke)\b/i],
+    [/\b(?:hoodie|hooded(?: sweatshirt)?|hættetrøje|huvtröja|kapuzen[- ]?(?:pullover|sweatshirt))\b/i, 'hoodie', /\b(?:hoodie|hooded(?: sweatshirt)?|hættetrøje|huvtröja|kapuzen[- ]?(?:pullover|sweatshirt))\b/i],
+    [/\b(?:sweatshirt|sweat shirt|sweat[ -]?trøje|collegetröja)\b/i, 'sweatshirt', /\b(?:sweatshirt|sweat shirt)\b/i],
+    [/\b(?:træningsjakke|träningsjacka|track jacket|trainingsjacke)\b/i,'trainingsjacke',/\b(?:træningsjakke|track jacket|trainingsjacke)\b/i],
     [/\b(?:t[- ]?shirt)\b/i,'t-shirt',/\bt[- ]?shirt\b/i],
     [/\b(?:jeans)\b/i,'jeans',/\bjeans\b/i],
-    [/\b(?:kjole|kleid|dress)\b/i,'kleid',/\b(?:kjole|kleid|dress)\b/i],
-    [/\b(?:jakke|jacket|jacke)\b/i,'jacke',/\b(?:jakke|jacket|jacke)\b/i]
+    [/\b(?:kjole|klänning|kleid|dress)\b/i,'kleid',/\b(?:kjole|kleid|dress)\b/i],
+    [/\b(?:jakke|jacka|jacket|jacke)\b/i,'jacke',/\b(?:jakke|jacket|jacke)\b/i]
   ];
   const trust = ['label','user'];
   const field = (x, max) => {
@@ -42,6 +42,19 @@
     const facts = reviewFacts(ident);
     return facts && !facts.size ? {...facts, publicOnly:true, sizeUnconfirmed:true} : null;
   }
+  const browserFallback = (input,key) => {
+    if (input.itemType !== 'clothing') return '';
+    // A translated type or a shorter query changes discovery only. The final
+    // comparator still requires the same brand, type, condition and known model/size.
+    const localized = {
+      sweatshirt: {dba:'sweattrøje',gul:'sweattrøje',tradera:'collegetröja',vinted:'sweattrøje'},
+      hoodie: {dba:'hættetrøje',gul:'hættetrøje',tradera:'huvtröja',vinted:'hættetrøje'},
+      trainingsjacke: {dba:'træningsjakke',gul:'træningsjakke',tradera:'träningsjacka',vinted:'træningsjakke',ebay:'track jacket'},
+      kleid: {dba:'kjole',gul:'kjole',tradera:'klänning',vinted:'kjole',ebay:'dress'},
+      jacke: {dba:'jakke',gul:'jakke',tradera:'jacka',vinted:'jakke',ebay:'jacket'},
+    }[input.product]?.[key];
+    return field([input.brand,localized || input.product,input.model].filter(Boolean).join(' '),100);
+  };
   const handoffQuery = ident => reviewFacts(ident)?.query || '';
   function matchesSize(title,size) {
     const explicit = [...String(title).matchAll(/\b(?:XXXS|XXS|XS|S|M|L|XL|XXL|XXXL|[2-5]XL)\b/gi)].map(m=>cleanSize(m[0]));
@@ -51,8 +64,9 @@
   }
   function matchesBrowserApparel(c,input) {
     const garment=garments.find(([,key])=>key===input.product);
-    return !!garment && contains(c.titel,input.brand) &&
-      getGarment({typeDa:c.titel})?.[1]===input.product && (input.sizeUnconfirmed || matchesSize(c.titel,input.size)) &&
+    return !!garment && (c.brand ? canon(c.brand)===canon(input.brand) : contains(c.titel,input.brand)) &&
+      getGarment({typeDa:c.titel})?.[1]===input.product &&
+      (input.sizeUnconfirmed || matchesSize(c.titel+(c.size ? ' str. '+c.size : ''),input.size)) &&
       (!input.model || contains(c.titel,input.model));
   }
 
@@ -152,5 +166,5 @@
     return Object.entries({dba:'DBA',ebay:'eBay',tradera:'Tradera',vinted:'Vinted',gul:'Gul & Gratis'}).flatMap(([key,name]) =>
       Object.hasOwn(statusLabels,raw?.[key]) ? [{ name, state: statusLabels[raw[key]] }] : []);
   }
-  window.PreviewPricing=Object.freeze({requestInput,browserInputWithoutSize,handoffQuery,readComparables,readGulComparables,readGulProductComparables,readLegacyBrowserComparables,readSoldQuote,sourceLabels});
+  window.PreviewPricing=Object.freeze({requestInput,browserInputWithoutSize,browserFallback,handoffQuery,readComparables,readGulComparables,readGulProductComparables,readLegacyBrowserComparables,readSoldQuote,sourceLabels});
 })();
