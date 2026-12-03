@@ -389,8 +389,8 @@ async function identify(images, ocr) {
   return ident;
 }
 
-function targetCondition(ident) {
-  const s = (state.stand || ident.stand_gaet || '').toLowerCase();
+function targetCondition(ident, stand=state.stand) {
+  const s = (stand || ident.stand_gaet || '').toLowerCase();
   return s.startsWith('ny') || s.startsWith('som ny') ? 'ny' : 'brugt';
 }
 
@@ -440,7 +440,10 @@ async function research(ident, allowVisual) {
 }
 
 function previewPriceInput(ident) {
-  if (ident.itemType === 'clothing') return window.PreviewPricing.requestInput(ident);
+  if (ident.itemType === 'clothing') {
+    return window.PreviewPricing.requestInput(ident) ||
+      (localAi()?.fetchPage ? window.PreviewPricing.browserInputWithoutSize(ident) : null);
+  }
   if (ident.detailConflicts?.length || ident.modelUnverified) return null;
   const query = localMarketQuery(ident);
   return query ? {query, model: ident.model, publicOnly: true} : null;
@@ -448,7 +451,7 @@ function previewPriceInput(ident) {
 
 function previewBrowserQueries(ident, input) {
   const clean = q => typeof q === 'string' && q.length <= 100 && /^[\p{L}\p{M}\p{N}.,+'’ /&()-]+$/u.test(q) ? q : '';
-  const alt = input.publicOnly
+  const alt = input.publicOnly && !input.sizeUnconfirmed
     ? [ident.typeDa || ident.product, ident.maerke, ident.model].filter(Boolean).join(' ')
     : [input.product, input.brand, input.model, input.size].filter(Boolean).join(' ');
   return [...new Set([input.query, alt].map(clean).filter(Boolean))];
@@ -471,9 +474,9 @@ async function researchPreviewPublicGul(ident, input, condition, {deep = false} 
           final.username || final.password || final.search || final.hash || window.Market.looksBlocked(page))
         return result(window.Market.dedupComps(found), 'blocked', 'Gul & Gratis bad om adgang eller blokerede opslaget. Appen gjorde ikke et nyt forsøg.', deep ? attempted : undefined);
       const rows = window.Market.parseGul(page.html,{publicEvidence:true});
-      const comps = input.publicOnly
-        ? window.PreviewPricing.readGulProductComparables(rows, ident, input, condition)
-        : window.PreviewPricing.readGulComparables(rows, input, condition);
+      const comps = input.itemType === 'clothing'
+        ? window.PreviewPricing.readGulComparables(rows, input, condition)
+        : window.PreviewPricing.readGulProductComparables(rows, ident, input, condition);
       found.push(...comps);
     } catch (e) {
       const blocked = e?.code === 'PUBLIC_MARKET_BLOCKED';
@@ -521,7 +524,21 @@ async function researchPreviewLegacyBrowser(ident, input, condition, sourceKeys,
   return {comps:market.dedupComps(comps),previewSources:window.PreviewPricing.sourceLabels(statuses),deepQueries:attempted};
 }
 
-async function researchPreview(ident, condition=targetCondition(ident), {deep = false} = {}) {
+function previewSizeNotice(input, note) {
+  return input.sizeUnconfirmed ? 'Størrelse er ikke bekræftet. Sammenligningerne kan være i andre størrelser. ' + (note || '') : note;
+}
+
+function previewLikeNew(ident, stand=state.stand) {
+  return account.preview && account.previewBrowserMarkets?.length && ident.itemType === 'clothing' &&
+    (stand || ident.stand_gaet || '').toLowerCase().startsWith('som ny') &&
+    (!account.server || previewPriceInput(ident)?.publicOnly);
+}
+
+function previewTargetCondition(ident, stand=state.stand) {
+  return previewLikeNew(ident,stand) ? 'brugt' : targetCondition(ident,stand);
+}
+
+async function researchPreview(ident, condition=previewTargetCondition(ident), {deep = false} = {}) {
   const safety = window.SaleGuard.check(ident);
   if (!safety.allowed) throw new ApiError('restricted', safety.message);
   const input = previewPriceInput(ident);
@@ -549,8 +566,8 @@ async function researchPreview(ident, condition=targetCondition(ident), {deep = 
     throw standard.reason;
   }
   return {comps,previewSources,deepQueries,note:previewStats(comps,condition)
-    ? 'Forslagene er udbudspriser fra de viste annoncer, ikke bekræftede salg.'
-    : (primary?.note || 'For få dokumenterede sammenligninger. Udkastet er klar uden pris.')};
+    ? previewSizeNotice(input,'Forslagene er udbudspriser fra de viste annoncer, ikke bekræftede salg.')
+    : previewSizeNotice(input,'For få dokumenterede sammenligninger på tværs af markedspladserne. Udkastet er klar uden pris.')};
 }
 
 async function researchPreviewDefault(ident, condition, {deep = false} = {}) {
@@ -558,7 +575,10 @@ async function researchPreviewDefault(ident, condition, {deep = false} = {}) {
   if (!safety.allowed) throw new ApiError('restricted', safety.message);
   const input = previewPriceInput(ident);
   if (!input) return { comps: [], note: 'Der mangler bekræftede vareoplysninger. Ret dem for at søge priser.' };
-  if (!account.server || input.publicOnly) return researchPreviewPublicGul(ident,input,condition,{deep});
+  if (!account.server || input.publicOnly) {
+    const result = await researchPreviewPublicGul(ident,input,condition,{deep});
+    return {...result,note:previewSizeNotice(input,result.note)};
+  }
   let remote, error;
   try {
     const { comps: evidence, soldQuote, sources } = await account.request('/v1/listings/test-prices', { ...input, condition });
@@ -1088,6 +1108,11 @@ function viewWorking() {
   const steps = state.stepSet === 'localFull' ? [...STEP_DEFS.localSee, ...STEP_DEFS.localPrice] : STEP_DEFS[state.stepSet || 'cloud'];
   const defs = steps.map(d => {
     if(d[0] !== 'price') return d;
+    if (account.preview && localAi()?.fetchPage && account.previewBrowserMarkets?.length) {
+      const names = {dba:'DBA',ebay:'eBay',tradera:'Tradera',vinted:'Vinted'};
+      const markets = [...account.previewBrowserMarkets.map(key=>names[key]).filter(Boolean), 'Gul & Gratis'];
+      return ['price', 'Søger offentlige priser', markets.join(' · ') + '. Kun vareoplysninger, ingen fotos eller login.'];
+    }
     if(account.preview && isLocal() && !account.server)
       return ['price', 'Søger offentlige priser på Gul & Gratis', 'Kun vareoplysninger, uden login eller fotos'];
     return phoneSearch ? ['price', 'Søger priser på eBay, DBA og GulogGratis', 'Sammenligner aktive annoncer'] : d;
@@ -1115,7 +1140,7 @@ function previewStats(comps, target) {
 
 function buildResult(ident, rs, ls, extra) {
   const comps = rs.status === 'fulfilled' ? rs.value.comps : [];
-  const target = targetCondition(ident);
+  const target = extra?.priceKind === 'preview-evidence' ? previewTargetCondition(ident) : targetCondition(ident);
   const exact = comps.filter((c) => !c.sandbox && (c.match === 'model' || !c.match));
   const similar = comps.filter((c) => !c.sandbox && c.match === 'similar' && c.stand === target);
   const verifiedPreview = extra?.priceKind === 'preview-evidence';
@@ -1596,8 +1621,7 @@ function orderedListings(listings) {
   return Object.fromEntries(Object.keys(PLATFORMS).filter(key => listings[key]).map(key => [key, listings[key]]));
 }
 
-function danishDrafts(ident, draft) {
-  const platforms = ['dba', 'gul'].filter(k => settings.platforms[k]);
+function danishDrafts(ident, draft, platforms=['dba', 'gul'].filter(k => settings.platforms[k])) {
   if (!platforms.length) return {};
   const titel = danishTitle(ident);
   const notes = listingNotes(ident, draft);
@@ -2090,6 +2114,7 @@ function viewResult() {
     out.push(h('div', { class: 'notice warn' }, h('strong', {}, r.comps.length ? 'Skriv din egen pris' : 'Ingen priser fundet'),
       r.errors?.research || r.note || 'Skriv din egen pris på skiltet.'));
   }
+  if (r.stats && previewLikeNew(r.ident,r.stand)) out.push(h('p', {class:'hint'}, 'Som ny sammenlignes med udbudspriser på brugtmarkedet. Tjek standen i de viste annoncer.'));
   if (r.previewSources?.length) out.push(h('p', { class:'stats', id:'preview-source-status' },
     r.previewSources.map(({name,state}) => name + ': ' + state).join(' · ')));
   if (r.sources) {
@@ -2185,7 +2210,25 @@ function viewResult() {
     out.push(listingPanel(state.tab));
     if (!r.errors?.listings) out.push(h('button', { class: 'btn quiet small', id: 'btn-regenerate-listings', onclick: regenerateListings }, 'Skriv udkastet igen'));
   }
+  if (account.preview && account.previewBrowserMarkets?.includes('vinted') && r.ident.itemType==='clothing' && keys.length &&
+      window.SaleGuard.check(r.ident).allowed) out.push(vintedHandoff(r));
   return out;
+}
+
+function vintedHandoff(r) {
+  // Export only. Vinted gets no text, prices or images until the user pastes/uploads them.
+  const draft = danishDrafts(r.ident,r,['vinted']).vinted;
+  const text = [draft.titel,draft.beskrivelse].join('\n\n');
+  return h('section', {class:'panel', id:'vinted-export'},
+    h('h2', {}, 'Vinted: kladde til manuel udgivelse'),
+    h('p', {class:'hint'}, 'Kopiér kladden. Log ind på Vinted, indsæt tekst, tilføj billeder, og udgiv selv. Ingen oplysninger sendes ved at åbne siden.'),
+    h('label', {for:'vinted-export-text'}, 'Din Vinted-kladde'),
+    h('textarea', {id:'vinted-export-text', readOnly:true}, text),
+    h('button', {class:'btn quiet small', onclick:async()=>{
+      try { await navigator.clipboard.writeText(text); toast('Vinted-kladden er kopieret.'); }
+      catch { const area=$('#vinted-export-text'); area.focus(); area.select(); toast('Kopiér den markerede kladde.'); }
+    }}, 'Kopiér Vinted-kladde'),
+    h('a', {class:'btn quiet small',id:'btn-vinted-handoff',href:'https://www.vinted.dk/items/new',target:'_blank',rel:'noopener noreferrer'}, 'Åbn Vinted'));
 }
 
 /* ---------- opslag på salgssiderne ---------- */
@@ -2379,13 +2422,15 @@ async function retryPreviewPrices({deep=false} = {}) {
   const btn = deep ? $('#btn-deep-search') : $('#btn-test-price-retry');
   if (btn) btn.textContent = deep ? 'Søger dybt…' : 'Henter priser…';
   try {
-    const data = await researchPreview(r.ident, r.target, {deep});
+    const target = previewLikeNew(r.ident,r.stand) ? 'brugt' : r.target;
+    const data = await researchPreview(r.ident, target, {deep});
     if (r !== state.result) return;
     r.comps = [...data.comps, ...r.comps.filter(c => c.manual)];
     r.previewQuote = data.previewQuote || null;
     r.previewSources = data.previewSources || [];
     r.deepQueries = data.deepQueries || [];
-    r.stats = previewStats(r.comps,r.target);
+    r.target = target;
+    r.stats = previewStats(r.comps,target);
     r.note = data.note;
     r.errors ||= {};
     r.errors.research = '';

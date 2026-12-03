@@ -36,6 +36,12 @@
     const facts = reviewFacts(ident);
     return facts?.size ? facts : null;
   }
+  // A size inferred only by Vision is never sent. Browser prices can use
+  // comparable garments without claiming they are the same size.
+  function browserInputWithoutSize(ident) {
+    const facts = reviewFacts(ident);
+    return facts && !facts.size ? {...facts, publicOnly:true, sizeUnconfirmed:true} : null;
+  }
   const handoffQuery = ident => reviewFacts(ident)?.query || '';
   function matchesSize(title,size) {
     const explicit = [...String(title).matchAll(/\b(?:XXXS|XXS|XS|S|M|L|XL|XXL|XXXL|[2-5]XL)\b/gi)].map(m=>cleanSize(m[0]));
@@ -46,7 +52,7 @@
   function matchesBrowserApparel(c,input) {
     const garment=garments.find(([,key])=>key===input.product);
     return !!garment && contains(c.titel,input.brand) &&
-      getGarment({typeDa:c.titel})?.[1]===input.product && matchesSize(c.titel,input.size) &&
+      getGarment({typeDa:c.titel})?.[1]===input.product && (input.sizeUnconfirmed || matchesSize(c.titel,input.size)) &&
       (!input.model || contains(c.titel,input.model));
   }
 
@@ -55,7 +61,7 @@
     for (const c of raw.slice(0,100)) {
       if (!c || !['DBA','eBay','Tradera','Vinted'].includes(c.kilde) || c.type!=='udbudt' || c.stand!==target ||
           !Number.isFinite(c.pris) || c.pris<=0 || typeof c.titel!=='string' || c.titel.length>200 ||
-          (!input.publicOnly && !matchesBrowserApparel(c,input))) continue;
+          (input.itemType==='clothing' && !matchesBrowserApparel(c,input))) continue;
       let url;
       try { url=new URL(c.url); } catch { continue; }
       if (url.username || url.password) continue;
@@ -103,7 +109,7 @@
       if(!c||!garment||c.kilde!=='GulogGratis'||c.type!=='udbudt'||c.valuta!=='DKK'||c.stand!==target||
          typeof c.pris!=='number'||!Number.isFinite(c.pris)||c.pris<=0||c.pris>10000||typeof c.titel!=='string'||
          c.titel.length>200||!contains(c.titel,input.brand)||getGarment({typeDa:c.titel})?.[1]!==input.product||
-         !matchesSize(c.titel,input.size)||(input.model&&!contains(c.titel,input.model)))continue;
+         (!input.sizeUnconfirmed&&!matchesSize(c.titel,input.size))||(input.model&&!contains(c.titel,input.model)))continue;
       let url;
       try{url=new URL(c.url);}catch{continue;}
       if(url.origin!=='https://www.guloggratis.dk'||url.username||url.password||!/^\/annonce\/[^/?#]+\/?$/.test(url.pathname))continue;
@@ -146,5 +152,5 @@
     return Object.entries({dba:'DBA',ebay:'eBay',tradera:'Tradera',vinted:'Vinted',gul:'Gul & Gratis'}).flatMap(([key,name]) =>
       Object.hasOwn(statusLabels,raw?.[key]) ? [{ name, state: statusLabels[raw[key]] }] : []);
   }
-  window.PreviewPricing=Object.freeze({requestInput,handoffQuery,readComparables,readGulComparables,readGulProductComparables,readLegacyBrowserComparables,readSoldQuote,sourceLabels});
+  window.PreviewPricing=Object.freeze({requestInput,browserInputWithoutSize,handoffQuery,readComparables,readGulComparables,readGulProductComparables,readLegacyBrowserComparables,readSoldQuote,sourceLabels});
 })();

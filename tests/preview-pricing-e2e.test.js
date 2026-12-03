@@ -21,14 +21,14 @@ const comps = [15,25,40,55].map((pris,index)=>({
   pris, valuta:'EUR', type:'udbudt', stand:'brugt', match:'similar',
   url:'https://www.ebay.de/itm/11111111111'+index, checkedAt:new Date().toISOString()
 }));
-async function open(t,{rows=comps,configured=true,soldQuote=null,rpc,offline=false,browserReply=null,nonClothing=false,browserMarkets=[]}={}){
+async function open(t,{rows=comps,configured=true,soldQuote=null,rpc,offline=false,browserReply=null,nonClothing=false,browserMarkets=[],unconfirmedSize=false,condition=''}={}){
   const page=await browser.newPage({viewport:{width:390,height:844},locale:'da-DK'});
   t.after(()=>page.close());
   if(rpc)await page.exposeFunction('__previewPricesRPC',rpc);
   await page.route('**/*',r=>r.request().url().startsWith(origin+'/')?r.continue():r.abort());
   await page.route('**/v6/latest/DKK',r=>r.fulfill({json:erapi}));
   await page.addInitScript(installAccountFixture);
-  await page.addInitScript(({rows,soldQuote,offline,browserReply,nonClothing})=>{
+  await page.addInitScript(({rows,soldQuote,offline,browserReply,nonClothing,unconfirmedSize})=>{
     localStorage.setItem('sr.onboarded','true');
     localStorage.setItem('sr.settings',JSON.stringify({provider:'local',platforms:{ebay:false,dba:true,gul:false,tradera:false}}));
     window.__previewSoldQuote=soldQuote; window.__priceOutage=offline; window.__marketBrowserCalls=[];
@@ -36,9 +36,9 @@ async function open(t,{rows=comps,configured=true,soldQuote=null,rpc,offline=fal
     window.__LOCALAI_MOCK={
       status:async()=>({downloaded:true,loaded:true,backend:'cpu'}),
       ocr:async({images})=>({images:images.map(()=>({w:840,h:840,lines:[
-        {text:nonClothing?'Brand: Ifö':'Brand: Adidas',conf:.98,box:[50,60,250,42]},{text:nonClothing?'Model: 6860':'Size: XL',conf:.98,box:[50,115,200,40]}
+        {text:nonClothing?'Brand: Ifö':'Brand: Adidas',conf:.98,box:[50,60,250,42]},...(!unconfirmedSize ? [{text:nonClothing?'Model: 6860':'Size: XL',conf:.98,box:[50,115,200,40]}] : [])
       ]}))}),
-      generate:async()=>({text:JSON.stringify(nonClothing?{product:'Ifö toilet 6860',product_da:'Ifö toilet 6860',product_type_da:'toilet',brand:'Ifö',model:'6860',item_type:'toilet',category:'bolig',confidence:.98,missing:[]}:{product:'Adidas sweatshirt XXL',product_da:'sweatshirt adidas',product_type_da:'sweatshirt',brand:'Adidas',item_type:'clothing',category:'clothing',attributes:{size:'XXL'},confidence:.98,missing:[]}),ms:0}),
+      generate:async()=>({text:JSON.stringify(nonClothing?{product:'Ifö toilet 6860',product_da:'Ifö toilet 6860',product_type_da:'toilet',brand:'Ifö',model:'6860',item_type:'toilet',category:'bolig',confidence:.98,missing:[]}:{product:'Adidas sweatshirt XXL',product_da:'sweatshirt adidas',product_type_da:'sweatshirt',brand:'Adidas',item_type:'clothing',category:'clothing',attributes:{size:unconfirmedSize?'XL':'XXL'},confidence:.98,missing:[]}),ms:0}),
       fetchPage:async data=>{
         if (!browserReply) throw new Error('Browser fixture unavailable');
         window.__marketBrowserCalls.push(data);
@@ -48,7 +48,7 @@ async function open(t,{rows=comps,configured=true,soldQuote=null,rpc,offline=fal
         return {...reply,finalUrl:data.url};
       }
     };
-  },{rows,soldQuote,offline,browserReply,nonClothing});
+  },{rows,soldQuote,offline,browserReply,nonClothing,unconfirmedSize});
   // Set test audience and simulate a preview build with or without a configured server.
   await page.route('**/account.js',async route=>{
     const original=await route.fetch();
@@ -59,8 +59,9 @@ async function open(t,{rows=comps,configured=true,soldQuote=null,rpc,offline=fal
   if(configured)await signInFixture(page);
   await page.setInputFiles('#file-camera',fixture);
   await page.locator('.shot').first().waitFor();
+  if(condition) await page.selectOption('#f-stand',condition);
   await page.click('#btn-run');
-  if(nonClothing){
+  if(nonClothing||unconfirmedSize){
     const confirm=page.locator('#btn-confirm');
     await confirm.or(page.locator('#price-input')).waitFor({timeout:8000});
     if(await confirm.isVisible())await confirm.click();
@@ -324,4 +325,54 @@ test('BROWSER RESTORE: approved Tradera and Vinted collect fixed asking prices, 
   assert.ok(!(await page.locator('.comp a').evaluateAll(nodes=>nodes.map(a=>a.href))).some(url=>url.includes('90000001')));
   const rows=await page.locator('.comp').allTextContents();
   assert.ok(rows.every(row=>!row.includes('147 kr')));
+});
+
+test('S24 regression: unconfirmed size still searches all five approved browser sources, with documented provisional pricing',async t=>{
+  const catalog={
+    ...browserMarketHtml,
+    'www.ebay.com':{html:browserMarketHtml['www.ebay.com'].html.replaceAll('Adidas sweatshirt XL','Adidas hooded sweatshirt XL')},
+    'www.tradera.com':{html:''},
+    'www.vinted.dk':{html:''},
+  };
+  const page=await open(t,{configured:true,unconfirmedSize:true,browserMarkets:['dba','ebay','tradera','vinted'],browserReply:{byHost:catalog}});
+  await page.locator('#price-input').waitFor();
+  const calls=await page.evaluate(()=>window.__marketBrowserCalls);
+  assert.deepEqual(calls.map(c=>new URL(c.url).host).sort(),['www.dba.dk','www.ebay.com','www.guloggratis.dk','www.tradera.com','www.vinted.dk']);
+  for (const c of calls) {
+    assert.match(decodeURIComponent(c.url).replace(/\+/g,' '),/Adidas sweatshirt/i);
+    assert.doesNotMatch(decodeURIComponent(c.url),/XL|notes|data:image/i);
+  }
+  assert.equal((await page.evaluate(()=>window.__accountCalls)).filter(c=>c.path==='/v1/listings/test-prices').length,0);
+  assert.equal(await page.locator('.seg-price').count(),3);
+  assert.ok(Number(await page.inputValue('#price-input'))>0);
+  assert.match(await page.locator('#app').innerText(),/størrelse er ikke bekræftet/i);
+  assert.equal(await page.inputValue('#l-title'),'Adidas sweatshirt');
+  await page.locator('summary').filter({hasText:'Se de 4 sammenligninger'}).click();
+  assert.ok((await page.locator('.comp a').evaluateAll(nodes=>nodes.map(a=>a.href))).every(x=>x.startsWith('https://www.dba.dk/')));
+});
+
+test('S24: Som ny still gets used asking prices, all five source statuses, and a Vinted draft handoff',async t=>{
+  const page=await open(t,{
+    configured:false,unconfirmedSize:true,condition:'Som ny',browserMarkets:['dba','ebay','tradera','vinted'],
+    browserReply:{byHost:{...browserMarketHtml,'www.ebay.com':{blocked:true},'www.tradera.com':{html:''},'www.vinted.dk':{html:''}}}
+  });
+  await page.locator('#price-input').waitFor();
+  const calls=await page.evaluate(()=>window.__marketBrowserCalls);
+  assert.deepEqual(calls.map(c=>new URL(c.url).host).sort(),['www.dba.dk','www.ebay.com','www.guloggratis.dk','www.tradera.com','www.vinted.dk']);
+  assert.ok(Number(await page.inputValue('#price-input'))>0,'Som ny should not require factory-new comparisons');
+  assert.equal(await page.locator('.seg-price').count(),3);
+  assert.match(await page.locator('#preview-source-status').innerText(),/eBay: blokering/);
+  assert.match(await page.locator('#preview-source-status').innerText(),/Gul & Gratis: for få sammenligninger/);
+  assert.match(await page.locator('#app').innerText(),/Som ny.*brugtmarkedet/);
+  assert.equal(await page.locator('#btn-vinted-handoff').getAttribute('href'),'https://www.vinted.dk/items/new');
+  assert.match(await page.locator('#vinted-export-text').inputValue(),/Adidas sweatshirt.*Som ny/s);
+});
+
+test('S24: with several markets but insufficient evidence, the result never blames only Gul & Gratis',async t=>{
+  const page=await open(t,{configured:false,browserMarkets:['dba','ebay','tradera','vinted'],
+    browserReply:{byHost:{'www.guloggratis.dk':{html:''},'www.dba.dk':{html:''},'www.ebay.com':{blocked:true},'www.tradera.com':{html:''},'www.vinted.dk':{html:''}}}});
+  await page.locator('#price-input').waitFor();
+  assert.equal(await page.locator('.seg-price').count(),0);
+  assert.match(await page.locator('.notice.warn').first().innerText(),/på tværs af markedspladserne/);
+  assert.doesNotMatch(await page.locator('.notice.warn').first().innerText(),/fra Gul & Gratis/);
 });
