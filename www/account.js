@@ -35,7 +35,7 @@
     if (response.status === 401 && authenticated && headers.authorization === 'Bearer ' + session?.token) lock();
     if (response.status < 200 || response.status >= 300) {
       throw Object.assign(new Error('Salgsassistent kunne ikke gennemføre handlingen.'),
-        { status: response.status, code: response.data?.error });
+        { status: response.status, code: response.data?.error, ...(path === '/v1/listings/test-prices' ? { sources: response.data?.sources } : {}) });
     }
     return response.data;
   }

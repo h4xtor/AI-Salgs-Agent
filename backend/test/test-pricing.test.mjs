@@ -44,7 +44,7 @@ test('one quote can include official tracked asking listings and a separately at
   const {call,limits}=setup(t,{ebay:async payload=>{assert.deepEqual(payload,request);return [real,sandbox];},tradera});
   const res=await call();
   assert.equal(res.statusCode,200);
-  assert.deepEqual(res.json(),{comps:[real],soldQuote:{low:125,suggested:190,high:260,currency:'SEK',source:'Tradera',basis:'comparable_sold'}});
+  assert.deepEqual(res.json(),{comps:[real],soldQuote:{low:125,suggested:190,high:260,currency:'SEK',source:'Tradera',basis:'comparable_sold'},sources:{ebay:'ready',tradera:'ready'}});
   assert.equal(hit,1);
   assert.deepEqual(limits.map(x=>x.max),[40,8,450]);
   assert.match(res.headers['cache-control'],/no-store/);
@@ -89,4 +89,15 @@ test('TEST never calls eBay sandbox or image lookup as an automatic quote source
   await assert.rejects(sandbox.search(request,{testText:true}),/approved text access/);
   const approved=createListingProviders({ebayEnvironment:'approved-production',ebayId:'fixture',ebaySecret:'fixture',fetcher});
   await assert.rejects(approved.search(request,{testText:true,image:Buffer.from('fixture')}),/approved text access/);
+});
+
+test('reports which provider was unavailable and keeps valid results from the other source',async t=>{
+  const c=setup(t,{ebay:async()=>{throw new Error('private upstream details')},tradera:async()=>({
+    state:'ready',quote:{low:125,suggested:190,high:260,currency:'SEK',source:'Tradera',basis:'comparable_sold'}
+  })});
+  const result=await c.call();
+  assert.equal(result.statusCode,200);
+  assert.deepEqual(result.json().sources,{ebay:'unavailable',tradera:'ready'});
+  assert.equal(result.json().soldQuote.suggested,190);
+  assert.doesNotMatch(result.body,/private upstream/);
 });

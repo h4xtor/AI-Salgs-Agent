@@ -126,6 +126,7 @@ test('TEST: native interface through the real authenticated TEST backend contrac
   await page.locator('#price-input').waitFor();
   assert.equal(await page.locator('.seg-price').count(),3);
   assert.match(await page.locator('#app').innerText(),/eBay Tyskland/);
+  assert.match(await page.locator('#preview-source-status').innerText(),/eBay: data modtaget.*Tradera: ikke tilsluttet/);
 });
 
 test('TEST: price refresh replaces or clears an automatic price when evidence changes', async t=>{
@@ -164,4 +165,31 @@ test('TEST: hoodies do not influence three prices for a regular sweatshirt', asy
   assert.equal(await page.locator('.seg-price').count(),0);
   assert.equal(await page.inputValue('#price-input'),'');
   assert.match(await page.locator('#app').innerText(),/for få dokumenterede/i);
+});
+
+test('TEST: Google discovery starts only on click and sends reviewed search words, not photos',async t=>{
+  const page=await open(t,{configured:false});
+  await page.locator('#price-input').waitFor();
+  const link=page.locator('#test-google-discovery');
+  await link.waitFor({timeout:1800});
+  const url=new URL(await link.getAttribute('href'));
+  assert.equal(url.origin,'https://www.google.com');
+  assert.equal(url.pathname,'/search');
+  assert.equal(url.searchParams.get('q'),'Adidas sweatshirt XL');
+  assert.match(await link.getAttribute('rel'),/\bnoreferrer\b/);
+  assert.deepEqual(await page.evaluate(()=>window.__accountCalls),[]);
+  assert.equal(await page.inputValue('#price-input'),'');
+  assert.equal(await page.locator('.seg-price').count(),0);
+  let requested;
+  await page.context().route('https://www.google.com/search?*',async route=>{
+    requested=route.request().url();
+    await route.fulfill({contentType:'text/html',body:'<p>Google test fixture</p>'});
+  });
+  assert.equal(requested,undefined);
+  const popupPromise=page.waitForEvent('popup');
+  await link.click();
+  const popup=await popupPromise;
+  await popup.waitForURL('https://www.google.com/search?*');
+  assert.equal(new URL(requested).searchParams.get('q'),'Adidas sweatshirt XL');
+  await popup.close();
 });

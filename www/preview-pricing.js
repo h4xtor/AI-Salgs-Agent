@@ -70,5 +70,11 @@
        q.low>q.suggested||q.suggested>q.high)return null;
     return {low:q.low,suggested:q.suggested,high:q.high,currency:'SEK',source:'Tradera',basis:'comparable_sold'};
   }
-  window.PreviewPricing=Object.freeze({requestInput,handoffQuery,readComparables,readSoldQuote});
+  const statusLabels = Object.freeze({disabled:'ikke tilsluttet',unavailable:'svarede ikke',
+    busy:'prøv senere',insufficient:'for få sammenligninger',not_applicable:'ikke relevant for standen',ready:'data modtaget'});
+  function sourceLabels(raw) {
+    return Object.entries({ebay:'eBay',tradera:'Tradera'}).flatMap(([key,name]) =>
+      Object.hasOwn(statusLabels,raw?.[key]) ? [{ name, state: statusLabels[raw[key]] }] : []);
+  }
+  window.PreviewPricing=Object.freeze({requestInput,handoffQuery,readComparables,readSoldQuote,sourceLabels});
 })();

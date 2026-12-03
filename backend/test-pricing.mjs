@@ -25,13 +25,18 @@ export function registerTestPricing(app, { mobile, authenticate, providers, now=
       return providers.tradera({category:product,brand,description:[traderaWords[product],model].filter(Boolean).join(' '),size,consent:true});
     })() : Promise.resolve(null);
     const [active,sold]=await Promise.allSettled([ebay,tradera]);
-    const comps=active.status==='fulfilled' && Array.isArray(active.value) ? active.value.filter(c=>!c.sandbox).slice(0,20) : [];
+    const comps=active.status==='fulfilled' && Array.isArray(active.value) ? active.value.filter(c=>c && !c.sandbox).slice(0,20) : [];
     const quote=sold.status==='fulfilled' && sold.value?.state==='ready' ? sold.value.quote : null;
-    if (!providers.ebay && !providers.tradera) return reply.code(503).send({error:'test_price_not_configured'});
-    if (!(active.status==='fulfilled' && Array.isArray(active.value)) && !providerReturned(sold)) return reply.code(503).send({error:'test_sources_unavailable'});
-    return {comps,soldQuote:quote};
+    const activeReturned=active.status==='fulfilled' && Array.isArray(active.value);
+    const soldState=sold.status==='fulfilled' ? sold.value?.state : undefined;
+    const sources={
+      ebay:!providers.ebay ? 'disabled' : activeReturned ? comps.length ? 'ready' : 'insufficient' : 'unavailable',
+      tradera:!providers.tradera || soldState==='disabled' ? 'disabled' :
+        ['ready','insufficient','busy','not_applicable'].includes(soldState) ? soldState : 'unavailable'
+    };
+    if (!providers.ebay && !providers.tradera) return reply.code(503).send({error:'test_price_not_configured',sources});
+    if (!activeReturned && !['ready','insufficient','not_applicable'].includes(sources.tradera))
+      return reply.code(503).send({error:'test_sources_unavailable',sources});
+    return {comps,soldQuote:quote,sources};
   });
-}
-function providerReturned(value) {
-  return value.status==='fulfilled' && ['ready','insufficient','not_applicable'].includes(value.value?.state);
 }

@@ -446,17 +446,19 @@ async function researchPreview(ident, condition=targetCondition(ident)) {
   const input = window.PreviewPricing.requestInput(ident);
   if (!input) return { comps: [], note: 'Der mangler bekræftet mærke, tøjtype eller størrelse. Ret oplysningerne for at søge priser.' };
   try {
-    const { comps: evidence, soldQuote } = await account.request('/v1/listings/test-prices', { ...input, condition });
+    const { comps: evidence, soldQuote, sources } = await account.request('/v1/listings/test-prices', { ...input, condition });
     const comps = window.PreviewPricing.readComparables(evidence, input, condition);
     const previewQuote = condition === 'brugt' ? window.PreviewPricing.readSoldQuote(soldQuote) : null;
-    return { comps, previewQuote, note: previewQuote ? '' : comps.length < 4
+    return { comps, previewQuote, previewSources: window.PreviewPricing.sourceLabels(sources), note: previewQuote ? '' : comps.length < 4
       ? 'For få dokumenterede sammenligninger med samme mærke, type, størrelse og stand. Der vises ikke gættede priser.'
       : 'Prisforslag fra kontrollerede, aktive eBay-annoncer med samme mærke, type, størrelse og stand. Det er udbudspriser, ikke bekræftede salg.' };
   } catch (e) {
-    throw new ApiError('price', e.status === 401 ? 'TEST-login er udløbet. Log ind igen for at hente priser.' :
+    const error = new ApiError('price', e.status === 401 ? 'TEST-login er udløbet. Log ind igen for at hente priser.' :
       e.status === 429 ? 'Grænsen for TEST-prisopslag er nået. Prøv senere.' :
       e.status === 404 || e.code === 'test_price_not_configured' ? 'Der er ingen godkendt priskilde på TEST-serveren endnu.' :
       'Den godkendte TEST-priskilde svarede ikke. Kladden er gemt uden pris.');
+    error.previewSources = window.PreviewPricing.sourceLabels(e.sources);
+    throw error;
   }
 }
 
@@ -998,7 +1000,8 @@ function buildResult(ident, rs, ls, extra) {
     stand: state.stand,
     notes: state.notes,
     shipping: settings.shipping,
-    ident, target, comps, stats, strategy, priceDkk, ...(verifiedPreview ? { previewQuote, previewManualPrice: false } : {}),
+    ident, target, comps, stats, strategy, priceDkk, ...(verifiedPreview ? { previewQuote, previewManualPrice: false,
+      previewSources: (rs.status === 'fulfilled' ? rs.value.previewSources : rs.reason?.previewSources) || [] } : {}),
     listingEdits: {},
     nypris: rs.status === 'fulfilled' ? (rs.value.nypris || null) : null,
     note: rs.status === 'fulfilled' ? (rs.value.note || '') : '',
@@ -1953,6 +1956,8 @@ function viewResult() {
     out.push(h('div', { class: 'notice warn' }, h('strong', {}, r.comps.length ? 'Skriv din egen pris' : 'Ingen priser fundet'),
       r.errors?.research || r.note || 'Skriv din egen pris på skiltet.'));
   }
+  if (r.previewSources?.length) out.push(h('p', { class:'stats', id:'preview-source-status' },
+    r.previewSources.map(({name,state}) => name + ': ' + state).join(' · ')));
   if (r.sources) {
     const names = { ebay: 'eBay', dba: 'DBA', gul: 'GulogGratis' };
     out.push(h('p', { class: 'stats' }, Object.entries(r.sources).map(([k, v]) => v.ok ? `${names[k] || k}: ${v.matched} af ${v.found} annoncer ${r.ident.model ? "var samme model" : "lignede din vare"}` : `${names[k] || k}: ${v.error}`).join(' · ') + '.'));
@@ -2015,6 +2020,10 @@ function viewResult() {
     localHandoff ? h('p', { class: 'hint' }, `Når du åbner en side, sendes kun disse søgeord: ${manualQuery}. Ingen fotos sendes.`) : null,
     h('div', { class: 'row', style: 'flex-wrap:wrap;gap:8px;margin-top:12px' },
       manualLinks.map(([name, href]) => h('a', { class: 'btn quiet small', href, target: '_blank', rel: 'noopener noreferrer' }, `Søg selv på ${name}`)))));
+  if (reviewClothing && manualQuery) out.push(h('div', {class:'row',style:'flex-wrap:wrap;gap:8px;margin-top:8px'},
+    h('a', {class:'btn quiet small',id:'test-google-discovery',target:'_blank',rel:'noopener noreferrer',
+      href:'https://www.google.com/search?q='+encodeURIComponent(manualQuery)}, 'Find lignende varer på Google'),
+    h('p', {class:'hint'}, 'Google åbner i browseren. Søgeresultater bliver ikke automatisk til prisforslag.')));
   if (r.priceKind === 'preview-evidence' && account.server && window.PreviewPricing.requestInput(r.ident))
     out.push(h('button', {class:'btn quiet small',id:'btn-test-price-retry',onclick:retryPreviewPrices}, 'Hent markedspriser igen'));
   if (!localHandoff && !(account.preview && isLocal())) out.push(h('div', { class: 'row', style: 'flex-wrap:wrap;gap:8px;margin-top:10px' },
@@ -2235,6 +2244,7 @@ async function retryPreviewPrices() {
     if (r !== state.result) return;
     r.comps = [...data.comps, ...r.comps.filter(c => c.manual)];
     r.previewQuote = data.previewQuote || null;
+    r.previewSources = data.previewSources || [];
     r.stats = previewStats(r.comps,r.target);
     r.note = data.note;
     r.errors ||= {};
@@ -2246,7 +2256,10 @@ async function retryPreviewPrices() {
     }
     persistResult(r);
   } catch (e) {
-    if (r === state.result) toast(e.message || 'Prisopslaget kunne ikke gennemføres.');
+    if (r === state.result) {
+      if (e.previewSources?.length) r.previewSources = e.previewSources;
+      toast(e.message || 'Prisopslaget kunne ikke gennemføres.');
+    }
   } finally {
     previewPriceRefreshing = false;
     if (r === state.result && screen === 'result') render();
