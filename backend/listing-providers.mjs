@@ -53,7 +53,7 @@ export function listingComparables(items, { brand, model, itemType, variant, pro
       if (listed && listed.replace(',', '.') !== fold(size).replace(',', '.')) continue;
     }
     const knownType = Object.hasOwn(typeWords, itemType);
-    const sameType = knownType && typeWords[itemType].test(normalized);
+    const sameType = knownType && (typeWords[itemType].test(normalized) || (mode === 'test-text' && itemType === 'clothing' && /\bsweatshirts?\b/.test(normalized)));
     const corroborated = words(product).some((word) => word.length >= 4 && !words(brand).includes(word) && words(title).includes(word));
     if (knownType && !sameType && Object.values(typeWords).some((pattern) => pattern.test(normalized))) continue;
     if (model ? !modelMatches(normalized, model) : !(sameType || corroborated)) continue;
@@ -122,13 +122,14 @@ export function createListingProviders({ ebayId, ebaySecret, ebayEnvironment, mo
       }
       return { comps, specs, googleChecked: Boolean(ids) };
     },
-    async search(input, { image } = {}) {
+    async search(input, { image, testText = false } = {}) {
+      if (testText && (image || ebayEnvironment !== 'approved-production')) throw new Error('test pricing requires approved text access');
       if (!ebayId || !ebaySecret || !['sandbox', 'approved-production'].includes(ebayEnvironment)) throw new Error('source unavailable');
       const url = new URL(host + '/buy/browse/v1/item_summary/' + (image ? 'search_by_image' : 'search'));
       url.searchParams.set('limit', '40');
       url.searchParams.set('filter', 'buyingOptions:{FIXED_PRICE}');
       if (!image) {
-        const keyword = input.model ? [input.brand, input.model].filter(Boolean).join(' ') : input.query;
+        const keyword = input.model && !testText ? [input.brand, input.model].filter(Boolean).join(' ') : input.query;
         if (keyword.trim().length < 2) return [];
         url.searchParams.set('q', keyword.trim().slice(0, 100));
       }
@@ -146,7 +147,7 @@ export function createListingProviders({ ebayId, ebaySecret, ebayEnvironment, mo
         data = await find(await ebayToken());
       }
       if (data.errors?.length || !Number.isSafeInteger(data.total) || (data.total > 0 && !Array.isArray(data.itemSummaries))) throw new Error('invalid response');
-      return listingComparables(data.itemSummaries, input, image ? 'visual' : 'text', new Date(), ebayEnvironment === 'sandbox');
+      return listingComparables(data.itemSummaries, input, image ? 'visual' : testText ? 'test-text' : 'text', new Date(), ebayEnvironment === 'sandbox');
     },
     async moderate(images) {
       if (!moderationKey) throw new Error('moderation unavailable');

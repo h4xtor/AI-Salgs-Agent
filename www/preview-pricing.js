@@ -1,0 +1,99 @@
+/* Approved-source pricing for the Android TEST flavor. No photos, OCR dumps or notes leave the phone. */
+(() => {
+  const garments = [
+    [/\b(?:hoodie|hooded(?: sweatshirt)?|hættetrøje|kapuzen[- ]?(?:pullover|sweatshirt))\b/i, 'hoodie', /\b(?:hoodie|hooded(?: sweatshirt)?|hættetrøje|kapuzen[- ]?(?:pullover|sweatshirt))\b/i],
+    [/\b(?:sweatshirt|sweat shirt)\b/i, 'sweatshirt', /\b(?:sweatshirt|sweat shirt)\b/i],
+    [/\b(?:træningsjakke|track jacket|trainingsjacke)\b/i,'trainingsjacke',/\b(?:træningsjakke|track jacket|trainingsjacke)\b/i],
+    [/\b(?:t[- ]?shirt)\b/i,'t-shirt',/\bt[- ]?shirt\b/i],
+    [/\b(?:jeans)\b/i,'jeans',/\bjeans\b/i],
+    [/\b(?:kjole|kleid|dress)\b/i,'kleid',/\b(?:kjole|kleid|dress)\b/i],
+    [/\b(?:jakke|jacket|jacke)\b/i,'jacke',/\b(?:jakke|jacket|jacke)\b/i]
+  ];
+  const trust = ['label','user'];
+  const field = (x, max) => {
+    const s = String(x ?? '').trim().replace(/\s+/gu,' ');
+    return s.length && s.length<=max && /^[\p{L}\p{M}\p{N}.,+'’ /&-]+$/u.test(s) ? s : '';
+  };
+  const cleanSize = (v) => {
+    const s = field(v,16).toUpperCase().replace(/^EU\s*/,'').replace(',','.');
+    return /^(?:XXXS|XXS|XS|S|M|L|XL|XXL|XXXL|[2-5]XL|[2-6][0-9](?:\.5)?)$/.test(s) ? s.replace(/^([2-5])XL$/,(_,n)=>'X'.repeat(Number(n))+'L') : '';
+  };
+  const canon = (s) => String(s??'').normalize('NFD').replace(/\p{M}/gu,'').toLowerCase().replace(/[^\p{L}\p{N}]+/gu,' ').trim();
+  const contains = (text,word) => (' '+canon(text)+' ').includes(' '+canon(word)+' ');
+  const getGarment = (ident) => garments.find(([pattern])=>pattern.test(ident.typeDa||''))
+    || garments.find(([pattern])=>pattern.test(ident.product||''));
+  function reviewFacts(ident) {
+    const sources=ident.fieldSource || {};
+    const brand=trust.includes(sources.brand) ? field(ident.maerke,48) : '';
+    if (ident.itemType!=='clothing' || !brand || ident.detailConflicts?.length) return null;
+    const garment=getGarment(ident), size=trust.includes(sources.size) ? cleanSize(ident.details?.size) : '';
+    if (!garment) return null;
+    const model=trust.includes(sources.model) ? field(ident.model,32) : '';
+    const query=[brand,garment[1],size,model].filter(Boolean).join(' ');
+    return query.length<=100 ? {query,brand,product:garment[1],itemType:'clothing',size,...(model?{model}:{})} : null;
+  }
+  function requestInput(ident) {
+    const facts = reviewFacts(ident);
+    return facts?.size ? facts : null;
+  }
+  const handoffQuery = ident => reviewFacts(ident)?.query || '';
+  function matchesSize(title,size) {
+    const explicit = [...String(title).matchAll(/\b(?:XXXS|XXS|XS|S|M|L|XL|XXL|XXXL|[2-5]XL)\b/gi)].map(m=>cleanSize(m[0]));
+    const tagged = String(title).match(/\b(?:größe|grosse|gr\.?|size|str\.?|eu)\s*[:.]?\s*([2-6][0-9](?:[.,]5)?)\b/i);
+    if(tagged)explicit.push(cleanSize(tagged[1]));
+    return explicit.includes(size) && explicit.every(x=>x===size);
+  }
+  function readComparables(raw,input,target,now=Date.now()) {
+    const seen=new Set(), out=[];
+    const garment=garments.find(([,key])=>key===input.product);
+    for(const c of (Array.isArray(raw)?raw:[]).slice(0,100)){
+      if(!c||!garment||c.sandbox||c.kilde!=='eBay DE'||c.type!=='udbudt'||c.valuta!=='EUR'||
+         c.stand!==target||typeof c.pris!=='number'||!Number.isFinite(c.pris)||c.pris<=0||c.pris>10000||
+         typeof c.titel!=='string'||c.titel.length>200||!contains(c.titel,input.brand)||!garment[2].test(c.titel)||getGarment({typeDa:c.titel})?.[1]!==input.product||
+         !matchesSize(c.titel,input.size)||(input.model&&!contains(c.titel,input.model)))continue;
+      let url;
+      try{url=new URL(c.url);}catch{continue;}
+      const item=url.pathname.match(/^\/itm\/(?:[^/]+\/)?(\d{9,16})\/?$/)?.[1];
+      if(url.origin!=='https://www.ebay.de'||url.username||url.password||!item||seen.has(item))continue;
+      const at=Date.parse(c.checkedAt);
+      if(!Number.isFinite(at)||at<now-2*86400000||at>now+5*60000)continue;
+      seen.add(item);
+      out.push({id:'ebay-de:'+item,titel:c.titel.trim(),url:'https://www.ebay.de/itm/'+item,
+        kilde:'eBay DE',pris:c.pris,valuta:'EUR',type:'udbudt',stand:target,match:input.model?'model':'similar',
+        checkedAt:new Date(at).toISOString()});
+    }
+    return out;
+  }
+  function readGulComparables(raw,input,target,now=Date.now()) {
+    const seen=new Set(), out=[];
+    const garment=garments.find(([,key])=>key===input.product);
+    for(const c of (Array.isArray(raw)?raw:[]).slice(0,100)){
+      if(!c||!garment||c.kilde!=='GulogGratis'||c.type!=='udbudt'||c.valuta!=='DKK'||c.stand!==target||
+         typeof c.pris!=='number'||!Number.isFinite(c.pris)||c.pris<=0||c.pris>10000||typeof c.titel!=='string'||
+         c.titel.length>200||!contains(c.titel,input.brand)||getGarment({typeDa:c.titel})?.[1]!==input.product||
+         !matchesSize(c.titel,input.size)||(input.model&&!contains(c.titel,input.model)))continue;
+      let url;
+      try{url=new URL(c.url);}catch{continue;}
+      if(url.origin!=='https://www.guloggratis.dk'||url.username||url.password||!/^\/annonce\/[^/?#]+\/?$/.test(url.pathname))continue;
+      const key=url.pathname.replace(/\/$/,'');
+      if(seen.has(key))continue;
+      seen.add(key);
+      out.push({id:'gul:'+key,titel:c.titel.trim(),url:url.origin+key,kilde:'Gul & Gratis',pris:c.pris,valuta:'DKK',
+        type:'udbudt',stand:target,match:input.model?'model':'similar',checkedAt:new Date(now).toISOString()});
+    }
+    return out;
+  }
+  function readSoldQuote(q) {
+    if(!q||q.currency!=='SEK'||q.source!=='Tradera'||q.basis!=='comparable_sold'||
+       ![q.low,q.suggested,q.high].every(n=>typeof n==='number'&&Number.isFinite(n)&&n>0&&n<=100000)||
+       q.low>q.suggested||q.suggested>q.high)return null;
+    return {low:q.low,suggested:q.suggested,high:q.high,currency:'SEK',source:'Tradera',basis:'comparable_sold'};
+  }
+  const statusLabels = Object.freeze({disabled:'ikke tilsluttet',unavailable:'svarede ikke',
+    blocked:'blokering eller login; stoppet',busy:'prøv senere',insufficient:'for få sammenligninger',not_applicable:'ikke relevant for standen',ready:'data modtaget'});
+  function sourceLabels(raw) {
+    return Object.entries({ebay:'eBay',tradera:'Tradera',gul:'Gul & Gratis'}).flatMap(([key,name]) =>
+      Object.hasOwn(statusLabels,raw?.[key]) ? [{ name, state: statusLabels[raw[key]] }] : []);
+  }
+  window.PreviewPricing=Object.freeze({requestInput,handoffQuery,readComparables,readGulComparables,readSoldQuote,sourceLabels});
+})();

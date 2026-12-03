@@ -6,6 +6,7 @@ import { createApp } from './app.mjs';
 import { accessTokenVerifier } from './auth.mjs';
 import { httpsUrl, objectConfig, privatePool, required } from './config.mjs';
 import { createListingProviders } from './listing-providers.mjs';
+import { createTraderaTestProvider } from './tradera-test-provider.mjs';
 import { createTurnstileCheck, registerMobileLogin } from './mobile-login.mjs';
 import { createMobileStore } from './mobile-store.mjs';
 import { createPrivateObjects } from './objects.mjs';
@@ -23,7 +24,7 @@ try {
   objects = createPrivateObjects(objectConfig());
   pool = privatePool('DATABASE_URL');
   const store = createStore(pool);
-  let mobile, assist, mobileLogin;
+  let mobile, assist, mobileLogin, testPricing;
   if (Object.keys(process.env).some((key) => key.startsWith('APP_LOGIN_'))) {
     const publicUrl = httpsUrl('APP_LOGIN_ORIGIN');
     if (publicUrl.pathname !== '/') throw new Error('app login needs a public HTTPS origin');
@@ -43,8 +44,17 @@ try {
         Boolean(moderationKey) !== Boolean(moderationModel)) throw new Error('invalid provider configuration');
     assist = createListingProviders({ ebayId, ebaySecret, ebayEnvironment, moderationKey, moderationModel,
       googleVisionKey: process.env.GOOGLE_WEB_DETECTION_KEY });
+    if (process.env.SALGS_DEPLOYMENT === 'test' && process.env.SALGS_TEST_PRICING_ENABLED === 'true') {
+      const categories = process.env.TRADERA_TEST_LEAF_CATEGORIES ? JSON.parse(process.env.TRADERA_TEST_LEAF_CATEGORIES) : {};
+      const traderaConfigured = process.env.TRADERA_TEST_APP_ID && process.env.TRADERA_TEST_APP_KEY && Object.keys(categories).length;
+      testPricing = {
+        ebay: ebayEnvironment === 'approved-production' ? (input) => assist.search(input, { testText: true }) : null,
+        tradera: traderaConfigured ? createTraderaTestProvider({ deployment:'test',enabled:true,
+          appId:process.env.TRADERA_TEST_APP_ID,appKey:process.env.TRADERA_TEST_APP_KEY,verifiedLeafCategories:categories }) : null,
+      };
+    }
   }
-  app = createApp({ verify, store, objects, mobile, assist, trustProxy: process.env.TRUSTED_PROXY || false });
+  app = createApp({ verify, store, objects, mobile, assist, testPricing, trustProxy: process.env.TRUSTED_PROXY || false });
   if (mobileLogin) {
     registerMobileLogin(app, mobileLogin);
     const timer = setInterval(() => mobile.clean().catch(() => console.error('App session cleanup failed')), 600_000).unref();

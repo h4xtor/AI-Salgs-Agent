@@ -8,7 +8,7 @@
   const idPattern = /^[A-Za-z0-9_-]{43}$/;
   // Lokal tilstand: ingen server er sat op i denne udgave. Appen kører helt på telefonen uden login.
   const LOCAL_ACCOUNT = 'a:' + '0'.repeat(64);
-  let origin, flow, session, timer, mode = 'pending';
+  let origin, flow, session, timer, preview = false, mode = 'pending';
 
   function lock() {
     clearTimeout(timer);
@@ -35,7 +35,7 @@
     if (response.status === 401 && authenticated && headers.authorization === 'Bearer ' + session?.token) lock();
     if (response.status < 200 || response.status >= 300) {
       throw Object.assign(new Error('Salgsassistent kunne ikke gennemføre handlingen.'),
-        { status: response.status, code: response.data?.error });
+        { status: response.status, code: response.data?.error, ...(path === '/v1/listings/test-prices' ? { sources: response.data?.sources } : {}) });
     }
     return response.data;
   }
@@ -45,14 +45,19 @@
     // 'local' = ingen server, alt kører på telefonen. 'server' = login, billedkontrol og prisopslag via backend.
     get mode() { return mode; },
     get server() { return mode === 'server'; },
+    get preview() { return preview; },
     get active() { return !!session && session.until > Date.now(); },
     get id() { return this.active ? session.account : null; },
     get pending() { return !!flow && flow.until > Date.now(); },
     get pairing() { return this.pending ? flow.pairing : ''; },
     async initialize() {
-      if (fixture) { mode = 'server'; return true; }
+      if (fixture && fixture.localMode !== true) { preview = fixture.preview === true; mode = 'server'; return true; }
       let configured = '';
-      try { configured = (await plugin?.configuration())?.origin || ''; } catch { configured = ''; }
+      try {
+        const config = fixture || await plugin?.configuration();
+        preview = config?.preview === true;
+        configured = config?.origin || '';
+      } catch { configured = ''; }
       let url = null;
       try { url = configured ? new URL(configured) : null; } catch { url = null; }
       if (!url || url.origin !== configured || url.protocol !== 'https:' || url.hostname === 'localhost') {
