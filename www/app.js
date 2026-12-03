@@ -439,51 +439,91 @@ async function research(ident, allowVisual) {
   }
 }
 
-async function researchPreviewPublicGul(ident, input, condition) {
-  const ai = localAi();
-  if (!ai?.fetchPage) return { comps: [], note: 'TEST-prisserver er ikke tilsluttet, og denne enhed har ingen lokal søgebrowser.' };
-  const lookup = window.Market.searchUrls(input.query).gul;
-  const result = (comps, state, note) => ({comps, note, previewSources:window.PreviewPricing.sourceLabels({
-    gul:state, ebay:'disabled', tradera:'disabled'
-  })});
-  try {
-    const page = await ai.fetchPage({url:lookup, strictPublicGul:true, timeoutMs:12000, settleMs:700});
-    const final = new URL(page.finalUrl);
-    if (final.origin !== 'https://www.guloggratis.dk' || final.pathname.replace(/\/$/,'') !== new URL(lookup).pathname ||
-        final.username || final.password || final.search || final.hash || window.Market.looksBlocked(page))
-      return result([], 'blocked','Prissøgningen stoppede, fordi Gul & Gratis ikke viste en offentlig søgeresultatside.');
-    const comps = window.PreviewPricing.readGulComparables(window.Market.parseGul(page.html,{publicEvidence:true}),input,condition);
-    return result(comps,comps.length>=4?'ready':'insufficient',comps.length>=4
-      ? 'Tre forslag fra Gul & Gratis. Beløbene er udbudspriser, ikke bekræftede salg.'
-      : 'For få dokumenterede sammenligninger fra Gul & Gratis. Du kan stadig redigere udkastet.');
-  } catch (e) {
-    if (e?.code === 'PUBLIC_MARKET_BLOCKED')
-      return result([], 'blocked', 'Gul & Gratis bad om adgang eller blokerede opslaget. Appen gjorde ikke et nyt forsøg.');
-    return result([], 'unavailable','TEST-prisserver er ikke tilsluttet, og Gul & Gratis kunne ikke læses anonymt. Udkastet er klar uden pris.');
-  }
+function previewPriceInput(ident) {
+  if (ident.itemType === 'clothing') return window.PreviewPricing.requestInput(ident);
+  if (ident.detailConflicts?.length || ident.modelUnverified) return null;
+  const query = localMarketQuery(ident);
+  return query ? {query, model: ident.model, publicOnly: true} : null;
 }
 
-async function researchPreview(ident, condition=targetCondition(ident)) {
+function previewBrowserQueries(ident, input) {
+  const clean = q => typeof q === 'string' && q.length <= 100 && /^[\p{L}\p{M}\p{N}.,+'’ /&()-]+$/u.test(q) ? q : '';
+  const alt = input.publicOnly
+    ? [ident.typeDa || ident.product, ident.maerke, ident.model].filter(Boolean).join(' ')
+    : [input.product, input.brand, input.model, input.size].filter(Boolean).join(' ');
+  return [...new Set([input.query, alt].map(clean).filter(Boolean))];
+}
+
+async function researchPreviewPublicGul(ident, input, condition, {deep = false} = {}) {
+  const ai = localAi();
+  const result = (comps, state, note, deepQueries) => ({comps, note, gulState: state, deepQueries,
+    previewSources: window.PreviewPricing.sourceLabels({gul:state, ebay:'disabled', tradera:'disabled'})});
+  if (!ai?.fetchPage) return result([], 'unavailable', 'Denne enhed har ingen lokal søgebrowser til Gul & Gratis.');
+  const attempted = [], found = [];
+  const queries = deep ? previewBrowserQueries(ident, input) : [input.query];
+  for (const query of queries) {
+    const lookup = window.Market.searchUrls(query).gul;
+    attempted.push(query);
+    try {
+      const page = await ai.fetchPage({url:lookup, strictPublicGul:true, timeoutMs:12000, settleMs:700});
+      const final = new URL(page.finalUrl);
+      if (final.origin !== 'https://www.guloggratis.dk' || final.pathname.replace(/\/$/,'') !== new URL(lookup).pathname ||
+          final.username || final.password || final.search || final.hash || window.Market.looksBlocked(page))
+        return result(window.Market.dedupComps(found), 'blocked', 'Gul & Gratis bad om adgang eller blokerede opslaget. Appen gjorde ikke et nyt forsøg.', deep ? attempted : undefined);
+      const rows = window.Market.parseGul(page.html,{publicEvidence:true});
+      const comps = input.publicOnly
+        ? window.PreviewPricing.readGulProductComparables(rows, ident, input, condition)
+        : window.PreviewPricing.readGulComparables(rows, input, condition);
+      found.push(...comps);
+    } catch (e) {
+      const blocked = e?.code === 'PUBLIC_MARKET_BLOCKED';
+      return result(window.Market.dedupComps(found), blocked ? 'blocked' : 'unavailable', blocked
+        ? 'Gul & Gratis bad om adgang eller blokerede opslaget. Appen gjorde ikke et nyt forsøg.'
+        : (account.server ? 'Gul & Gratis kunne ikke læses anonymt.'
+          : 'TEST-prisserver er ikke tilsluttet, og Gul & Gratis kunne ikke læses anonymt. Udkastet er klar uden pris.'), deep ? attempted : undefined);
+    }
+  }
+  const comps = window.Market.dedupComps(found);
+  return result(comps, comps.length >= 4 ? 'ready' : 'insufficient', comps.length >= 4
+    ? 'Tre forslag fra Gul & Gratis. Beløbene er udbudspriser, ikke bekræftede salg.'
+    : 'For få dokumenterede sammenligninger fra Gul & Gratis. Du kan stadig redigere udkastet.', deep ? attempted : undefined);
+}
+
+async function researchPreview(ident, condition=targetCondition(ident), {deep = false} = {}) {
   const safety = window.SaleGuard.check(ident);
   if (!safety.allowed) throw new ApiError('restricted', safety.message);
-  const input = window.PreviewPricing.requestInput(ident);
-  if (!input) return { comps: [], note: 'Der mangler bekræftet mærke, tøjtype eller størrelse. Ret oplysningerne for at søge priser.' };
-  if (!account.server) return researchPreviewPublicGul(ident,input,condition);
+  const input = previewPriceInput(ident);
+  if (!input) return { comps: [], note: 'Der mangler bekræftede vareoplysninger. Ret dem for at søge priser.' };
+  if (!account.server || input.publicOnly) return researchPreviewPublicGul(ident,input,condition,{deep});
+  let remote, error;
   try {
     const { comps: evidence, soldQuote, sources } = await account.request('/v1/listings/test-prices', { ...input, condition });
     const comps = window.PreviewPricing.readComparables(evidence, input, condition);
     const previewQuote = condition === 'brugt' ? window.PreviewPricing.readSoldQuote(soldQuote) : null;
-    return { comps, previewQuote, previewSources: window.PreviewPricing.sourceLabels(sources), note: previewQuote ? '' : comps.length < 4
+    remote = { comps, previewQuote, previewSources: window.PreviewPricing.sourceLabels(sources), note: previewQuote ? '' : comps.length < 4
       ? 'For få dokumenterede sammenligninger med samme mærke, type, størrelse og stand. Der vises ikke gættede priser.'
       : 'Prisforslag fra kontrollerede, aktive eBay-annoncer med samme mærke, type, størrelse og stand. Det er udbudspriser, ikke bekræftede salg.' };
+    if (!deep && (previewQuote || previewStats(comps, condition))) return remote;
   } catch (e) {
-    const error = new ApiError('price', e.status === 401 ? 'TEST-login er udløbet. Log ind igen for at hente priser.' :
+    error = new ApiError('price', e.status === 401 ? 'TEST-login er udløbet. Log ind igen for at hente priser.' :
       e.status === 429 ? 'Grænsen for TEST-prisopslag er nået. Prøv senere.' :
       e.status === 404 || e.code === 'test_price_not_configured' ? 'Der er ingen godkendt priskilde på TEST-serveren endnu.' :
       'Den godkendte TEST-priskilde svarede ikke. Kladden er gemt uden pris.');
     error.previewSources = window.PreviewPricing.sourceLabels(e.sources);
-    throw error;
+    if (e.status === 401 || !localAi()?.fetchPage) throw error;
   }
+  const local = await researchPreviewPublicGul(ident,input,condition,{deep});
+  const previewSources = [...(remote?.previewSources || error?.previewSources || []),
+    ...window.PreviewPricing.sourceLabels({gul:local.gulState})];
+  // Hold eBay-udbud, Gul & Gratis-udbud og Tradera-salg adskilt. Brug lokale
+  // sammenligninger, hvis den foretrukne kilde ikke har et brugbart prisgrundlag.
+  if (remote?.previewQuote || (remote && previewStats(remote.comps, condition)))
+    return {...remote, previewSources, deepQueries: local.deepQueries};
+  if (previewStats(local.comps, condition) || (!remote && local.comps.length))
+    return {...local, previewSources};
+  if (remote) return {...remote, previewSources, deepQueries: local.deepQueries};
+  error.previewSources = previewSources;
+  throw error;
 }
 
 // Lokal tilstand (ingen server): priser hentes direkte fra eBay og DBA via telefonens usynlige browser,
@@ -1765,7 +1805,7 @@ function viewConfirm() {
         ident.soegeord = [ident.searchQuery, ident.searchQueryDa].filter(Boolean); // sky-prissøgningen bruger de godkendte søgeord
         const allowVisual = !!$('#c-visual')?.checked;
         if (isLocal()) runLocalPriceAndWrite(allowVisual); else { state.pendingIdent = null; runCloudContinue(ident, undefined, allowVisual); }
-      } }, isLocal() && !account.server ? 'Skriv annonce på telefonen' : 'Find pris og skriv annonce')),
+      } }, isLocal() && !account.server && !account.preview ? 'Skriv annonce på telefonen' : 'Find pris og skriv annonce')),
   ];
 }
 
@@ -2054,8 +2094,11 @@ function viewResult() {
     h('a', {class:'btn quiet small',id:'test-google-discovery',target:'_blank',rel:'noopener noreferrer',
       href:'https://www.google.com/search?q='+encodeURIComponent(manualQuery)}, 'Find lignende varer på Google'),
     h('p', {class:'hint'}, 'Google åbner i browseren. Søgeresultater bliver ikke automatisk til prisforslag.')));
-  if (r.priceKind === 'preview-evidence' && (account.server || localAi()?.fetchPage) && window.PreviewPricing.requestInput(r.ident))
-    out.push(h('button', {class:'btn quiet small',id:'btn-test-price-retry',onclick:retryPreviewPrices}, 'Hent markedspriser igen'));
+  if (account.preview && r.priceKind === 'preview-evidence' && (account.server || localAi()?.fetchPage) && previewPriceInput(r.ident)) {
+    out.push(h('div', {class:'row',style:'flex-wrap:wrap;gap:8px;margin-top:10px'},
+      h('button', {class:'btn quiet small',id:'btn-test-price-retry',onclick:()=>retryPreviewPrices()}, 'Opdater priser'),
+      localAi()?.fetchPage ? h('button', {class:'btn quiet small',id:'btn-deep-search',onclick:()=>retryPreviewPrices({deep:true})}, 'Søg dybt – grundig søgning') : null));
+  }
   if (!localHandoff && !(account.preview && isLocal())) out.push(h('div', { class: 'row', style: 'flex-wrap:wrap;gap:8px;margin-top:10px' },
     h('button', { class: 'btn quiet small', id: 'btn-refresh-prices', onclick: refreshPrices }, 'Opdater priser'),
     h('button', { class: 'btn quiet small', id: 'btn-deep-search', onclick: deepSearch }, 'Søg dybt – grundig søgning')));
@@ -2263,18 +2306,21 @@ async function refreshPrices() {
 // Indtastningen er brugerens eget udsagn, markeres "Manuelt tilføjet" og tæller
 // med i prislejet på samme vilkår som andre sammenligninger.
 let previewPriceRefreshing = false;
-async function retryPreviewPrices() {
+async function retryPreviewPrices({deep=false} = {}) {
   const r = state.result;
-  if (!r || r.priceKind !== 'preview-evidence' || !account.active || previewPriceRefreshing) return;
+  if (!r || r.priceKind !== 'preview-evidence' || !account.active || previewPriceRefreshing || running) return;
   previewPriceRefreshing = true;
-  const btn = $('#btn-test-price-retry');
-  if (btn) { btn.disabled = true; btn.textContent = 'Henter priser…'; }
+  const buttons = [$('#btn-test-price-retry'), $('#btn-deep-search')].filter(Boolean);
+  for (const button of buttons) button.disabled = true;
+  const btn = deep ? $('#btn-deep-search') : $('#btn-test-price-retry');
+  if (btn) btn.textContent = deep ? 'Søger dybt…' : 'Henter priser…';
   try {
-    const data = await researchPreview(r.ident, r.target);
+    const data = await researchPreview(r.ident, r.target, {deep});
     if (r !== state.result) return;
     r.comps = [...data.comps, ...r.comps.filter(c => c.manual)];
     r.previewQuote = data.previewQuote || null;
     r.previewSources = data.previewSources || [];
+    r.deepQueries = data.deepQueries || [];
     r.stats = previewStats(r.comps,r.target);
     r.note = data.note;
     r.errors ||= {};

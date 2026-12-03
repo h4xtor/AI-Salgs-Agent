@@ -287,7 +287,7 @@
     });
   }
 
-  const api = { parsePrice, parseEbay, parseDba, parseGul, conditionFromText, makeMatcher, modelVariants, searchUrls, looksBlocked, research, dedupComps };
+  const api = { parsePrice, parseEbay, parseDba, parseGul, conditionFromText, makeMatcher, modelVariants, searchUrls, looksBlocked, isVehiclePart, research, dedupComps };
   if (typeof module !== 'undefined' && module.exports) module.exports = api;
   else root.Market = api;
 })(typeof window !== 'undefined' ? window : globalThis);

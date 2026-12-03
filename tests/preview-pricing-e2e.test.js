@@ -21,14 +21,14 @@ const comps = [15,25,40,55].map((pris,index)=>({
   pris, valuta:'EUR', type:'udbudt', stand:'brugt', match:'similar',
   url:'https://www.ebay.de/itm/11111111111'+index, checkedAt:new Date().toISOString()
 }));
-async function open(t,{rows=comps,configured=true,soldQuote=null,rpc,offline=false,browserReply=null}={}){
+async function open(t,{rows=comps,configured=true,soldQuote=null,rpc,offline=false,browserReply=null,nonClothing=false}={}){
   const page=await browser.newPage({viewport:{width:390,height:844},locale:'da-DK'});
   t.after(()=>page.close());
   if(rpc)await page.exposeFunction('__previewPricesRPC',rpc);
   await page.route('**/*',r=>r.request().url().startsWith(origin+'/')?r.continue():r.abort());
   await page.route('**/v6/latest/DKK',r=>r.fulfill({json:erapi}));
   await page.addInitScript(installAccountFixture);
-  await page.addInitScript(({rows,soldQuote,offline,browserReply})=>{
+  await page.addInitScript(({rows,soldQuote,offline,browserReply,nonClothing})=>{
     localStorage.setItem('sr.onboarded','true');
     localStorage.setItem('sr.settings',JSON.stringify({provider:'local',platforms:{ebay:false,dba:true,gul:false,tradera:false}}));
     window.__previewSoldQuote=soldQuote; window.__priceOutage=offline; window.__marketBrowserCalls=[];
@@ -36,17 +36,17 @@ async function open(t,{rows=comps,configured=true,soldQuote=null,rpc,offline=fal
     window.__LOCALAI_MOCK={
       status:async()=>({downloaded:true,loaded:true,backend:'cpu'}),
       ocr:async({images})=>({images:images.map(()=>({w:840,h:840,lines:[
-        {text:'Brand: Adidas',conf:.98,box:[50,60,250,42]},{text:'Size: XL',conf:.98,box:[50,115,200,40]}
+        {text:nonClothing?'Brand: Ifö':'Brand: Adidas',conf:.98,box:[50,60,250,42]},{text:nonClothing?'Model: 6860':'Size: XL',conf:.98,box:[50,115,200,40]}
       ]}))}),
-      generate:async()=>({text:JSON.stringify({product:'Adidas sweatshirt XXL',product_da:'sweatshirt adidas',product_type_da:'sweatshirt',brand:'Adidas',item_type:'clothing',category:'clothing',attributes:{size:'XXL'},confidence:.98,missing:[]}),ms:0}),
+      generate:async()=>({text:JSON.stringify(nonClothing?{product:'Ifö toilet 6860',product_da:'Ifö toilet 6860',product_type_da:'toilet',brand:'Ifö',model:'6860',item_type:'toilet',category:'bolig',confidence:.98,missing:[]}:{product:'Adidas sweatshirt XXL',product_da:'sweatshirt adidas',product_type_da:'sweatshirt',brand:'Adidas',item_type:'clothing',category:'clothing',attributes:{size:'XXL'},confidence:.98,missing:[]}),ms:0}),
       fetchPage:async data=>{
         if (!browserReply) throw new Error('Browser fixture unavailable');
         window.__marketBrowserCalls.push(data);
-        if (browserReply.blocked) throw Object.assign(new Error('PUBLIC_MARKET_BLOCKED'),{code:'PUBLIC_MARKET_BLOCKED'});
+        if (window.__blockMarket || browserReply.blocked) throw Object.assign(new Error('PUBLIC_MARKET_BLOCKED'),{code:'PUBLIC_MARKET_BLOCKED'});
         return {...browserReply,finalUrl:data.url};
       }
     };
-  },{rows,soldQuote,offline,browserReply});
+  },{rows,soldQuote,offline,browserReply,nonClothing});
   // Set test audience and simulate a preview build with or without a configured server.
   await page.route('**/account.js',async route=>{
     const original=await route.fetch();
@@ -58,6 +58,11 @@ async function open(t,{rows=comps,configured=true,soldQuote=null,rpc,offline=fal
   await page.setInputFiles('#file-camera',fixture);
   await page.locator('.shot').first().waitFor();
   await page.click('#btn-run');
+  if(nonClothing){
+    const confirm=page.locator('#btn-confirm');
+    await confirm.or(page.locator('#price-input')).waitFor({timeout:8000});
+    if(await confirm.isVisible())await confirm.click();
+  }
   return page;
 }
 
@@ -219,4 +224,44 @@ test('TEST: a blocked public page stops after one request and keeps the draft',a
   assert.equal(await page.locator('.seg-price').count(),0);
   assert.match(await page.locator('#app').innerText(),/Gul & Gratis: blokering/i);
   assert.equal(await page.inputValue('#l-title'),'Adidas sweatshirt – XL');
+});
+
+const publicCards=(title,prices=[100,130,165,200])=>prices.map((p,i)=>
+  `<article><a href="/annonce/vare-${i}"><h4>${title}</h4></a><p>${p} kr.</p><span>Brugt</span></article>`).join('');
+
+test('RESTORE: automatic local price lookup starts for a confirmed non-clothing item without a server',async t=>{
+  const html=publicCards('Ifö toilet 6860',[1600,1800,2200,2500])+publicCards('Ifö toiletsæde 6860',[5]);
+  const page=await open(t,{configured:false,nonClothing:true,browserReply:{html,title:'Offentlige søgeresultater'}});
+  await page.locator('#price-input').waitFor();
+  const calls=await page.evaluate(()=>window.__marketBrowserCalls);
+  assert.equal(calls.length,1);
+  assert.match(decodeURIComponent(calls[0].url),/6860/);
+  assert.equal(calls[0].strictPublicGul,true);
+  assert.equal(await page.locator('.seg-price').count(),3);
+  assert.doesNotMatch(await page.locator('#app').innerText(),/toiletsæde/);
+  assert.equal((await page.evaluate(()=>window.__accountCalls)).length,0);
+});
+
+test('RESTORE: the browser lookup still runs automatically when the configured TEST provider fails',async t=>{
+  const page=await open(t,{offline:true,browserReply:{html:publicCards('Adidas sweatshirt XL'),title:'Offentlige søgeresultater'}});
+  await page.locator('#price-input').waitFor();
+  assert.equal((await page.evaluate(()=>window.__marketBrowserCalls)).length,1);
+  assert.equal(await page.locator('.seg-price').count(),3);
+  assert.match(await page.locator('#app').innerText(),/udbudspriser.*Gul & Gratis/i);
+});
+
+test('RESTORE: local refresh and deep search keep a hand-edited price and stop on a challenge',async t=>{
+  const page=await open(t,{configured:false,browserReply:{html:publicCards('Adidas sweatshirt XL'),title:'Offentlige søgeresultater'}});
+  await page.locator('#price-input').waitFor();
+  await page.fill('#price-input','499');
+  await page.click('#btn-test-price-retry',{timeout:1500});
+  await page.waitForFunction(()=>window.__marketBrowserCalls.length===2);
+  assert.equal(await page.inputValue('#price-input'),'499');
+  await page.evaluate(()=>window.__blockMarket=true);
+  await page.click('#btn-deep-search',{timeout:1500});
+  await page.locator('#preview-source-status').getByText(/blokering/).waitFor({timeout:1500});
+  const calls=await page.evaluate(()=>window.__marketBrowserCalls);
+  assert.equal(calls.length,3);
+  assert.equal(await page.inputValue('#price-input'),'499');
+  assert.ok(calls.every(c=>c.strictPublicGul && new URL(c.url).hostname==='www.guloggratis.dk'));
 });

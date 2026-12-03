@@ -83,6 +83,25 @@
     }
     return out;
   }
+  function readGulProductComparables(raw,ident,input,target,now=Date.now()) {
+    const market = window.Market;
+    const matches = market.makeMatcher({...ident,searchQueryDa:input.query},'da');
+    const seen = new Set(), out = [];
+    for (const c of (Array.isArray(raw) ? raw : []).slice(0,100)) {
+      if (!c || c.kilde !== 'GulogGratis' || c.type !== 'udbudt' || c.valuta !== 'DKK' || c.stand !== target ||
+          !Number.isFinite(c.pris) || c.pris <= 0 || typeof c.titel !== 'string' || c.titel.length > 200 ||
+          !matches(c.titel) || market.isVehiclePart(ident,c)) continue;
+      let url;
+      try { url = new URL(c.url); } catch { continue; }
+      if (url.origin !== 'https://www.guloggratis.dk' || url.username || url.password || !/^\/annonce\/[^/?#]+\/?$/.test(url.pathname)) continue;
+      const key = url.pathname.replace(/\/$/,'');
+      if (seen.has(key)) continue;
+      seen.add(key);
+      out.push({id:'gul:'+key,titel:c.titel.trim(),url:url.origin+key,kilde:'Gul & Gratis',pris:c.pris,valuta:'DKK',
+        type:'udbudt',stand:target,match:input.model?'model':'similar',checkedAt:new Date(now).toISOString()});
+    }
+    return out;
+  }
   function readSoldQuote(q) {
     if(!q||q.currency!=='SEK'||q.source!=='Tradera'||q.basis!=='comparable_sold'||
        ![q.low,q.suggested,q.high].every(n=>typeof n==='number'&&Number.isFinite(n)&&n>0&&n<=100000)||
@@ -95,5 +114,5 @@
     return Object.entries({ebay:'eBay',tradera:'Tradera',gul:'Gul & Gratis'}).flatMap(([key,name]) =>
       Object.hasOwn(statusLabels,raw?.[key]) ? [{ name, state: statusLabels[raw[key]] }] : []);
   }
-  window.PreviewPricing=Object.freeze({requestInput,handoffQuery,readComparables,readGulComparables,readSoldQuote,sourceLabels});
+  window.PreviewPricing=Object.freeze({requestInput,handoffQuery,readComparables,readGulComparables,readGulProductComparables,readSoldQuote,sourceLabels});
 })();
