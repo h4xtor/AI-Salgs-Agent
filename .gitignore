@@ -30,3 +30,6 @@ tests/*/shots/
 /andre-ai-branches/
 /claude-worktrees/
 /apk/
+
+# AAS-dashboardets rigtige konfiguration (database og Google-klient) må aldrig i Git
+dashboard/aas/config.php

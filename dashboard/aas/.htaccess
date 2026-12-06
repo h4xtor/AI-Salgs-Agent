@@ -1,0 +1,23 @@
+Options -Indexes
+
+# Tving HTTPS.
+<IfModule mod_rewrite.c>
+  RewriteEngine On
+  RewriteCond %{HTTPS} !=on
+  RewriteCond %{HTTP:X-Forwarded-Proto} !https
+  RewriteRule ^ https://%{HTTP_HOST}%{REQUEST_URI} [L,R=301]
+</IfModule>
+
+# Nægt adgang til følsomme filer.
+<FilesMatch "\.(md|sql)$">
+  Require all denied
+</FilesMatch>
+
+<FilesMatch "^(config\.php|config\.example\.php|lib\.php|schema\.sql|README\.md)$">
+  Require all denied
+</FilesMatch>
+
+# Tillad adgang til config.php kun for PHP (aldrig direkte over HTTP).
+<Files "config.php">
+  Require all denied
+</Files>

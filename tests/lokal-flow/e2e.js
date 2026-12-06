@@ -120,7 +120,9 @@ function mockScript({ ident, listing, ebay, dba, mode, downloaded, ocr }) {
   ok(/af \d+ annoncer/.test(statsTxt), 'viser hvor mange annoncer prisen bygger på');
   ok(statsTxt.includes('Udbudspriser'), 'forklarer at priserne er fra aktive annoncer');
   ok(await t.page.locator('details.comps li').count() === 4, '4 sammenligninger i listen');
-  ok(await t.page.locator('a:has-text("Søg selv på")').count() === 4, 'manuelle søge-links til alle fire platforme');
+  ok(await t.page.locator('a:has-text("Søg selv på")').count() === 6, 'manuelle søge-links til alle seks platforme');
+  ok(await t.page.locator('a[href^="https://www.vinted.dk/catalog?search_text="]').count() === 1, 'søge-link til Vinted');
+  ok(await t.page.locator('a[href^="https://www.facebook.com/marketplace/search/?query="]').count() === 1, 'søge-link til Facebook Marketplace');
   ok((await t.page.locator('a:has-text("Søg selv på Tradera")').getAttribute('href')).startsWith('https://www.tradera.com/search?q='), 'Tradera-link er manuel bruger-handoff');
   ok((await t.page.locator('a:has-text("Søg selv på GulogGratis")').getAttribute('href')).startsWith('https://www.guloggratis.dk/kategori/q-'), 'GulogGratis-link bruger den verificerede søgesti');
   const c2 = await t.page.evaluate(() => window.__calls[1]);

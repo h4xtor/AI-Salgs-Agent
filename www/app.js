@@ -201,6 +201,7 @@ async function addFiles(fileList, { camera = false, rerun = false } = {}) {
   const owner = account.id;
   // Camera providers can return a readable image without a MIME type.
   const files = [...fileList].filter(f => camera || f.type.startsWith('image/'));
+  if (files.length) window.Usage?.action('photo_added', camera ? 'kamera' : 'galleri');
   await draftReady;
   if (!account.active || owner !== account.id) return;
   const photos = state.photos;
@@ -260,6 +261,7 @@ function logError(step, err) {
     const list = LS.get('sr.errors', []);
     list.unshift({ t: new Date().toISOString(), step, kind: (err && err.kind) || '', msg: String((err && (err.detail || err.message)) || err).slice(0, 600), provider: settings.provider, backend: (typeof local !== 'undefined' && local.backend) || '' });
     LS.set('sr.errors', list.slice(0, 30));
+    window.Usage?.action('error', String(step));
   } catch (e) { /* fejllog må aldrig selv give fejl */ }
 }
 function errorReport() {
@@ -714,7 +716,7 @@ let navDepth = 0;
 function go(next) {
   if (next === 'settings' && screen !== 'settings') state.back = screen;
   // Hver skærm får sin egen plads i browserens historik, så Androids tilbage-knap virker
-  if (next !== screen) { window.history.pushState({ s: next }, ''); navDepth++; }
+  if (next !== screen) { window.history.pushState({ s: next }, ''); navDepth++; window.Usage?.screen(next); }
   screen = next;
   render();
   window.scrollTo(0, 0);
@@ -727,6 +729,7 @@ window.addEventListener('popstate', (e) => {
   if (s === 'working' || (s === 'error' && !state.error) || (s === 'result' && !state.result) || (s === 'confirm' && !state.pendingIdent)) s = 'home';
   // Tilbage under en kørsel afbryder den (ellers fortsætter den i baggrunden).
   if (wasWorking && s === 'home') { runId++; running = false; }
+  window.Usage?.screen(s);
   screen = s;
   render();
   window.scrollTo(0, 0);
@@ -1835,6 +1838,7 @@ function viewResult() {
         'aria-pressed': String(r.strategy === k),
         onclick: () => {
           r.strategy = k;
+          window.Usage?.action('price_strategy', k);
           if (r.stats) setPrice(niceDkk(strategyPrice(r.stats, k)));
           else persistResult(r);
           for (const b of document.querySelectorAll('.seg button')) b.setAttribute('aria-pressed', String(b.dataset.strategy === k));
@@ -1908,6 +1912,9 @@ function viewResult() {
     ['GulogGratis', 'https://www.guloggratis.dk/kategori/q-' + encodeURIComponent(manualQueryDa), manualQueryDa],
     ['eBay', 'https://www.ebay.com/sch/i.html?_nkw=' + encodeURIComponent(manualQuery), manualQuery],
     ['Tradera', 'https://www.tradera.com/search?q=' + encodeURIComponent(manualQuery), manualQuery],
+    // Vinted og Facebook må ikke læses automatisk (deres vilkår): brugeren søger selv og taster prisen ind.
+    ['Vinted', 'https://www.vinted.dk/catalog?search_text=' + encodeURIComponent(manualQueryDa), manualQueryDa],
+    ['Facebook Marketplace', 'https://www.facebook.com/marketplace/search/?query=' + encodeURIComponent(manualQueryDa), manualQueryDa],
   ].filter(([, , q]) => q);
   if (manualLinks.length) out.push(h('div', { class: 'row', style: 'flex-wrap:wrap;gap:8px;margin-top:12px' },
     manualLinks.map(([name, href]) => h('a', { class: 'btn quiet small', href, target: '_blank', rel: 'noopener noreferrer' }, `Søg selv på ${name}`))));
@@ -1962,6 +1969,7 @@ function publishData(pf) {
 let publishing = false;
 
 async function openPublisher(pf, site, d) {
+  window.Usage?.action('publish_opened', pf);
   const ai = localAi();
   if (!ai || !ai.openPublisher) {
     try { await navigator.clipboard.writeText(`${d.title}\n\n${d.description}`); } catch (e) { /* ignorer */ }
@@ -2153,6 +2161,7 @@ async function deepSearch() {
   if (!r || deepSearching || refreshingPrices || running || !account.active) return;
   const queries = [...new Set([r.ident.searchQuery, r.ident.searchQueryDa, r.ident.model].filter((q) => q && String(q).trim()))].slice(0, 3);
   if (!queries.length) { toast('Ingen søgeord at søge dybt på.'); return; }
+  window.Usage?.action('deep_search');
   deepSearching = true;
   const btn = $('#btn-deep-search');
   if (btn) { btn.disabled = true; btn.textContent = 'Søger dybt…'; }
@@ -2269,6 +2278,9 @@ function viewSettings() {
 
       h('h2', { class: 'section-title' }, 'Salg'),
       h('label', { class: 'check' }, h('input', { type: 'checkbox', id: 's-confirm', checked: !!settings.confirmFirst, onchange: bind(settings, 'confirmFirst') }), 'Lad mig altid tjekke varen, før der søges priser'),
+      window.Usage && localStorage.getItem('sr.usage.install') ? h('label', { class: 'check' },
+        h('input', { type: 'checkbox', id: 's-usage', checked: window.Usage.isEnabled(), onchange: (e) => { window.Usage.setEnabled(e.target.checked); toast(e.target.checked ? 'Tak! Anonym brugsstatistik er slået til.' : 'Brugsstatistik er slået fra.'); } }),
+        'Del anonym brugsstatistik (klik og tid i appen – aldrig fotos eller tekst)') : null,
       field('Prisstrategi', h('select', { id: 's-strategy', onchange: bind(settings, 'strategy') },
         Object.entries(STRATEGIES).map(([k, s]) => h('option', { value: k, selected: settings.strategy === k }, `${s.label} (${s.hint})`))),
         'Hurtigt salg lægger prisen under prislejet, God tid lægger den over.'),
@@ -2318,6 +2330,14 @@ $('#file-camera').addEventListener('change', (e) => {
 });
 $('#file-camera').addEventListener('cancel', () => { state.rerunAfterPhoto = false; });
 $('#file-gallery').addEventListener('change', (e) => { addFiles(e.target.files); e.target.value = ''; });
+// Brugsstatistik kun i testudgaven (aisalg test): prototype-testerne er informeret og kan slå det fra i Indstillinger.
+(async () => {
+  try {
+    const c = await window.Capacitor?.Plugins?.SalgsAccount?.configuration();
+    window.Usage?.init({ enabled: c?.variant === 'preview', app: c?.version || '', variant: c?.variant || '' });
+    if (window.Usage?.isEnabled()) window.Usage.screen(screen);
+  } catch (e) { /* statistik må aldrig stoppe appen */ }
+})();
 render();
 account.initialize().then((ready) => {
   login.ready = ready;
