@@ -211,7 +211,10 @@
       ['dba', urls.dba, (h) => parseDba(h)],
       ['gul', urls.gul, (h) => parseGul(h)],
     ];
-    await Promise.all(jobs.map(async ([key, url, parse]) => {
+    // Hvert job returnerer sine fund, så de kan samles i jobs-rækkefølge bagefter:
+    // ellers afhang rækkefølgen af, hvilken side der svarede først, og dedupComps
+    // beholder den først sete kilde ved dubletter på tværs af kilder.
+    const batches = await Promise.all(jobs.map(async ([key, url, parse]) => {
       try {
         let res;
         try {
@@ -222,15 +225,17 @@
           await new Promise((r) => setTimeout(r, 700));
           res = await fetchPage(url);
         }
-        if (looksBlocked(res)) { sources[key] = { ok: false, url, error: 'Siden bad om login eller robot-tjek' }; return; }
+        if (looksBlocked(res)) { sources[key] = { ok: false, url, error: 'Siden bad om login eller robot-tjek' }; return []; }
         const found = parse(res.html);
         const matched = found.filter((c) => matchers[key](c.titel) && c.stand !== 'defekt' && !isVehiclePart(ident, c));
         sources[key] = { ok: true, url, found: found.length, matched: matched.length };
-        all.push(...matched);
+        return matched;
       } catch (e) {
         sources[key] = { ok: false, url, error: (e && e.message) || 'Siden kunne ikke hentes' };
+        return [];
       }
     }));
+    batches.forEach((b) => all.push(...b));
     // Samme annonce kan optræde to gange (samme URL). Samme vare kan også være
     // annonceret på flere platforme med samme titel og pris - den tæller kun én gang
     // på tværs af kilder. Ens annoncer fra samme kilde (fx flere stk. hos samme

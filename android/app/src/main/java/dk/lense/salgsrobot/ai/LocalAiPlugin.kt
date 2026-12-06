@@ -106,7 +106,9 @@ class LocalAiPlugin : Plugin() {
                     val code = conn.responseCode
                     if (code in 300..399) {
                         val loc = conn.getHeaderField("Location") ?: throw IllegalStateException("Download blev omdirigeret uden adresse")
-                        current = URL(current, loc)
+                        val next = URL(current, loc)
+                        if (next.protocol != "https") throw IllegalStateException("Download blev omdirigeret til en usikker adresse")
+                        current = next
                         conn.disconnect()
                         if (++redirects > 8) throw IllegalStateException("For mange omdirigeringer")
                         continue
@@ -315,10 +317,13 @@ class LocalAiPlugin : Plugin() {
                 var pending: Runnable? = null
                 override fun shouldOverrideUrlLoading(view: WebView, request: WebResourceRequest): Boolean {
                     val u = request.url.toString()
-                    return !(u.startsWith("https://") || u.startsWith("http://"))
+                    return !u.startsWith("https://")
                 }
                 override fun onPageFinished(view: WebView, finishedUrl: String) {
                     pending?.let { main.removeCallbacks(it) }
+                    val finalUrl = view.url ?: ""
+                    // Fremmed slutadresse (fx signin.ebay.com): ingen HTML, men URL/titel, så appen kan vise "bad om login".
+                    if (allowed.none { finalUrl.startsWith(it) }) return finish("", null)
                     val r = Runnable {
                         view.evaluateJavascript("(function(){return document.documentElement.outerHTML;})()") { value ->
                             try {
