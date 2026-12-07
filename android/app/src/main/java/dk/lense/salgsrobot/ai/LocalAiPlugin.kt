@@ -355,8 +355,13 @@ class LocalAiPlugin : Plugin() {
     @PluginMethod
     fun openPublisher(call: PluginCall) {
         val url = call.getString("url") ?: return call.reject("Mangler adresse")
-        val script = call.getString("script") ?: ""
+        // loginOnly: kun log ind på salgssiden; vinduet lukker selv, når brugeren er tilbage på siden efter login.
+        val loginOnly = call.getBoolean("loginOnly", false) == true
+        val script = if (loginOnly) "" else call.getString("script") ?: ""
         val title = call.getString("title") ?: "Salgsside"
+        // Flere salgssider efter hinanden: "1 af 3" i titlen og en tydelig knap til den næste.
+        val step = call.getString("step")?.takeIf { it.isNotBlank() }
+        val nextName = call.getString("nextName")?.takeIf { it.isNotBlank() }
         val account = call.getString("account")?.takeIf { it.matches(Regex("a:[a-f0-9]{64}")) }
             ?: return call.reject("Log ind i appen først")
         val allowed = listOf("https://www.ebay.com/", "https://www.dba.dk/", "https://www.guloggratis.dk/", "https://www.tradera.com/")
@@ -399,14 +404,15 @@ class LocalAiPlugin : Plugin() {
                 setTextColor(Color.parseColor("#16213A")); setBackgroundColor(Color.parseColor("#FFC72C"))
                 minHeight = dp(44); setPadding(dp(14), 0, dp(14), 0)
             }
-            val close = barButton("Luk")
+            val close = barButton(if (loginOnly) "Færdig" else "‹ Til appen")
             val label = android.widget.TextView(act).apply {
-                text = title; textSize = 17f; setTextColor(Color.WHITE)
+                text = if (step != null) "$title · $step" else title; textSize = 17f; setTextColor(Color.WHITE)
                 setPadding(dp(12), 0, dp(12), 0)
                 layoutParams = android.widget.LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f)
             }
             val refill = barButton("Udfyld igen")
-            bar.addView(close); bar.addView(label); bar.addView(refill)
+            bar.addView(close); bar.addView(label)
+            if (!loginOnly) bar.addView(refill)
             val web = WebView(act)
             publisherCookies = if (multiProfile) {
                 WebViewCompat.setProfile(web, "market-" + account.substring(2))
@@ -422,12 +428,32 @@ class LocalAiPlugin : Plugin() {
             web.settings.userAgentString = web.settings.userAgentString.replace("; wv", "").replace(Regex("Version/\\d+\\.\\d+ "), "")
             // Udfyld aldrig formularer på eksterne login-, redirect- eller betalingsdomæner.
             val runFill = Runnable { if (script.isNotEmpty() && isSellerPage(web.url)) web.evaluateJavascript(script, null) }
+            // Login er sket, når brugeren har været på en login-side (eller et andet domæne, fx Schibsted/eBay signin)
+            // og derefter lander på salgssiden igen uden for login-stier.
+            val loginPath = Regex("(?i)(log-?ind|login|signin|sign-in|/auth|oauth|/connect)")
+            var sawLogin = false
+            var loginDone = false
+            val checkLogin = { target: String? ->
+                if (loginOnly && !loginDone && target != null) {
+                    val onLoginPage = !isSellerPage(target) || loginPath.containsMatchIn(android.net.Uri.parse(target).path ?: "")
+                    if (onLoginPage) sawLogin = true
+                    else if (sawLogin) {
+                        loginDone = true
+                        // Lille pause, så salgssidens login-cookies når at blive sat før de gemmes.
+                        main.postDelayed({ if (publisherWeb === web) closePublisher(true, loggedIn = true) }, 1200)
+                    }
+                }
+            }
             web.webViewClient = object : WebViewClient() {
                 override fun shouldOverrideUrlLoading(view: WebView, request: WebResourceRequest): Boolean {
                     val u = request.url.toString()
                     return !u.startsWith("https://")
                 }
+                override fun doUpdateVisitedHistory(view: WebView, historyUrl: String?, isReload: Boolean) {
+                    checkLogin(historyUrl) // fanger også login-sider, der skifter adresse uden at genindlæse
+                }
                 override fun onPageFinished(view: WebView, finishedUrl: String) {
+                    checkLogin(finishedUrl)
                     main.removeCallbacks(runFill)
                     main.postDelayed(runFill, 1500)
                 }
@@ -435,7 +461,16 @@ class LocalAiPlugin : Plugin() {
             web.webChromeClient = android.webkit.WebChromeClient()
             container.addView(bar, android.widget.LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT))
             container.addView(web, android.widget.LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, 0, 1f))
-            close.setOnClickListener { closePublisher(true) }
+            if (nextName != null) {
+                val next = barButton("Næste: $nextName ›").apply { setOnClickListener { closePublisher(true, next = true) } }
+                val bottom = android.widget.FrameLayout(act).apply {
+                    setBackgroundColor(Color.parseColor("#16213A")); setPadding(dp(8), dp(6), dp(8), dp(6))
+                    addView(next, FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT))
+                }
+                container.addView(bottom, android.widget.LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT))
+            }
+            // "Til appen" stopper hele rækken af salgssider; "Næste" går videre til den næste.
+            close.setOnClickListener { closePublisher(true, stop = nextName != null) }
             refill.setOnClickListener {
                 if (isSellerPage(web.url)) {
                     web.evaluateJavascript("window.__saState=null;window.__saRunning=false;", null)
@@ -447,7 +482,7 @@ class LocalAiPlugin : Plugin() {
             publisherView = container
             publisherWeb = web
             backCallback = object : androidx.activity.OnBackPressedCallback(true) {
-                override fun handleOnBackPressed() { if (web.canGoBack()) web.goBack() else closePublisher(true) }
+                override fun handleOnBackPressed() { if (web.canGoBack()) web.goBack() else closePublisher(true, stop = nextName != null) }
             }.also { act.onBackPressedDispatcher.addCallback(it) }
             web.loadUrl(url)
         }
@@ -456,13 +491,13 @@ class LocalAiPlugin : Plugin() {
     @PluginMethod
     fun closePublisherWindow(call: PluginCall) { main.post { closePublisher(true); call.resolve() } }
 
-    private fun closePublisher(notify: Boolean) {
+    private fun closePublisher(notify: Boolean, loggedIn: Boolean = false, next: Boolean = false, stop: Boolean = false) {
         backCallback?.remove(); backCallback = null
         publisherWeb?.let { try { publisherCookies?.flush(); it.stopLoading(); (it.parent as? ViewGroup)?.removeView(it); it.destroy() } catch (_: Throwable) {} }
         publisherView?.let { (it.parent as? ViewGroup)?.removeView(it) }
         publisherWeb = null; publisherView = null
         publisherCookies = null
-        publisherCall?.let { if (notify) it.resolve(JSObject().apply { put("closed", true) }); bridge.releaseCall(it) }
+        publisherCall?.let { if (notify) it.resolve(JSObject().apply { put("closed", true); put("loggedIn", loggedIn); put("next", next); put("stop", stop) }); bridge.releaseCall(it) }
         publisherCall = null
     }
 

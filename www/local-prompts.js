@@ -51,6 +51,7 @@
       'Write it so it suits the kind of item: for clothing mention type, brand, size, colour and material; for furniture style, material, colour and measurements; for tools brand, type, power source and what is included; for electronics brand, model and key specifications; for vehicles make, model, year and mileage.',
       'Only state a size, measurement, year or mileage if it is in the item facts or seller notes. Do not add any facts merely because they appeared in other sellers\' listings. Exclude irrelevant category questions and accessories.',
       'Do not write about condition, shipping or price. Those lines are added automatically.',
+      'The item facts may be in Danish. Translate every word (type, colour, material, features) into the listing language; never leave Danish words in an English or Swedish listing. Keep brand and model names unchanged.',
       ...langs.map((l) => `- "${l}": in ${LANG[l].name} for ${LANG[l].for}. Title at most ${LANG[l].maxTitle - 8} characters: brand and model (if known) or product type first, then the most important feature. Description 3-6 short lines with facts.`),
       `Return only this JSON with exactly these keys: ${JSON.stringify(example)}`,
     ].filter(Boolean).join('\n');

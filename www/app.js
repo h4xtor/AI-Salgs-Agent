@@ -505,8 +505,16 @@ function appendWebSpecs(description, ident, platform) {
   return [description, ...additions].filter(Boolean).join('\n');
 }
 
+// Den lokale model giver kategorien som engelsk type-id (local-prompts TYPES).
+const TYPE_DA = {
+  electronics: 'Elektronik', clothing: 'Tøj', shoes: 'Sko', furniture: 'Møbler', tool: 'Værktøj',
+  kitchen: 'Køkken', toy: 'Legetøj', sport: 'Sport', vehicle: 'Køretøj', vehicle_part: 'Reservedele',
+  book_media: 'Bøger og medier', jewelry: 'Smykker', decor: 'Boligindretning', garden: 'Have',
+  baby: 'Baby', other: 'Andet',
+};
+
 function visualChoice(id, checked = false) {
-  if (!account.server) return null; // billedsøgning kræver serveren
+  if (!account.server) return ''; // billedsøgning kræver serveren; '' fordi body.append viser null som tekst
   return h('div', {},
     h('label', { class: 'check' }, h('input', { type: 'checkbox', id, checked }), 'Krydstjek varen med billedsøgning'),
     h('p', { class: 'hint' }, 'Det første foto sikkerhedstjekkes hos Google. Ved godkendelse kan det bruges til billedsøgning hos Google og eBay.'));
@@ -634,6 +642,75 @@ function platformPrice(pf, dkk) {
    Skærme
    ===================================================================== */
 const app = $('#app');
+
+/* ---------- billedvisning (lightbox) ---------- */
+// Ligger uden for #app, så render() ikke fjerner den. Har sin egen history-post,
+// så Androids tilbage lukker billedet i stedet for at skifte skærm.
+let lightbox = null; // { el, img, count, srcs, i }
+
+function photoThumb(p, i) {
+  const open = () => openLightbox(state.photos.map((x) => x.dataUrl || x.thumb), i);
+  return h('img', { src: p.thumb, alt: `Billede ${i + 1}`, role: 'button', tabindex: '0',
+    'aria-label': `Vis billede ${i + 1} i stor størrelse`, onclick: open,
+    onkeydown: (e) => { if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); open(); } } });
+}
+
+function paintLightbox() {
+  const n = lightbox.srcs.length;
+  lightbox.img.src = lightbox.srcs[lightbox.i];
+  lightbox.img.alt = `Billede ${lightbox.i + 1} af ${n}`;
+  lightbox.count.textContent = n > 1 ? `${lightbox.i + 1} / ${n}` : '';
+}
+
+function moveLightbox(delta) {
+  const n = lightbox.srcs.length;
+  lightbox = { ...lightbox, i: (lightbox.i + delta + n) % n };
+  paintLightbox();
+}
+
+function onLightboxKey(e) {
+  if (e.key === 'Escape') window.history.back();
+  else if (e.key === 'ArrowLeft') moveLightbox(-1);
+  else if (e.key === 'ArrowRight') moveLightbox(1);
+}
+
+function removeLightbox() {
+  if (!lightbox) return false;
+  lightbox.el.remove();
+  document.removeEventListener('keydown', onLightboxKey);
+  lightbox = null;
+  return true;
+}
+
+function openLightbox(srcs, index) {
+  const list = (srcs || []).filter(Boolean);
+  if (!list.length || lightbox) return;
+  const many = list.length > 1;
+  const stop = (fn) => (e) => { e.stopPropagation(); fn(); };
+  const img = h('img', { class: 'lb-img', alt: '' });
+  const count = h('div', { class: 'lb-count', 'aria-live': 'polite' });
+  let startX = null, swiped = false;
+  const el = h('div', { class: 'lightbox', role: 'dialog', 'aria-modal': 'true', 'aria-label': 'Billede i stor størrelse',
+    onclick: () => { if (!swiped) window.history.back(); swiped = false; },
+    ontouchstart: (e) => { startX = e.touches[0].clientX; },
+    ontouchend: (e) => {
+      const dx = startX === null ? 0 : e.changedTouches[0].clientX - startX;
+      startX = null;
+      if (many && Math.abs(dx) > 50) { swiped = true; moveLightbox(dx < 0 ? 1 : -1); }
+    } },
+    img, count,
+    h('button', { class: 'lb-close', 'aria-label': 'Luk billede', onclick: stop(() => window.history.back()) }, 'Luk'),
+    many ? h('button', { class: 'lb-nav lb-prev', 'aria-label': 'Forrige billede', onclick: stop(() => moveLightbox(-1)) }, '‹') : null,
+    many ? h('button', { class: 'lb-nav lb-next', 'aria-label': 'Næste billede', onclick: stop(() => moveLightbox(1)) }, '›') : null);
+  lightbox = { el, img, count, srcs: list, i: Math.max(0, Math.min(index || 0, list.length - 1)) };
+  document.body.appendChild(el);
+  document.addEventListener('keydown', onLightboxKey);
+  paintLightbox();
+  window.history.pushState({ s: screen, lightbox: true }, '');
+  navDepth++;
+  $('.lb-close', el).focus();
+}
+
 let screen = 'home';
 let onboarded = false;
 const login = { ready: false, busy: false, message: '' };
@@ -714,6 +791,7 @@ window.addEventListener('salgs:locked', () => {
 
 let navDepth = 0;
 function go(next) {
+  removeLightbox();
   if (next === 'settings' && screen !== 'settings') state.back = screen;
   // Hver skærm får sin egen plads i browserens historik, så Androids tilbage-knap virker
   if (next !== screen) { window.history.pushState({ s: next }, ''); navDepth++; window.Usage?.screen(next); }
@@ -724,6 +802,7 @@ function go(next) {
 
 window.addEventListener('popstate', (e) => {
   navDepth = Math.max(0, navDepth - 1);
+  if (removeLightbox()) return; // tilbage lukker kun billedet
   let s = (e.state && e.state.s) || 'home';
   const wasWorking = screen === 'working';
   if (s === 'working' || (s === 'error' && !state.error) || (s === 'result' && !state.result) || (s === 'confirm' && !state.pendingIdent)) s = 'home';
@@ -826,7 +905,7 @@ function viewHome() {
   } else {
     const shots = h('div', { class: 'shots' },
       state.photos.map((p, i) => h('div', { class: 'shot' },
-        h('img', { src: p.thumb, alt: `Billede ${i + 1}` }),
+        photoThumb(p, i),
         h('button', { 'aria-label': `Fjern billede ${i + 1}`, onclick: () => { state.photos.splice(i, 1); saveDraft(); render(); } }, '×'))),
       state.photos.length < 4 ? h('button', { class: 'shot-add', onclick: () => $('#file-camera').click() }, h('span', {}, icon('plus'), h('br'), 'Tag flere')) : null);
     body.append(shots,
@@ -1622,7 +1701,7 @@ function viewConfirm() {
   return [
     topBar({ left: h('button', { class: 'icon-btn', 'aria-label': 'Tilbage', onclick: () => go('home') }, icon('back'), 'Tilbage'), right: h('span', { class: 'bar-title' }, 'Er det rigtigt?') }),
     h('div', { class: 'stack' },
-      h('div', { class: 'shots' }, state.photos.slice(0, 4).map((p, i) => h('div', { class: 'shot' }, h('img', { src: p.thumb, alt: `Billede ${i + 1}` })))),
+      h('div', { class: 'shots' }, state.photos.slice(0, 4).map((p, i) => h('div', { class: 'shot' }, photoThumb(p, i)))),
       ident.itemType === 'vehicle' ? h('div', { class: 'notice warn' }, h('strong', {}, 'Køretøjer'), 'Prisen afhænger især af årgang og kilometer. Skriv dem herunder. Appen udfylder ikke DBA Motor og Bilbasen endnu, men du får tekst og prisforslag.') : null,
       field('c-name', 'Varen', ident.vare, 'vare'),
       field('c-brand', 'Mærke', ident.maerke, 'maerke', ident.detailConflicts?.includes('brand') ? 'Forskellige mærker på billederne. Tjek mærket.' :
@@ -1792,7 +1871,7 @@ function viewResult() {
   ];
 
   out.push(h('h1', { class: 'item-name' }, r.name),
-    h('p', { class: 'item-sub' }, [r.ident.kategori, r.stand].filter(Boolean).join(' · ')));
+    h('p', { class: 'item-sub' }, [TYPE_DA[r.ident.kategori] || r.ident.kategori, r.stand].filter(Boolean).join(' · ')));
 
   if (!isLocal() || localAi()) {
     out.push(h('button', { class: 'btn quiet small', id: 'btn-fix', style: 'margin-top:10px', onclick: () => {
@@ -1962,21 +2041,48 @@ function publishData(pf) {
     weightEstimated: !r.packageWeightKg,
     categoryHint: [r.ident.kategori, r.ident.typeDa || r.ident.product, r.ident.vare].filter(Boolean).join(' '),
     searchQuery: r.ident.searchQuery || r.ident.model || r.name,
+    // Til salgssidernes ekstra felter. Kun bekræftet størrelse, aldrig AI'ens gæt.
+    productType: r.ident.typeDa || r.ident.vare || '',
+    brand: r.ident.maerke || '',
+    colour: r.ident.observedColour || r.ident.color || '',
+    size: r.ident.details?.size || '',
     images,
   };
 }
 
 let publishing = false;
 
-async function openPublisher(pf, site, d) {
+let marketLoginBusy = false;
+async function marketLogin(pf) {
+  const site = window.Publishers?.SITES?.[pf];
+  if (marketLoginBusy || !site) return;
+  marketLoginBusy = true;
+  try {
+    window.Usage?.action('market_login', pf);
+    const ai = localAi();
+    if (!ai || !ai.openPublisher) { window.open(site.start, '_blank', 'noopener'); return; }
+    const res = await ai.openPublisher({ url: site.start, title: `Log ind på ${site.name}`, account: account.id, loginOnly: true });
+    const ok = !!res?.loggedIn;
+    LS.set('sr.marketLogin', window.MarketLogin.nextStatus(LS.get('sr.marketLogin', {}), pf, ok, Date.now()));
+    toast(ok ? `Du er logget ind på ${site.name}` : `${site.name} er lukket`);
+    render();
+  } catch (e) {
+    logError('market_login', e);
+    toast(e.message || 'Login kunne ikke åbnes');
+  } finally {
+    marketLoginBusy = false;
+  }
+}
+
+async function openPublisher(pf, site, d, nav = {}) {
   window.Usage?.action('publish_opened', pf);
   const ai = localAi();
   if (!ai || !ai.openPublisher) {
     try { await navigator.clipboard.writeText(`${d.title}\n\n${d.description}`); } catch (e) { /* ignorer */ }
     window.open(site.start, '_blank', 'noopener');
-    return;
+    return null;
   }
-  await ai.openPublisher({ url: site.start, title: site.name, script: window.Publishers.script(pf, d), account: account.id });
+  return ai.openPublisher({ url: site.start, title: site.name, script: window.Publishers.script(pf, d), account: account.id, ...nav });
 }
 
 async function publish(sites) {
@@ -2012,16 +2118,18 @@ async function publish(sites) {
   try {
     toast('Tjekker varebilleder…');
     await checkImages(images);
-    for (const { pf, site, d } of data) {
+    for (const [i, { pf, site, d }] of data.entries()) {
       if (account.id !== owner || state.result !== r) return;
       await account.check();
       if (account.id !== owner || state.result !== r) return;
-      await openPublisher(pf, site, d);
+      const nav = data.length > 1 ? { step: `${i + 1} af ${data.length}`, nextName: data[i + 1]?.site.name || '' } : {};
+      const res = await openPublisher(pf, site, d, nav);
       // Faktisk status: salgssiden blev åbnet med kladden. Om brugeren selv udgiver,
       // ved appen ikke - overblikket viser derfor "åbnet", aldrig "udgivet".
       r.listingOpened ||= {};
       r.listingOpened[pf] = Date.now();
       persistResult(r);
+      if (res?.stop) break; // "Tilbage til appen" springer de resterende salgssider over
     }
   } catch (e) {
     toast((e && e.message) || 'Salgssiden kunne ikke åbnes');
@@ -2286,6 +2394,17 @@ function viewSettings() {
         'Hurtigt salg lægger prisen under prislejet, God tid lægger den over.'),
       field('Fragt', h('select', { id: 's-shipping', onchange: bind(settings, 'shipping') },
         Object.entries(SHIPPING).map(([k, s]) => h('option', { value: k, selected: settings.shipping === k }, s)))),
+      h('div', { class: 'field' }, h('span', { class: 'field-label' }, 'Salgssider'),
+        h('p', { class: 'hint' }, 'Log ind én gang. Appen husker ikke din adgangskode; salgssiden husker dit login.'),
+        Object.entries(PLATFORMS).filter(([k]) => window.Publishers?.SITES?.[k]).map(([k, d]) => {
+          const st = LS.get('sr.marketLogin', {})?.[k];
+          return h('div', { class: 'row', style: 'align-items:center;gap:10px' },
+            h('div', { style: 'flex:1;display:flex;flex-direction:column;gap:2px' },
+              h('strong', {}, d.name),
+              h('span', { class: 'hint' }, window.MarketLogin.formatStatus(st))),
+            h('button', { class: 'btn quiet small', id: `btn-mlogin-${k}`, onclick: () => marketLogin(k) },
+              st ? 'Log ind igen' : 'Log ind'));
+        })),
       h('div', { class: 'field' }, h('span', { class: 'field-label' }, 'Lav annoncer til'),
         Object.entries(PLATFORMS).map(([k, d]) => h('label', { class: 'check' },
           h('input', { type: 'checkbox', checked: settings.platforms[k], onchange: bind(settings.platforms, k) }), d.name))),

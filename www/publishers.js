@@ -117,8 +117,92 @@
         }
         mark('cat', !!pick, pick ? `Kategori: ${pick.textContent.trim()}` : 'Vælg kategori selv');
       }
+      await dbaAttrs();
+      dbaBanner();
+      // Felterne for farve, mærke m.m. kommer først, når kategorien er valgt (evt. af brugeren). Hold øje i 10 min.
+      const loop = window.__saLoop = Date.now(); // "Udfyld igen" starter en ny løkke; den gamle stopper så
+      while (window.__saLoop === loop &&Date.now() - loop < 600000 && /\/recommerce\/create/.test(location.pathname)) {
+        await sleep(2000);
+        if (await dbaAttrs()) dbaBanner();
+      }
+    }
+    function dbaBanner() {
       const err = (document.body.innerText.match(/Du skal rette[^\n]*/) || [''])[0];
       banner(err ? err.replace('før du kan fortsætte', '– ret det, og tryk derefter Fortsæt og Udgiv') : 'Alt er udfyldt. Tryk Fortsæt og derefter Udgiv.');
+    }
+    const labelOf = (el) => (el.labels && el.labels[0] && el.labels[0].innerText.trim()) || (el.getRootNode().host && el.getRootNode().host.getAttribute('label')) || '';
+    const deepField = (sel, re) => deepAll(sel).find((e) => re.test(labelOf(e)));
+    // DBA's farvenavne; engelske navne fra AI'en oversættes.
+    const COLOURS = { black: 'sort', white: 'hvid', grey: 'grå', gray: 'grå', blue: 'blå', navy: 'blå', red: 'rød', green: 'grøn', brown: 'brun', pink: 'lyserød', purple: 'lilla', yellow: 'gul', silver: 'sølv', gold: 'guld', multi: 'multifarvet' };
+    // Produkttype -> DBA's produktkategori (første regel, der passer).
+    const PRODUCT = [
+      [/hætte|hoodie|sweat|strik|pullover|cardigan|sweater/, /sweat|strik/], [/jakke|frakke|parka|vest|overtøj|coat|jacket/, /overtøj/],
+      [/jeans/, /jeans/], [/bukser|shorts|chinos|trousers|pants/, /bukser|shorts/], [/t-?shirt|top|polo|tank/, /t-shirt|top/],
+      [/skjorte|shirt|bluse|blouse/, /skjorte|bluse/], [/kjole|dress/, /kjole/], [/nederdel|skirt/, /nederdel/],
+      [/hue|hat|kasket|cap|tørklæde|halstørklæde|handske|scarf|glove/, /hatte|tørklæde|handske/], [/undertøj|boxer|trusse|bh|bra/, /undertøj/],
+      [/jakkesæt|suit/, /jakkesæt/],
+    ];
+    function pickSelect(re, wanted) {
+      const sel = deepField('select', re);
+      if (!sel || sel.value || !wanted) return null;
+      const opt = [...sel.options].find((o) => o.value && wanted.test(o.text.trim()));
+      return opt && setVal(sel, opt.value) ? opt.text.trim() : null;
+    }
+    // Comboboks (mærke, størrelse): skriv teksten, og vælg DBA's eget forslag. Fritekst afvises af DBA.
+    async function pickCombo(re, tries) {
+      const input = deepField('input', re);
+      const host = input && input.getRootNode().host;
+      const cb = host && host.closest && host.closest('w-combobox') || deepAll('w-combobox').find((w) => re.test(w.getAttribute('label') || ''));
+      if (!input || !cb || (input.value && !cb.hasAttribute('invalid'))) return null;
+      const setter = Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value').set;
+      for (const text of tries.filter(Boolean)) {
+        input.focus();
+        setter.call(input, '');
+        input.dispatchEvent(new InputEvent('input', { bubbles: true, composed: true, inputType: 'deleteContentBackward' }));
+        for (const ch of text) {
+          setter.call(input, input.value + ch);
+          input.dispatchEvent(new InputEvent('input', { bubbles: true, composed: true, inputType: 'insertText', data: ch }));
+          await sleep(80);
+        }
+        await sleep(1500);
+        const want = text.toLowerCase();
+        const opts = [...(cb.shadowRoot ? cb.shadowRoot.querySelectorAll('[role="option"]') : [])];
+        const hit = opts.find((o) => o.innerText.trim().toLowerCase() === want) || opts.find((o) => o.innerText.trim().toLowerCase().startsWith(want));
+        if (hit) { hit.dispatchEvent(new MouseEvent('mousedown', { bubbles: true, composed: true })); hit.click(); await sleep(500); return hit.innerText.trim(); }
+      }
+      setter.call(input, '');
+      input.dispatchEvent(new InputEvent('input', { bubbles: true, composed: true, inputType: 'deleteContentBackward' }));
+      return null;
+    }
+    // Udfylder kategoriafhængige felter én gang hver. Giver true, hvis noget nyt blev udfyldt.
+    async function dbaAttrs() {
+      let changed = false;
+      const type = String(d.productType || '').toLowerCase();
+      if (!S.done.prod) {
+        const rule = PRODUCT.find(([re]) => re.test(type));
+        const got = rule && pickSelect(/^Produktkategori/, rule[1]);
+        if (got) { mark('prod', true, `Produktkategori: ${got}`); changed = true; }
+      }
+      if (!S.done.colour && d.colour) {
+        const c = String(d.colour).toLowerCase().split(/[ ,/]+/)[0];
+        const da = COLOURS[c] || c;
+        const got = pickSelect(/^Farve/, new RegExp('^' + da.replace(/[.*+?^${}()|[\]\\]/g, '\\$&') + '$', 'i'));
+        if (got) { mark('colour', true, `Farve: ${got}`); changed = true; }
+      }
+      if (!S.done.brand && d.brand && deepField('input', /^Mærke/)) {
+        const b = String(d.brand).trim();
+        const got = await pickCombo(/^Mærke/, [b, /^ea7$/i.test(b) ? 'Emporio Armani' : '', /ea7|emporio/i.test(b) ? 'Armani' : '']);
+        mark('brand', !!got, got ? `Mærke: ${got}` : `Vælg mærke selv (${b} findes ikke i DBA's liste)`);
+        S.done.brand = true; // prøv kun én gang, så brugerens eget valg ikke overskrives
+        changed = true;
+      }
+      if (!S.done.size && d.size && deepField('input', /^Størrelse/)) {
+        const got = await pickCombo(/^Størrelse/, [String(d.size).trim().toUpperCase()]);
+        mark('size', !!got, got ? `Størrelse: ${got}` : 'Vælg størrelse selv');
+        S.done.size = true;
+        changed = true;
+      }
+      return changed;
     }
 
     /* ---------------- GulogGratis ---------------- */
