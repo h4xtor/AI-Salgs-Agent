@@ -135,6 +135,24 @@ test('priser brugeren selv har set på Facebook kan indgå som manuelle fund', a
   assert.equal(r.sources.facebook.ok, true);
 });
 
+test('bot-væg (DataDome) stopper adapteren og beder om en manuel pris', async () => {
+  const r = await page.evaluate(async () => SiteAdapters.runSearch({
+    adapters: [{
+      id: 'vinted', name: 'Vinted', method: 'json',
+      searchUrl: () => 'https://www.vinted.dk/catalog?search_text=nike',
+      parse: () => [{ titel: 'x', pris: 1 }], deepLink: () => '',
+    }],
+    query: 'nike',
+    fetchPage: async () => ({
+      html: '<html><body><script src="https://ct.captcha-delivery.com/i.js"></script></body></html>',
+      finalUrl: 'https://www.vinted.dk/catalog', title: 'Vinted',
+    }),
+  }));
+  assert.equal(r.items.length, 0);
+  assert.equal(r.sources.vinted.needsManual, true);
+  assert.match(r.sources.vinted.error, /bot-beskyttelse/i);
+});
+
 test('standardlisten har én adapter pr. site og ærlige metoder', async () => {
   const sites = await page.evaluate(() => SiteAdapters.SITES.map((s) => ({ id: s.id, method: s.method, login: s.requiresLogin })));
   assert.deepEqual(sites.map((s) => s.id), ['dba', 'gul', 'tradera', 'vinted', 'facebook', 'sellpy']);

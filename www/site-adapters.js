@@ -313,6 +313,17 @@
     return { ok: false, found: 0, url, error: '', empty: false, cached: false, ms: 0 };
   }
 
+  // Nogle sider svarer ikke med en login-side, men med en bot-væg (fx DataDome).
+  // Vi genkender den og stopper - vi omgår den ikke.
+  const BOT_WALL = /datadome|captcha-delivery|geo\.captcha|cf-challenge|px-captcha/i;
+
+  function botWall(res) {
+    const hay = String((res && res.finalUrl) || '') + ' '
+      + String((res && res.title) || '') + ' '
+      + String((res && res.html) || '').slice(0, 2000);
+    return BOT_WALL.test(hay);
+  }
+
   /**
    * runSearch({ adapters, query, fetchPage, cache, timeoutMs, retries, manual })
    *   adapters: liste af adaptere (standard: SITES)
@@ -376,8 +387,11 @@
           }
         }
         if (!res) throw lastError || new Error('Siden kunne ikke hentes');
-        if (market().looksBlocked(res)) {
-          source.error = adapter.name + ' bad om login eller robot-tjek. Prøv selv siden i browseren.';
+        if (market().looksBlocked(res) || botWall(res)) {
+          source.needsManual = true;
+          source.error = botWall(res)
+            ? adapter.name + ' blokerede automatisk hentning (bot-beskyttelse). Åbn ' + adapter.name + ' selv, og indtast 1-3 priser manuelt.'
+            : adapter.name + ' bad om login eller robot-tjek. Prøv selv siden i browseren.';
           return { adapter, source, items: [] };
         }
         const parsed = adapter.parse(res.html || '', { base: url }) || [];
