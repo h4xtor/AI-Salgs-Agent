@@ -190,7 +190,31 @@
   }
   const modelVariants = (model) => modelPatterns(model).map(String);
 
+  const FIXED_TOILET = /\b(?:toilet(?:tet)?|wc(?:-skål|skål)?)\b/i;
+  const PORTABLE_TOILET = /camping|portable|kemisk|chemical|kompost|compost/i;
+  const TOILET_PART = /\b(?:toiletsæde\w*|toiletbræt\w*|toiletlåg\w*|sæde\w*|cisterne\w*|skylleknap\w*|trykplade\w*|ventil\w*|pakning\w*|reservedel\w*|seat\w*|lid\w*|cistern\w*|tank\w*|valve\w*|flush button\w*|spare parts?)\b/i;
+  const WALL_TOILET = /væghængt|vægmonteret|wall[ -](?:hung|mounted)/i;
+  const FLOOR_TOILET = /gulvstående|gulvmonteret|floor[ -](?:standing|mounted)/i;
+
+  function toiletComparable(ident) {
+    // Limit this to sanitary fixtures. Parts and portable toilets have their own matches.
+    const type = String(ident.typeDa || ident.vare || ident.product || '').trim();
+    if (!FIXED_TOILET.test(type) || PORTABLE_TOILET.test(type) || TOILET_PART.test(type)) return () => true;
+    const wantsWall = WALL_TOILET.test(type);
+    const wantsFloor = FLOOR_TOILET.test(type);
+    return (value) => {
+      const title = String(value || '');
+      // Included parts are fine; parts sold alone or for the named toilet are not.
+      const offered = title.split(/\s+(?:med|inkl\.?|with|including|uden|without)\s+/i)[0];
+      if (!FIXED_TOILET.test(offered) || PORTABLE_TOILET.test(offered) || TOILET_PART.test(offered)) return false;
+      if (wantsWall && (!WALL_TOILET.test(offered) || FLOOR_TOILET.test(offered))) return false;
+      if (wantsFloor && (!FLOOR_TOILET.test(offered) || WALL_TOILET.test(offered))) return false;
+      return true;
+    };
+  }
+
   function makeMatcher(ident, lang) {
+    const matchesFixture = toiletComparable(ident);
     const chair = isChair(ident);
     const brand = fold(ident.maerke || ident.brand).match(/[a-z0-9]+/g) || [];
     const brandName = brand.join('');
@@ -199,14 +223,15 @@
     const matchesBrand = (title) => !brandPattern || brandPattern.test(title);
     const pats = modelPatterns(ident.model);
     if (ident.model) return (title) => {
+      if (!matchesFixture(title)) return false;
       const t = fold(title);
       if ((chair || !/\d/.test(ident.model)) && !matchesBrand(t)) return false;
       if (chair && !fullChair(t, ident.details?.size || ident.size)) return false;
       return pats.some((re) => {
         const match = re.exec(t);
         if (!match) return false;
-      const suffix = t.slice(match.index + match[0].length);
-      return !differentVariant.test(suffix) && !(chair && chairVariant.test(suffix));
+        const suffix = t.slice(match.index + match[0].length);
+        return !differentVariant.test(suffix) && !(chair && chairVariant.test(suffix));
       });
     };
     const base = lang === 'da' ? (ident.searchQueryDa || ident.vare || ident.product) : (ident.searchQuery || ident.product || ident.vare);
@@ -215,6 +240,7 @@
     if (!words.length) return () => false;
     const digitWords = words.filter((w) => /\d/.test(w));
     return (title) => {
+      if (!matchesFixture(title)) return false;
       const t = ' ' + String(title).toLowerCase().replace(/[^a-z0-9æøåäö]+/g, ' ') + ' ';
       if (!digitWords.every((w) => t.includes(' ' + w + ' '))) return false;
       // Mærket skal med, hvis vi kender det; ellers skal de fleste ord passe.
