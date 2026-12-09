@@ -68,4 +68,7 @@ v = O.verify({ model: 'X123', maerke: 'Acme', vare: 'Acme X123', searchQuery: 'A
 const stored = JSON.stringify(v.ocr.byImage);
 ok(!stored.includes('A9988776') && !stored.includes('4D:5E') && stored.includes('Model X123'), 'den gemte tekst pr. billede indeholder ingen private numre: ' + stored);
 ok(typeof O.isPrivate === 'function' && O.isPrivate('Serienummer: ABC123') && O.isPrivate('IMEI 356938035643809') && !O.isPrivate('Lego Serie nr. 21') && !O.isPrivate('Passer til Mac mini') && !O.isPrivate('WD Black SN 850X'), 'isPrivate bruger de samme regler som tekstlæseren');
+v = O.verify({ model: 'A3AX79BV8' }, { lines: L('Model: PC-4040', 'S/N:', 'A3AX79BV8') });
+ok(v.model === 'PC-4040' && !JSON.stringify(v.ocr).includes('A3AX79BV8'), 'et serienummer på den næste OCR-linje gemmes ikke og vælges ikke som model');
+ok(O.evidence([{ text: 'S/N:', img: 0 }, { text: 'AB9876', img: 1 }], 600).includes('AB9876'), 'en linje fra et andet foto bindes ikke til serielabelen');
 console.log(`Resultat: ${pass} bestået, ${fail} fejlet`); process.exit(fail ? 1 : 0);

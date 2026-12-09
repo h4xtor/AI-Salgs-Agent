@@ -24,6 +24,8 @@ Lokal tilstand bruger en fast lokal konto (`a:000…`), så kladder, historik og
 3. **Krydstjek.** Du kan slå billedsøgning til med eller uden et modelnummer. Det første foto sendes først til billedkontrol. Derefter kan den officielle Google Cloud Vision-tjeneste og eBay bruges til søgningen. Matchende tekniske specifikationer kan tilføjes udkastet, når mærke og model er bekræftet, to forskellige sælgere angiver samme strukturerede værdi, og Google genfinder billedet hos en af dem. Stand, tilbehør og størrelse på dit eksemplar kommer fra dine oplysninger eller fotos.
 4. **Pris og udgivelse.** Udkastet viser annoncer med aktuelle udbudspriser. Du logger selv ind hos markedspladsen, kontrollerer udkastet og udgiver. Det er adskilt fra dit Salgsassistent-login.
 
+For stole kræver et automatisk prisforslag mindst tre forskellige annoncer for hele stole i sammenlignelig stand. Prissøgningen sorterer bl.a. reservedele, uforenelige størrelser og tydeligt andre modeller fra. Danske udbudspriser prioriteres, når der er nok. Hvis grundlaget er for lille eller priserne ligger for langt fra hinanden, kan du stadig se annoncerne og vælge din egen pris.
+
 ## Mapper
 - `www/` – selve appen (skærme, prisregning, prissøgning)
 - `android/` – Android-projektet med den lokale AI-motor (Kotlin, LiteRT-LM, Gemma 4)

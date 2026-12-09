@@ -129,7 +129,9 @@ function mockScript({ ident, listing, ebay, dba, mode, downloaded, ocr }) {
   ok(fewStats[0].max === 300 && fewStats[0].q3 <= 300 && fewStats[1].n === 3, 'med 4 priser trækker én ekstrem pris (6.340 kr.) ikke prislejet op: ' + JSON.stringify(fewStats[0]));
   const factRules = await t.page.evaluate(() => ['Serienummer: ABC123', 'S/N A9988776', 'IMEI 356938035643809', 'Adgangskode på bagsiden', 'Lego Serie nr. 21', 'Passer til Mac mini', 'WD Black SN 850X'].map((f) => isPrivateFact(f)));
   ok(JSON.stringify(factRules) === '[true,true,true,true,false,false,false]', 'annoncens fakta bruger samme regler for private numre som tekstlæseren: ' + JSON.stringify(factRules));
-  ok(await t.page.locator('a:has-text("Søg selv på")').count() === 4, 'manuelle søge-links til alle fire platforme');
+  ok(await t.page.locator('a:has-text("Søg selv på")').count() === 6, 'manuelle søge-links til alle seks sider (DBA, GulogGratis, eBay, Tradera, Vinted, Facebook)');
+  ok((await t.page.getByRole('link', {name:'Søg selv på Vinted'}).getAttribute('href')).startsWith('https://www.vinted.dk/catalog?search_text='), 'Vinted åbnes kun via manuelt søgelink');
+  ok((await t.page.getByRole('link', {name:'Søg selv på Facebook'}).getAttribute('href')).startsWith('https://www.facebook.com/marketplace/search/?query='), 'Facebook åbnes kun via manuelt søgelink');
   ok((await t.page.locator('a:has-text("Søg selv på Tradera")').getAttribute('href')).startsWith('https://www.tradera.com/search?q='), 'Tradera-link er manuel bruger-handoff');
   ok((await t.page.locator('a:has-text("Søg selv på GulogGratis")').getAttribute('href')).startsWith('https://www.guloggratis.dk/kategori/q-'), 'GulogGratis-link bruger den verificerede søgesti');
   const c2 = await t.page.evaluate(() => window.__calls[1]);
@@ -431,6 +433,14 @@ function mockScript({ ident, listing, ebay, dba, mode, downloaded, ocr }) {
   await t.page.click('#btn-run');
   await t.page.waitForSelector('#c-visual');
   ok(!(await t.page.isChecked('#c-visual')) && await t.page.evaluate(() => !window.__accountCalls.some((r) => r.path === '/v1/listings/visual')), 'intet foto sendes før samtykke');
+  await t.page.check('#c-visual');
+  await t.page.locator('#btn-reanalyze').click();
+  await t.page.waitForSelector('#c-visual');
+  ok(await t.page.isChecked('#c-visual'), 'samtykke bevares ved genanalyse');
+  await t.page.uncheck('#c-visual');
+  await t.page.locator('#btn-reanalyze').click();
+  await t.page.waitForSelector('#c-visual');
+  ok(!(await t.page.isChecked('#c-visual')), 'tilbagetrukket samtykke bevares ved genanalyse');
   await t.page.check('#c-visual');
   await t.page.click('#btn-confirm');
   await t.page.waitForSelector('#price-input');
