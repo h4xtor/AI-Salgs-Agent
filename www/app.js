@@ -1036,7 +1036,7 @@ function captureConfirmOverrides(ident) {
   const fs = ident.fieldSource || {};
   const details = {};
   for (const key of Object.keys(DETAIL_LABELS)) {
-    if (fs[key] === 'user' && ident.details?.[key]) details[key] = ident.details[key];
+    if (fs[key] === 'user') details[key] = ident.details?.[key] || '';
   }
   const answers = {};
   for (const [q, a] of Object.entries(ident.answers || {})) {
@@ -1044,8 +1044,8 @@ function captureConfirmOverrides(ident) {
   }
   return {
     vare: ident.titleEdited ? ident.vare : null,
-    maerke: fs.brand === 'user' ? ident.maerke : null,
-    model: fs.model === 'user' ? ident.model : null,
+    maerke: fs.brand === 'user' || ident.brandEdited ? ident.maerke : null,
+    model: fs.model === 'user' || ident.modelEdited ? ident.model : null,
     details,
     observedColour: ident.colourEdited ? ident.observedColour : null,
     observedWear: ident.wearEdited ? ident.observedWear : null,
@@ -1057,18 +1057,32 @@ function captureConfirmOverrides(ident) {
   };
 }
 
+function replaceQueryTerm(query, previous, next) {
+  if (!previous) return query;
+  const pattern = previous.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+  const word = new RegExp('(^|[^\\p{L}\\p{N}])' + pattern + '(?![\\p{L}\\p{N}])', 'giu');
+  return String(query || '').replace(word, (_, prefix) => prefix + next).replace(/\s+/g, ' ').trim();
+}
+
 function applyConfirmOverrides(ident, ov) {
   if (!ov || !ident) return ident;
   ident.fieldSource ||= {};
+  for (const key of ['searchQuery', 'searchQueryDa']) {
+    if (ov.customSearch?.[key] != null) continue;
+    if (ov.maerke !== null) ident[key] = replaceQueryTerm(ident[key], ident.maerke, ov.maerke);
+    if (ov.model !== null) ident[key] = replaceQueryTerm(ident[key], ident.model, ov.model);
+  }
   if (ov.vare !== null) { ident.vare = ov.vare; ident.titleEdited = true; }
   if (ov.maerke !== null) {
     ident.maerke = ov.maerke;
+    ident.brandEdited = true;
     ident.fieldSource.brand = ov.maerke ? 'user' : 'none';
     ident.brandConflict = null;
     ident.detailConflicts = (ident.detailConflicts || []).filter((k) => k !== 'brand');
   }
   if (ov.model !== null) {
     ident.model = ov.model;
+    ident.modelEdited = true;
     ident.fieldSource.model = ov.model ? 'user' : 'none';
     ident.modelUnverified = false;
     ident.lowResolutionLabel = false;
@@ -1756,6 +1770,7 @@ function modelField(ident, hint, updateQueries) {
       updateQueries(prev, next);
       if (next !== prev) ident.webSpecs = [];
       ident.model = next;
+      ident.modelEdited = true;
       ident.fieldSource ||= {};
       ident.fieldSource.model = next ? 'user' : 'none';
       prev = next;
@@ -1769,12 +1784,9 @@ function viewConfirm() {
   if (!ident) return viewHome();
   const queries = { searchQuery: 'c-query', searchQueryDa: 'c-query-da' };
   const updateQueries = (prev, next) => {
-    if (!prev) return;
-    const pattern = prev.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
-    const word = new RegExp('(^|[^\\p{L}\\p{N}])' + pattern + '(?![\\p{L}\\p{N}])', 'giu');
     for (const [key, id] of Object.entries(queries)) {
       if (ident.customSearch?.[key]) continue;
-      ident[key] = String(ident[key] || '').replace(word, (_, prefix) => prefix + next).replace(/\s+/g, ' ').trim();
+      ident[key] = replaceQueryTerm(ident[key], prev, next);
       $('#' + id).value = ident[key];
     }
   };
@@ -1786,7 +1798,11 @@ function viewConfirm() {
       if (key === 'vare') ident.titleEdited = true;
       if (key === 'observedColour') ident.colourEdited = true;
       if (key === 'observedWear') ident.wearEdited = true;
-      if (key === 'maerke') { ident.fieldSource ||= {}; ident.fieldSource.brand = e.target.value.trim() ? 'user' : 'none'; }
+      if (key === 'maerke') {
+        ident.brandEdited = true;
+        ident.fieldSource ||= {};
+        ident.fieldSource.brand = e.target.value.trim() ? 'user' : 'none';
+      }
       if (queries[key]) { ident.customSearch ||= {}; ident.customSearch[key] = true; }
     } }),
     extra || null,
