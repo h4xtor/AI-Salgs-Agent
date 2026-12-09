@@ -286,7 +286,10 @@
       const valueLines = new Set(factLabels(rows).map((label) => label.valueIndex));
       rows.forEach((l, i) => {
         const t = lineText(l);
-        if (valueLines.has(i) || /[A-Za-z0-9ÆØÅæøå]{2}/.test(t)) out.push({ text: t, conf: Number(l.conf) || 0, img: idx, box: l.box || null });
+        // Bevar fx den korte "S/N:"-linje, så næste linje kan genkendes som privat.
+        if (valueLines.has(i) || PRIVATE_LABEL.test(t) || /[A-Za-z0-9ÆØÅæøå]{2}/.test(t)) {
+          out.push({ text: t, conf: Number(l.conf) || 0, img: idx, box: l.box || null });
+        }
       });
     });
     return out;

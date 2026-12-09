@@ -248,12 +248,16 @@
     const digitWords = words.filter((w) => /\d/.test(w));
     const model = fold(ident.model).trim();
     const shortModel = /^[a-z0-9]$/.test(model) ? model : '';
-    const productWords = words.filter((word) => !brand.includes(word) && !/\d/.test(word));
+    const productWords = shortModel ? (fold([base, ident.product, ident.vare, ident.typeDa].filter(Boolean).join(' ')).match(/[a-z]+/g) || [])
+      .filter((word) => word.length >= 3 && !brand.includes(word) && !GENERIC.has(word) && !DESCRIPTOR.test(word)) : [];
     return (title) => {
       if (!matchesFixture(title)) return false;
       const t = ' ' + String(title).toLowerCase().replace(/[^a-z0-9æøåäö]+/g, ' ') + ' ';
       if (!digitWords.every((w) => t.includes(' ' + w + ' '))) return false;
-      if (shortModel && (!t.includes(` ${shortModel} `) || !productWords.some((word) => t.includes(` ${word} `)))) return false;
+      if (shortModel) {
+        const titleWords = ` ${fold(title).replace(/[^a-z0-9]+/g, ' ')} `;
+        if (!titleWords.includes(` ${shortModel} `) || !productWords.some((word) => titleWords.includes(` ${word} `))) return false;
+      }
       // Mærket skal med, hvis vi kender det; ellers skal de fleste ord passe.
       if (!matchesBrand(fold(title)) || (chair && !fullChair(fold(title), ident.details?.size || ident.size))) return false;
       const hits = words.filter((w) => t.includes(w)).length;

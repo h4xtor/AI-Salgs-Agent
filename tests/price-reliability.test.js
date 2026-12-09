@@ -49,6 +49,9 @@ test('one-character models keep the exact token and fall back to product and bra
   assert.equal(matches('Apple iPhone X 64 GB'), true);
   assert.equal(matches('Apple iPhone XS 64 GB'), false);
   assert.equal(matches('Apple Watch X 64 GB'), false);
+  const generated = market.makeMatcher({ maerke: 'Apple', model: 'X', searchQuery: 'Apple X', product: 'iPhone X' }, 'en');
+  assert.equal(generated('Apple iPhone X 64 GB'), true);
+  assert.equal(generated('Apple Watch X 64 GB'), false);
 });
 
 test('price parser handles actual amounts and rejects installments and ambiguous currency', () => {

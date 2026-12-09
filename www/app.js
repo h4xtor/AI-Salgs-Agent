@@ -1492,6 +1492,12 @@ function applyLabelEvidence(ident, ocr) {
   ident.ocrUnavailable = !ocr;
   ident.typeDa = withoutIdentity(ident.typeDa || ident.vare, ident.model, ident.modelCorrectedFrom, ident.modelRejected, ident.maerke) ||
     DANISH_TYPES[ident.itemType] || 'Vare';
+  if (ident.modelRejected) {
+    const rejected = ident.modelRejected;
+    ident.labelText = replaceQueryTerm(ident.labelText, rejected, '');
+    ident.data = ident.data.filter((fact) => replaceQueryTerm(fact, rejected, '') === fact);
+    delete ident.modelRejected;
+  }
   ident.details = { ...label.values, ...seller.values };
   ident.detailConflicts = label.conflicts.filter(key => !seller.values[key]);
   ident.detailConflictOptions = Object.fromEntries(ident.detailConflicts.map(key => [key, choices[key] || []]).filter(([, opts]) => opts.length));

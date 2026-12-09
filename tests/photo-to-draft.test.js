@@ -239,10 +239,11 @@ test('a corrected model or known serial cannot survive after it is removed from 
   for (const scenario of [
     { model: 'N14-8Z', line: 'Model: N14-82', expectedValue: 'N14-82' },
     { model: '9C4JK01', line: 'S/N: 9C4JK01', expectedValue: '' },
+    { model: '8H7JK02', line: 'S/N:', next: ['8H7JK02'], expectedValue: '' },
   ]) {
     const ident = { ...words.laptop, product_type_da: '', model: scenario.model,
-      product_da: 'Northstar ' + scenario.model + ' bærbar computer' };
-    const page = await session(t, { ident, ocr: [asLabels('Brand: Northstar', scenario.line)] });
+      product_da: 'Northstar ' + scenario.model + ' bærbar computer', label_text: scenario.next?.join(' ') || '' };
+    const page = await session(t, { ident, ocr: [asLabels('Brand: Northstar', scenario.line, ...(scenario.next || []))] });
     await page.locator('#file-camera').setInputFiles(await photo('old-vision-reply'));
     await page.locator('.shot').waitFor();
     assert.equal(await run(page), true);
@@ -251,7 +252,8 @@ test('a corrected model or known serial cannot survive after it is removed from 
     await page.locator('#btn-confirm').click();
     const draft = await listing(page);
     assert.match(draft.title, /bærbar computer Northstar/i);
-    assert.doesNotMatch(draft.title + draft.desc, /N14-82|N14-8Z|9C4JK01/);
+    assert.doesNotMatch(draft.title + draft.desc, /N14-82|N14-8Z|9C4JK01|8H7JK02/);
+    if (!scenario.expectedValue) assert.doesNotMatch(await page.evaluate(() => JSON.stringify(state.result.ident)), new RegExp(scenario.model));
   }
 });
 
