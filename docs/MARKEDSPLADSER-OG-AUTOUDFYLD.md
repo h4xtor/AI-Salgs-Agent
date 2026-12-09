@@ -20,6 +20,6 @@ Ved testen kunne de fleste af de afprøvede markedspladser efterlade hovedkatego
 - Behold skiltet efter autoudfyld. Vis pr. markedsplads, hvad der faktisk er udfyldt, hvor mange billeder der er kommet med, og hvad brugeren mangler at gøre. Bekræft først status for en udgivelse, når markedspladsen har bekræftet den.
 - **Luk** øverst i markedspladsvisningen skal føre tilbage til annoncekladden i appen, også når brugeren har trykket **Udgiv**. I et flow med flere markedspladser er **Gå til næste markedsplads** en særskilt handling øverst til højre. Kun den handling åbner næste markedsplads.
 
-## Hvornår er det klar til Test?
+## Accepttest på telefonen
 
 Gennemgå det rigtige annonceflow på en fysisk Android-telefon for hver markedsplads, der understøtter autoudfyld. Start med brugerens valg af markedspladser, og kontrollér både et gyldigt login og et udløbet login. Brug en kladde med mindst to billeder, og kontrollér den viste hovedkategori, de krævede felter og at begge billeder er med. Kontrollér også GulogGratis-popup, skiltet efter autoudfyld og hver af handlingerne **Luk** og **Gå til næste markedsplads**. Notér resultatet pr. markedsplads og hvilke trin, der stadig kræver brugerens hjælp.
