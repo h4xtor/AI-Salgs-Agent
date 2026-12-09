@@ -868,7 +868,7 @@ function viewHome() {
         h('img', { src: p.thumb, alt: `Billede ${i + 1}` }),
         h('button', { 'aria-label': `Fjern billede ${i + 1}`, onclick: () => { state.photos.splice(i, 1); saveDraft(); render(); } }, '×'))),
       state.photos.length < 4 ? h('button', { class: 'shot-add', onclick: () => $('#file-camera').click() }, h('span', {}, icon('plus'), h('br'), 'Tag flere')) : null);
-    body.append(...[shots,
+    body.append(shots,
       h('div', { class: 'row' },
         h('button', { class: 'btn quiet small', onclick: () => $('#file-gallery').click() }, icon('image'), 'Galleri')),
       h('div', { class: 'field' },
