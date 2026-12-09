@@ -1271,7 +1271,8 @@ async function localAsk({ system, images, prompt, maxTokens, temperature }) {
 }
 
 const CONDITION_DA = { new: 'ny', 'like new': 'som ny', used: 'brugt', worn: 'slidt', broken: 'defekt' };
-const PRIVATE_FACT = /serial|s\/n|\bsn\b|mac\b|imei|password|adgangskode/i;
+const PRIVATE_WORDS = /password|passcode|adgangskode|kodeord|pin-?kode/i;
+const isPrivateFact = (fact) => PRIVATE_WORDS.test(fact) || window.Ocr.isPrivate(fact);
 
 // Redder felterne ud af et svar, der er klippet over eller ikke er gyldig JSON.
 function salvageJson(text) {
@@ -1411,7 +1412,7 @@ function normalizeIdent(j, product) {
       return val ? (label ? `${label}: ${val}` : String(val)) : '';
     }).filter(Boolean);
   const facts = [...attrFacts, ...(Array.isArray(j.facts) ? j.facts : []).map(String), j.condition_notes ? `Synligt slid: ${j.condition_notes}` : '']
-    .filter((f) => f && !PRIVATE_FACT.test(f));
+    .filter((f) => f && !isPrivateFact(f));
   const model = String(j.model || '').trim();
   const searchEn = String(j.search_en || j.search_query || [j.brand, model].filter(Boolean).join(' ') || product).trim();
   const vare = String(j.product_da || product || model).trim();
@@ -1547,10 +1548,11 @@ function listingNotes(ident, draft) {
 
 function groundedFacts(ident) {
   const facts = draftDetails(ident);
-  if (ident.observedColour && !PRIVATE_FACT.test(ident.observedColour)) facts.push('Farve på billederne: ' + ident.observedColour);
-  if (ident.observedWear && !/(?:virker|funktion|testet|garanti|medfølger|works?|tested|guarantee|included)/i.test(ident.observedWear) &&
-      !PRIVATE_FACT.test(ident.observedWear)) facts.push('Synligt på billederne: ' + ident.observedWear);
-  return [...new Set([...facts, ...answeredFacts(ident)])];
+  if (ident.observedColour) facts.push('Farve på billederne: ' + ident.observedColour);
+  if (ident.observedWear && !/(?:virker|funktion|testet|garanti|medfølger|works?|tested|guarantee|included)/i.test(ident.observedWear)) {
+    facts.push('Synligt på billederne: ' + ident.observedWear);
+  }
+  return [...new Set([...facts, ...answeredFacts(ident)].filter((fact) => !isPrivateFact(fact)))];
 }
 
 function danishTitle(ident) {
