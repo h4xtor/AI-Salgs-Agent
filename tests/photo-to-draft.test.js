@@ -607,3 +607,56 @@ test('swipe navigation: right swipe goes back; vertical and field swipes are ign
   assert.equal(await page.locator('#btn-run').count(), 1);
   assert.equal(await page.locator('.shot').count(), 1);
 });
+
+test('confirm: add photo and re-analyze preserves manual edits, stand and notes', async t => {
+  if (baseline) return;
+  const page = await session(t, { ident: { ...words.laptop, model: 'N14-80' }, ocr: [[], laptopLines] });
+  await page.locator('#file-camera').setInputFiles(await photo('overview'));
+  await page.locator('.shot').waitFor();
+  assert.equal(await run(page), true);
+  // Ret mærke, farve, stand og noter før nærfoto tilføjes og analysen køres igen.
+  await page.locator('#c-brand').fill('Lenovo');
+  await page.locator('#c-colour').fill('Antracit');
+  await page.locator('#c-stand').selectOption('Som ny');
+  await page.locator('#c-notes').fill('Original kasse medfølger.');
+  await page.locator('#file-gallery').setInputFiles(await photo('label', { label: 'MODEL N14-82' }));
+  await page.waitForFunction(() => document.querySelectorAll('.shot').length === 2);
+  await page.locator('#btn-reanalyze').click();
+  await page.locator('#btn-confirm').waitFor({ timeout: 10000 });
+  assert.equal(await page.inputValue('#c-brand'), 'Lenovo');
+  assert.equal(await page.inputValue('#c-colour'), 'Antracit');
+  assert.equal(await page.inputValue('#c-stand'), 'Som ny');
+  assert.equal(await page.inputValue('#c-notes'), 'Original kasse medfølger.');
+  assert.equal(await page.inputValue('#c-model'), 'N14-82');
+  await page.locator('#btn-confirm').click();
+  const draft = await listing(page);
+  assert.match(draft.title, /Lenovo N14-82/);
+  assert.match(draft.desc, /Original kasse medfølger/);
+  assert.match(draft.desc, /Farve på billederne: Antracit/);
+  assert.match(draft.desc, /Stand: Som ny/);
+  assert.match(await page.locator('#price-source').innerText(), /Prisgrundlag:.*eBay/);
+});
+
+test('confirm: conflicting OCR values offer one-tap choices and noprice guide leads forward', async t => {
+  if (baseline) return;
+  const page = await session(t, {
+    ident: { ...words.laptop, model: 'N14-82' },
+    ocr: [asLabels('Model: N14-82', 'Storage: 256 GB'), asLabels('Model: N14-84', 'Storage: 512 GB')],
+    ebay: '<html></html>',
+  });
+  await page.locator('#file-gallery').setInputFiles([await photo('p1'), await photo('p2')]);
+  await page.waitForFunction(() => document.querySelectorAll('.shot').length === 2);
+  assert.equal(await run(page), true);
+  await page.locator('#model-warn .choice-chip', { hasText: 'N14-82' }).click();
+  assert.equal(await page.inputValue('#c-model'), 'N14-82');
+  await page.locator('.choice-chip', { hasText: '512 GB' }).click();
+  assert.equal(await page.inputValue('#c-storage'), '512 GB');
+  await page.locator('#btn-confirm').click();
+  await page.locator('#noprice-guide').waitFor();
+  assert.match(await page.locator('#panel-price-warn').innerText(), /Skriv en pris/);
+  await page.locator('#btn-focus-price').click();
+  await page.locator('#price-input').fill('1200');
+  assert.equal(await page.locator('#panel-price-warn').isVisible(), false);
+  await page.locator('#btn-open-manual-comp').click();
+  assert.equal(await page.locator('#manual-comp').evaluate((el) => el.open), true);
+});
