@@ -3,6 +3,7 @@ import { corroboratedSpecs, matchingWebListings } from './product-evidence.mjs';
 
 const fold = (s) => String(s ?? '').normalize('NFKD').replace(/\p{M}/gu, '').toLowerCase();
 const words = (s) => fold(s).match(/[a-z0-9]+/g) ?? [];
+const brandWords = (s) => words(fold(s).replace(/\bsecret[ .-]+lab\b/g, 'secretlab'));
 const typeWords = {
   shoes: /\b(schuhe|sneaker\w*|shoes|trainers|boots|stiefel|sko|stovler)\b/,
   clothing: /\b(jacke\w*|jackets?|shirts?|hemden|hemd|hosen?|pullover|sweater\w*|hoodie\w*|kleid\w*|dress\w*|kjole\w*|jakke\w*|bluse\w*|trøje\w*|jeans|hose|mantel|coat\w*)\b/,
@@ -32,6 +33,8 @@ export function listingComparables(items, { brand, model, itemType, variant, pro
   const seen = new Set();
   const matches = [];
   const expectedHosts = sandbox ? ['www.sandbox.ebay.com', 'www.sandbox.ebay.de'] : ['www.ebay.de'];
+  const requiredBrand = brandWords(brand);
+  const maxMatches = itemType === 'furniture' && mode === 'text' ? 40 : 12;
   const wantedColors = colors.filter((color) => color.test(fold(variant)));
   for (const item of items ?? []) {
     const id = /^v1\|(\d{9,15})\|0$/.exec(item?.itemId)?.[1];
@@ -45,7 +48,7 @@ export function listingComparables(items, { brand, model, itemType, variant, pro
         !title || title.length > 160 || !price || item.price.currency !== 'EUR' || !stand ||
         !Array.isArray(item.buyingOptions) || !item.buyingOptions.includes('FIXED_PRICE') || item.buyingOptions.includes('AUCTION') || accessories.test(normalized) ||
         (item.itemEndDate && (!Number.isFinite(Date.parse(item.itemEndDate)) || Date.parse(item.itemEndDate) <= now.getTime()))) continue;
-    if (brand && !words(brand).every((word) => words(title).includes(word))) continue;
+    if (!requiredBrand.every((word) => brandWords(title).includes(word))) continue;
     if (wantedColors.length && colors.some((color) => !wantedColors.includes(color) && color.test(normalized)) &&
         !wantedColors.some((color) => color.test(normalized))) continue;
     if (size) {
@@ -61,7 +64,7 @@ export function listingComparables(items, { brand, model, itemType, variant, pro
     matches.push({ id, titel: title, kilde: sandbox ? 'eBay Sandbox' : 'eBay DE', pris: price, valuta: 'EUR', type: 'udbudt', stand,
       url: url.origin + '/itm/' + id, checkedAt, listedAt: Number.isFinite(Date.parse(item.itemCreationDate)) ? item.itemCreationDate : null,
       match: model ? 'model' : mode === 'visual' ? 'visual' : 'similar', sandbox });
-    if (matches.length === 12) break;
+    if (matches.length === maxMatches) break;
   }
   return matches;
 }
@@ -128,7 +131,8 @@ export function createListingProviders({ ebayId, ebaySecret, ebayEnvironment, mo
       url.searchParams.set('limit', '40');
       url.searchParams.set('filter', 'buyingOptions:{FIXED_PRICE}');
       if (!image) {
-        const keyword = input.model ? [input.brand, input.model].filter(Boolean).join(' ') : input.query;
+        const modelQuery = [input.brand, input.model].filter(Boolean).join(' ');
+        const keyword = input.itemType === 'furniture' && input.query ? input.query : input.model ? modelQuery : input.query;
         if (keyword.trim().length < 2) return [];
         url.searchParams.set('q', keyword.trim().slice(0, 100));
       }
