@@ -1908,6 +1908,10 @@ function viewResult() {
     ['GulogGratis', 'https://www.guloggratis.dk/kategori/q-' + encodeURIComponent(manualQueryDa), manualQueryDa],
     ['eBay', 'https://www.ebay.com/sch/i.html?_nkw=' + encodeURIComponent(manualQuery), manualQuery],
     ['Tradera', 'https://www.tradera.com/search?q=' + encodeURIComponent(manualQuery), manualQuery],
+    // Vinted og Facebook har ingen åben søge-API. Brugeren søger selv i den
+    // session, de allerede er logget ind med, og indtaster prisen nedenfor.
+    ['Vinted', 'https://www.vinted.dk/catalog?search_text=' + encodeURIComponent(manualQueryDa), manualQueryDa],
+    ['Facebook', 'https://www.facebook.com/marketplace/search/?query=' + encodeURIComponent(manualQueryDa), manualQueryDa],
   ].filter(([, , q]) => q);
   if (manualLinks.length) out.push(h('div', { class: 'row', style: 'flex-wrap:wrap;gap:8px;margin-top:12px' },
     manualLinks.map(([name, href]) => h('a', { class: 'btn quiet small', href, target: '_blank', rel: 'noopener noreferrer' }, `Søg selv på ${name}`))));
