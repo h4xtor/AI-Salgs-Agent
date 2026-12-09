@@ -107,7 +107,7 @@
     ? value.toLowerCase().replace(/\s+/g, ' ')
     : modelKey(value).replace(/,/g, '.');
 
-  const MODEL_LABEL = /(?:^|\s)(?:(model(?:\s*(?:no|nr|number|nummer|code|kode)\.?)?|m\/n|mod\.|type(?:\s*(?:no|nr|number|nummer)\.?)?|typ|e-?nr\.?)|art\.?\s*(?:no|nr)\.?|p\/n|part\s*(?:no|number)\.?|ref\.?)(?:\s*([:#])\s*|\s+|$)(.*)$/i;
+  const MODEL_LABEL = /(?:^|\s)(?:(model(?:\s*(?:navn|no|nr|number|nummer|code|kode)\.?)?|m\/n|mod\.|type(?:\s*(?:no|nr|number|nummer)\.?)?|typ|e-?nr\.?)|art\.?\s*(?:no|nr)\.?|p\/n|part\s*(?:no|number)\.?|varenr\.?|ref\.?)(?:\s*([:#])\s*|\s+|$)(.*)$/i;
   const MODEL_TOKEN = /^[A-Z0-9]+(?:(?:[+._]|\s*[/‐‑‒–—−-]\s*)[A-Z0-9]+)*\+?(?=$|[\s.,()[\]])/i;
   const LOOKS_CODE = (s) => /\d/.test(s) && !/^\d{1,3}$/.test(s) && !/^(19|20)\d\d$/.test(s);
   const NUMBER = String.raw`\d+(?:[.,]\d+)?`;
@@ -117,7 +117,7 @@
   const VOLTAGE = 'm?V|kV|volt';
   const SPEED = 'min[-−]1|min⁻¹|rpm|o/min';
   const MOTOR_RATING = new RegExp(`^(${QUANTITY}(?:${VOLTAGE}))(?:\\s*[⎓~])?\\s+(${QUANTITY}(?:${SPEED}))$`, 'i');
-  const SIZE = /^(?:(?:EU|EUR|UK|US)\s*)?(?:\d{1,3}(?:[.,]\d+)?(?:\s*(?:EU|EUR|UK|US|cm|mm))?|(?:X{0,4}[SL]|M|[2-5]X[SL])(?:\s*\/\s*(?:X{0,4}[SL]|M|[2-5]X[SL]))?|W\s*\d{2}\s*\/?\s*L\s*\d{2})$/i;
+  const SIZE = /^(?:(?:EU|EUR|UK|US)\s*)?(?:\d{1,3}\s*\/\s*\d{1,3}|\d{1,3}(?:[.,]\d+)?(?:\s*(?:EU|EUR|UK|US|cm|mm))?|(?:X{0,4}[SL]|M|[2-5]X[SL])(?:\s*\/\s*(?:X{0,4}[SL]|M|[2-5]X[SL]))?|W\s*\d{2}\s*\/?\s*L\s*\d{2})$/i;
   const FACT_RULES = {
     brand: [/^(?:brand(?:\s+name)?|m[æa]rke|fabrikat)(?:\s*[:#]\s*|$)(.*)$/i, /^(?=.{1,60}$)(?=.*\p{L})[\p{L}\p{N} &.'’+‐‑–-]+$/u],
     size: [/^(?:size|størrelse|str\.?)(?:\s*[:#]\s*|\s+|$)(.*)$/i, SIZE],
@@ -207,7 +207,7 @@
     return found;
   }
 
-  function labelFacts(lines) {
+  function groupFactLabels(lines) {
     const grouped = new Map();
     for (const { field, value } of factLabels(lines)) {
       if (!grouped.has(field)) grouped.set(field, new Map());
@@ -215,6 +215,11 @@
       const key = sameValue(field, value);
       if (!distinct.has(key)) distinct.set(key, value);
     }
+    return grouped;
+  }
+
+  function labelFacts(lines) {
+    const grouped = groupFactLabels(lines);
     const values = {}, conflicts = [];
     for (const field of Object.keys(FACT_RULES)) {
       const distinct = grouped.get(field);
@@ -224,10 +229,26 @@
     return { values, conflicts };
   }
 
+  function labelFactChoices(lines) {
+    const grouped = groupFactLabels(lines);
+    const choices = {};
+    for (const field of Object.keys(FACT_RULES)) {
+      const distinct = grouped.get(field);
+      if (distinct?.size > 1) choices[field] = [...distinct.values()];
+    }
+    return choices;
+  }
+
   function labelScore(lines) {
-    const { values } = labelFacts(lines);
-    const generic = new Set((lines || []).map(lineText).filter((t) => /\d/.test(t) && /[A-Za-z]/.test(t)).map(norm));
-    return (modelLabels(lines).length ? 100 : 0) + Object.keys(values).length * 10 + Math.min(generic.size, 3);
+    const rows = lines || [];
+    const models = modelLabels(rows);
+    const { values } = labelFacts(rows);
+    // Ignorér serienumre/IMEI/MAC i generiske tokens og brug OCR-konfidens som kvalitetsbonus.
+    const generic = new Set(rows.map(publicText).filter((t) => /\d/.test(t) && /[A-Za-z]/.test(t)).map(norm));
+    const modelPts = models.some((m) => m.primary) ? 120 : models.length ? 80 : 0;
+    const confVals = rows.map((l) => Number(l?.conf)).filter((c) => Number.isFinite(c) && c > 0);
+    const avgConf = confVals.length ? confVals.reduce((a, b) => a + b, 0) / confVals.length : 0;
+    return modelPts + Object.keys(values).length * 12 + Math.min(generic.size, 3) * 2 + Math.round(avgConf * 500) / 100;
   }
 
   function flatten(res) {
@@ -243,13 +264,33 @@
     return out;
   }
 
-  /** Kort tekst til AI-prompten: de vigtigste læste linjer, uden dubletter. */
+  /** Kort tekst til AI-prompten: mærkatfakta og modelkoder først, derefter øvrige koder, uden dubletter. */
   function evidence(lines, maxChars) {
     maxChars = maxChars || 1200;
     const seen = new Set();
     let s = '';
-    // Linjer med tal og bogstaver (koder, størrelser) først, derefter resten.
-    const sorted = lines.map(line => ({ ...line, text: publicText(line) })).sort((a, b) => (/\d/.test(b.text) && /[A-Za-z]/.test(b.text)) - (/\d/.test(a.text) && /[A-Za-z]/.test(a.text)));
+    const rows = lines || [];
+    const byImg = new Map();
+    rows.forEach((l, i) => {
+      const img = l?.img ?? 0;
+      if (!byImg.has(img)) byImg.set(img, []);
+      byImg.get(img).push({ ...l, _origIdx: i });
+    });
+    const priority = new Set();
+    for (const imgRows of byImg.values()) {
+      for (const m of modelLabels(imgRows)) {
+        if (imgRows[m.index]) priority.add(imgRows[m.index]._origIdx);
+        if (imgRows[m.valueIndex]) priority.add(imgRows[m.valueIndex]._origIdx);
+      }
+      for (const f of factLabels(imgRows)) {
+        if (imgRows[f.index]) priority.add(imgRows[f.index]._origIdx);
+        if (imgRows[f.valueIndex]) priority.add(imgRows[f.valueIndex]._origIdx);
+      }
+    }
+    const rank = (l, i) => (priority.has(i) ? 2 : /\d/.test(l.text) && /[A-Za-z]/.test(l.text) ? 1 : 0);
+    const sorted = rows
+      .map((line, i) => ({ ...line, text: publicText(line), _rank: rank({ text: publicText(line) }, i) }))
+      .sort((a, b) => b._rank - a._rank);
     for (const l of sorted) {
       const k = norm(l.text);
       if (!k || seen.has(k)) continue;
@@ -317,7 +358,13 @@
     lines.forEach((l) => { byImage[l.img] = (byImage[l.img] ? byImage[l.img] + '\n' : '') + l.text; });
     ident.ocr = { engine: ocr.engine || '', ms: ocr.ms || 0, lineCount: lines.length, text: evidence(lines, 600), byImage, imageCount: ocr.imageCount || 0 };
     const labels = modelLabels(lines);
-    const distinct = new Set(labels.map(({ value }) => modelKey(value)));
+    const distinctMap = new Map();
+    for (const { value } of labels) {
+      const k = modelKey(value);
+      if (!distinctMap.has(k)) distinctMap.set(k, value);
+    }
+    const distinct = new Set(distinctMap.keys());
+    ident.labelModelOptions = [...distinctMap.values()];
     if (ident.model) {
       const r = findCode(ident.model, lines, labels);
       const privateCode = r.status !== 'exact' && lines.some(line => {
@@ -332,7 +379,7 @@
         ident.fieldSource.model = distinct.size > 1 ? 'label-conflict' : ident.model ? 'label-only' : 'none';
         ident.modelUnverified = true;
       } else if (distinct.size > 1 || (labels.length && r.status === 'none')) {
-        ident.labelModelText = labels.find(({ value }) => modelKey(value) !== modelKey(ident.model)).value;
+        ident.labelModelText = labels.find(({ value }) => modelKey(value) !== modelKey(ident.model))?.value || labels[0]?.value || '';
         ident.fieldSource.model = 'label-conflict';
         ident.modelUnverified = true;
       } else if (r.status === 'exact') {
@@ -370,7 +417,7 @@
     return ident;
   }
 
-  const api = { norm, canon, lev, exactBounded, findCode, modelFromLabels, flatten, evidence, labelFacts, labelScore, labelRegion, verify };
+  const api = { norm, canon, lev, exactBounded, findCode, modelFromLabels, flatten, evidence, labelFacts, labelFactChoices, labelScore, labelRegion, verify };
   if (typeof module !== 'undefined' && module.exports) module.exports = api;
   root.Ocr = api;
 })(typeof window !== 'undefined' ? window : globalThis);
