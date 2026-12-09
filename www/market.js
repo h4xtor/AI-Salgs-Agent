@@ -18,7 +18,7 @@
     if (/EUR|€/.test(s)) return 'EUR';
     if (/GBP|£/.test(s)) return 'GBP';
     if (/USD|US \$|\$/.test(s)) return 'USD';
-    return /\bKR\b|,-/.test(s) ? 'DKK' : '';
+    return /(?:\b|\d)KR\b|,-/.test(s) ? 'DKK' : '';
   }
 
   function parseNumber(raw) {
@@ -128,15 +128,21 @@
       if (!a) continue;
       const h = art.querySelector('h4, h2, h3');
       if (!h) continue;
-      const priceEl = [...art.querySelectorAll('p')].find((p) => /\d\s*kr\.?/i.test(p.textContent));
+      const priceEl = [...art.querySelectorAll('p')].find((p) => /^\s*\d[\d.,\s]*kr\b/i.test(p.textContent));
       if (!priceEl) continue;
       const price = parsePrice(priceEl.textContent);
       if (!price) continue;
-      let url = a.getAttribute('href') || '';
-      if (url.startsWith('/')) url = 'https://www.guloggratis.dk' + url;
+      let url;
+      try { url = new URL(a.getAttribute('href'), 'https://www.guloggratis.dk'); } catch { continue; }
+      if (!['https://www.guloggratis.dk', 'https://guloggratis.dk'].includes(url.origin) || url.username || url.password ||
+          !/^\/annonce\/[^/]+(?:\/[^/]+)?\/?$/.test(url.pathname)) continue;
       const titel = h.textContent.replace(/\s+/g, ' ').trim();
       if (!titel) continue;
-      out.push({ kilde: 'GulogGratis', titel, pris: price.value, valuta: price.currency, url: url.replace(/\?.*$/, ''), stand: conditionFromText(titel), listedCondition: advertisedCondition(titel), type: 'udbudt' });
+      const conditionLabel = [...art.querySelectorAll('span, small, p')].find((node) => !node.children.length &&
+        /^(?:(?:let )?brugt(?:,? (?:i )?god stand)?|god, men brugt|(?:næsten )?som ny|slidt|ubrugt|(?:helt )?ny|defekt)$/i.test(node.textContent.trim()));
+      const listedCondition = advertisedCondition(conditionLabel?.textContent || titel);
+      const stand = ['som ny', 'slidt'].includes(listedCondition) ? 'brugt' : listedCondition || 'brugt';
+      out.push({ kilde: 'GulogGratis', titel, pris: price.value, valuta: price.currency, url: url.origin + url.pathname, stand, listedCondition, type: 'udbudt' });
     }
     return out;
   }
@@ -266,14 +272,18 @@
 
   /* Er siden en login- eller robot-side i stedet for søgeresultater? */
   function looksBlocked(res) {
-    const u = String(res.finalUrl || ''), t = String(res.title || '');
-    return /signin\.|\/signin|captcha|splashui|challenge/i.test(u) || /sign in|log ind|captcha|robot|security measure|pardon our interruption/i.test(t);
+    const url = String(res?.finalUrl || '').split(/[?#]/)[0];
+    const title = String(res?.title || '');
+    const htmlStart = String(res?.html || '').slice(0, 2000);
+    return /signin\.|\/(?:signin|login|captcha|splashui|challenge)(?:\/|$)/i.test(url) ||
+      /\bsign in\b|\blog ind\b|captcha|are you a robot|not a robot|robot check|robot-?tjek|verify you are human|security measure|pardon our interruption/i.test(title) ||
+      /captcha-delivery\.com|geo\.captcha|cf-challenge|px-captcha/i.test(`${url} ${htmlStart}`);
   }
 
   function isVehiclePart(ident, comp) {
     if (ident?.itemType !== 'vehicle') return false;
     const title = String(comp?.titel || '');
-    if (/reservedel|for parts|tilbeh[oø]r|del til/i.test(title)) return true;
+    if (/reservedel|for parts|tilbeh[oø]r|\bdel til\b/i.test(title)) return true;
     // Prisgrænsen gælder kun kroner (DKK/SEK/NOK). En pris i USD/EUR/GBP er
     // et langt større beløb og må ikke sorteres fra som reservedel.
     const price = Number(comp?.pris);
@@ -309,7 +319,10 @@
           await new Promise((r) => setTimeout(r, 700));
           res = await fetchPage(url);
         }
-        if (looksBlocked(res)) { sources[key] = { ok: false, url, error: 'Siden bad om login eller robot-tjek' }; return; }
+        if (looksBlocked(res)) {
+          sources[key] = { ok: false, url, error: 'Siden bad om login eller robot-tjek. Åbn søgelinket selv, og tilføj en pris manuelt.' };
+          return;
+        }
         if (/webpage (?:is )?not available|websiden er ikke tilgængelig|^about:blank$/i.test(res.title) ||
             String(res.finalUrl || '').startsWith('chrome-error:')) {
           sources[key] = { ok: false, url, error: 'Søgesiden kunne ikke åbnes' };
@@ -336,7 +349,8 @@
     const seen = new Set();
     const cross = new Map();
     return all.filter((c) => {
-      const k = c.url || c.titel + c.pris;
+      const gulKey = c.kilde === 'GulogGratis' && !c.manual ? comparableKey(c.url) : '';
+      const k = gulKey || c.url || c.titel + c.pris;
       if (seen.has(k)) return false;
       seen.add(k);
       const ck = norm(c.titel) + '|' + c.pris + '|' + c.valuta;
