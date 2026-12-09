@@ -33,6 +33,10 @@ const ok = (c, m) => { if (c) { pass++; console.log('  ✓', m); } else { fail++
   ok(r.sources.ebay.found === 8 && r.sources.ebay.matched === 3 && r.sources.dba.matched === 1, 'kilde-tal: ' + JSON.stringify(r.sources));
   const blocked = await p.evaluate(async (db) => Market.research({ model: 'AT-FS750/48' }, async (u) => u.includes('ebay') ? { html: '<html></html>', finalUrl: 'https://signin.ebay.com/ws/x', title: 'Sign in or Register | eBay' } : { html: db, finalUrl: u, title: 'DBA' }), fx.dba);
   ok(!blocked.sources.ebay.ok && /login/.test(blocked.sources.ebay.error) && blocked.sources.dba.ok, 'login-side genkendes, DBA bruges stadig');
+  const unavailable = await p.evaluate(async () => Market.research({ model: 'AT-FS750/48' },
+    async (u) => ({ html: '<p>net::ERR_NAME_NOT_RESOLVED</p>', finalUrl: u, title: 'Webpage not available' })));
+  ok(Object.values(unavailable.sources).every((source) => !source.ok && /ikke åbnes/.test(source.error)),
+    'Androids netværksfejlside tæller ikke som tomt søgeresultat');
   ok(await p.evaluate(() => Market.searchUrls('Allied Telesis AT-FS750/48').ebay) === 'https://www.ebay.com/sch/i.html?_nkw=Allied%20Telesis%20AT-FS750%2F48&_ipg=120', 'eBay-søgeadresse');
   console.log('[Dubletter]');
   const dbaCard = (id, title, price) => `<article><h2>${title}</h2><span>${price}</span><a href="/recommerce/forsale/item/${id}">x</a></article>`;

@@ -239,10 +239,11 @@ test('a corrected model or known serial cannot survive after it is removed from 
   for (const scenario of [
     { model: 'N14-8Z', line: 'Model: N14-82', expectedValue: 'N14-82' },
     { model: '9C4JK01', line: 'S/N: 9C4JK01', expectedValue: '' },
+    { model: '8H7JK02', line: 'S/N:', next: ['8H7JK02'], expectedValue: '' },
   ]) {
     const ident = { ...words.laptop, product_type_da: '', model: scenario.model,
-      product_da: 'Northstar ' + scenario.model + ' bærbar computer' };
-    const page = await session(t, { ident, ocr: [asLabels('Brand: Northstar', scenario.line)] });
+      product_da: 'Northstar ' + scenario.model + ' bærbar computer', label_text: scenario.next?.join(' ') || '' };
+    const page = await session(t, { ident, ocr: [asLabels('Brand: Northstar', scenario.line, ...(scenario.next || []))] });
     await page.locator('#file-camera').setInputFiles(await photo('old-vision-reply'));
     await page.locator('.shot').waitFor();
     assert.equal(await run(page), true);
@@ -251,7 +252,8 @@ test('a corrected model or known serial cannot survive after it is removed from 
     await page.locator('#btn-confirm').click();
     const draft = await listing(page);
     assert.match(draft.title, /bærbar computer Northstar/i);
-    assert.doesNotMatch(draft.title + draft.desc, /N14-82|N14-8Z|9C4JK01/);
+    assert.doesNotMatch(draft.title + draft.desc, /N14-82|N14-8Z|9C4JK01|8H7JK02/);
+    if (!scenario.expectedValue) assert.doesNotMatch(await page.evaluate(() => JSON.stringify(state.result.ident)), new RegExp(scenario.model));
   }
 });
 
@@ -606,4 +608,86 @@ test('swipe navigation: right swipe goes back; vertical and field swipes are ign
   // Kladden bevares: billederne og "Lav annonce" er der stadig.
   assert.equal(await page.locator('#btn-run').count(), 1);
   assert.equal(await page.locator('.shot').count(), 1);
+});
+
+test('toilet photo flow uses only complete matching fixtures for a price suggestion', async t => {
+  const page = await session(t, {
+    ident: { product: 'FixtureCo WC-1234 floor-standing toilet', product_da: 'FixtureCo WC-1234 gulvstående toilet', product_type_da: 'Gulvstående toilet', item_type: 'other', brand: 'FixtureCo', model: 'WC-1234', attributes: {}, missing: [], confidence: 0.96 },
+    ocr: [asLabels('Brand: FixtureCo', 'Model: WC-1234')],
+    ebay: markets.ebay
+      .replace('Allied Telesis AT-FS750/48-Port 10/100 Mbps WebSmart Switch', 'FixtureCo WC-1234 gulvstående toilet med cisterne')
+      .replace('Allied Telesis AT-FS750/48 48-Port 10/100 Mbps WebSmart Switch - INCL RACK EARS', 'FixtureCo WC-1234 gulvstående toilet med sæde')
+      .replace('Allied Telesis AT-FS750 48 port 10/100TX WebSmart switch with 2 SFP combo ports', 'FixtureCo WC-1234 toiletsæde soft close')
+      .replace('Allied Telesis AT-FS708 8x100 Mb RJ45 Switch', 'FixtureCo WC-1234 væghængt toilet'),
+  });
+  await page.locator('#file-camera').setInputFiles(await photo('toilet-model-label', { label: 'FixtureCo WC-1234' }));
+  await page.locator('.shot').waitFor();
+  if (await run(page)) await page.locator('#btn-confirm').click();
+  const draft = await listing(page);
+  assert.match(draft.title, /Gulvstående toilet.*WC-1234/i);
+  assert.ok(Number(draft.price) > 0);
+  const links = await page.locator('a[href*="/itm/"]').evaluateAll(nodes => nodes.map(n => n.getAttribute('href')));
+  assert.ok(links.some(link => link.includes('/itm/111')) && links.some(link => link.includes('/itm/222')), JSON.stringify(links));
+  assert.ok(!links.some(link => /\/itm\/(333|444)/.test(link)), JSON.stringify(links));
+});
+
+test('confirm: add photo and re-analyze preserves manual edits, stand and notes', async t => {
+  if (baseline) return;
+  const page = await session(t, { ident: { ...words.laptop, model: 'N14-80' }, ocr: [[], laptopLines] });
+  await page.locator('#file-camera').setInputFiles(await photo('overview'));
+  await page.locator('.shot').waitFor();
+  assert.equal(await run(page), true);
+  // Ret mærke, farve, stand og noter før nærfoto tilføjes og analysen køres igen.
+  await page.locator('#c-brand').fill('Lenovo');
+  await page.locator('#c-colour').fill('Antracit');
+  await page.locator('#c-stand').selectOption('Som ny');
+  await page.locator('#c-notes').fill('Original kasse medfølger.');
+  await page.locator('#file-gallery').setInputFiles(await photo('label', { label: 'MODEL N14-82' }));
+  await page.waitForFunction(() => document.querySelectorAll('.shot').length === 2);
+  await page.evaluate(() => {
+    const generate = window.__LOCALAI_MOCK.generate;
+    window.__LOCALAI_MOCK.generate = (payload) => {
+      window.__LOCALAI_MOCK.generate = generate;
+      throw new Error('Temporary model error');
+    };
+  });
+  await page.locator('#btn-reanalyze').click();
+  await page.getByRole('button', { name: 'Prøv igen', exact: true }).click();
+  await page.locator('#btn-confirm').waitFor({ timeout: 10000 });
+  assert.equal(await page.inputValue('#c-brand'), 'Lenovo');
+  assert.equal(await page.inputValue('#c-colour'), 'Antracit');
+  assert.equal(await page.inputValue('#c-stand'), 'Som ny');
+  assert.equal(await page.inputValue('#c-notes'), 'Original kasse medfølger.');
+  assert.equal(await page.inputValue('#c-model'), 'N14-82');
+  await page.locator('#btn-confirm').click();
+  const draft = await listing(page);
+  assert.match(draft.title, /Lenovo N14-82/);
+  assert.match(draft.desc, /Original kasse medfølger/);
+  assert.match(draft.desc, /Farve på billederne: Antracit/);
+  assert.match(draft.desc, /Stand: Som ny/);
+  assert.match(await page.locator('#price-source').innerText(), /Kilder i listen:.*eBay/);
+});
+
+test('confirm: conflicting OCR values offer one-tap choices and noprice guide leads forward', async t => {
+  if (baseline) return;
+  const page = await session(t, {
+    ident: { ...words.laptop, model: 'N14-82' },
+    ocr: [asLabels('Model: N14-82', 'Storage: 256 GB'), asLabels('Model: N14-84', 'Storage: 512 GB')],
+    ebay: '<html></html>',
+  });
+  await page.locator('#file-gallery').setInputFiles([await photo('p1'), await photo('p2')]);
+  await page.waitForFunction(() => document.querySelectorAll('.shot').length === 2);
+  assert.equal(await run(page), true);
+  await page.locator('#model-warn .choice-chip', { hasText: 'N14-82' }).click();
+  assert.equal(await page.inputValue('#c-model'), 'N14-82');
+  await page.locator('.choice-chip', { hasText: '512 GB' }).click();
+  assert.equal(await page.inputValue('#c-storage'), '512 GB');
+  await page.locator('#btn-confirm').click();
+  await page.locator('#noprice-guide').waitFor();
+  assert.match(await page.locator('#panel-price-warn').innerText(), /Skriv en pris/);
+  await page.locator('#btn-focus-price').click();
+  await page.locator('#price-input').fill('1200');
+  assert.equal(await page.locator('#panel-price-warn').isVisible(), false);
+  await page.locator('#btn-open-manual-comp').click();
+  assert.equal(await page.locator('#manual-comp').evaluate((el) => el.open), true);
 });

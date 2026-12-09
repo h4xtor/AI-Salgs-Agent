@@ -12,16 +12,16 @@
   /* ---------- pris ---------- */
   function detectCurrency(t) {
     const s = t.toUpperCase();
-    if (/DKK|\bKR\b|KR\.|,-/.test(s)) return 'DKK';
+    if (/\bDKK\b/.test(s)) return 'DKK';
     if (/SEK/.test(s)) return 'SEK';
     if (/NOK/.test(s)) return 'NOK';
     if (/EUR|€/.test(s)) return 'EUR';
     if (/GBP|£/.test(s)) return 'GBP';
     if (/USD|US \$|\$/.test(s)) return 'USD';
-    return '';
+    return /(?:\b|\d)KR\b|,-/.test(s) ? 'DKK' : '';
   }
 
-  function parseNumber(raw, currency) {
+  function parseNumber(raw) {
     let s = raw.replace(/[\s ]/g, '');
     const lastDot = s.lastIndexOf('.'), lastComma = s.lastIndexOf(',');
     if (lastDot >= 0 && lastComma >= 0) {
@@ -34,7 +34,7 @@
     } else if (lastDot >= 0) {
       const after = s.length - lastDot - 1;
       // "1.200 kr." er tusinder; "20.00" er decimaler
-      if (after === 3 && (currency === 'DKK' || currency === 'SEK' || currency === 'NOK' || s.split('.').length > 2)) s = s.split('.').join('');
+      if (after === 3) s = s.split('.').join('');
     }
     const n = Number(s);
     return Number.isFinite(n) ? n : NaN;
@@ -42,11 +42,12 @@
 
   function parsePrice(text) {
     const t = String(text || '').trim();
-    if (!t || / to |–| - | til /i.test(t)) return null; // prisintervaller springes over
+    if (!t || /\b(?:cad|aud|nzd|hkd|sgd|chf|jpy|pln)\b|[a-z]{1,2}\s*\$/i.test(t.replace(/\bus\s*\$/gi, '$'))) return null;
+    if (/–|\s-\s/.test(t) || /\b(?:from|fra|monthly|monatlich|installments?|afdrag|to|til)\b|\d\s*[-–—]\s*(?:[€£$]\s*)?\d|(?:\b(?:pr|per)\.?\s*|\/\s*)(?:mån(?:ed)?|md|mo(?:nth)?|monat)\b/i.test(t)) return null;
     const m = t.match(/\d[\d.,\s ]*/);
     if (!m) return null;
     const currency = detectCurrency(t);
-    const value = parseNumber(m[0].trim(), currency);
+    const value = parseNumber(m[0].trim());
     if (!(value > 0)) return null;
     return { value, currency: currency || 'DKK' };
   }
@@ -57,6 +58,17 @@
     if (/for parts|not working|defekt|reservedel/.test(s)) return 'defekt';
     if (/brand new|new \(other\)|new with|open box|^new\b|\bny\b|ubrugt|sealed|uåbnet/.test(s)) return 'ny';
     return 'brugt';
+  }
+
+  function advertisedCondition(text) {
+    const title = fold(text);
+    if (/\b(?:som ny|like new|wie neu)\b/.test(title)) return 'som ny';
+    if (/\b(?:slidt|heavily used|poor condition|stark gebraucht)\b/.test(title)) return 'slidt';
+    if (/\b(?:brugt|pre[ -]owned|used|gebraucht|god stand|good condition|guter zustand)\b/.test(title)) return 'brugt';
+    const condition = conditionFromText(text);
+    if (condition !== 'brugt') return condition;
+    if (/\b(?:neu|unbenutzt)\b/.test(title)) return 'ny';
+    return '';
   }
 
   /* ---------- eBay ---------- */
@@ -75,11 +87,11 @@
       const titel = titleEl.textContent.replace(/Opens in a new window or tab/gi, '').replace(/^New Listing/i, '').replace(/\s+/g, ' ').trim();
       if (!titel || /^shop on ebay$/i.test(titel)) continue;
       const price = parsePrice(priceEl.textContent);
-      if (!price) continue;
+      if (!price || /\b(?:\d+\s+(?:bids?|gebote?)|place bid|auction)\b/i.test(c.textContent)) continue;
       const subEl = c.querySelector('.s-card__subtitle, .SECONDARY_INFO');
       let url = href.replace(/\?.*$/, '');
       if (url.startsWith('/')) url = (base || 'https://www.ebay.com') + url;
-      out.push({ kilde: 'eBay', titel, pris: price.value, valuta: price.currency, url, stand: conditionFromText(subEl ? subEl.textContent : ''), type: 'udbudt' });
+      out.push({ kilde: 'eBay', titel, pris: price.value, valuta: price.currency, url, stand: conditionFromText(subEl ? subEl.textContent : ''), listedCondition: subEl?.textContent.trim() ? advertisedCondition(subEl.textContent) : '', type: 'udbudt' });
     }
     return out;
   }
@@ -99,7 +111,7 @@
       let url = a.getAttribute('href') || '';
       if (url.startsWith('/')) url = 'https://www.dba.dk' + url;
       const titel = h.textContent.replace(/\s+/g, ' ').trim();
-      out.push({ kilde: 'DBA', titel, pris: price.value, valuta: 'DKK', url: url.replace(/\?.*$/, ''), stand: conditionFromText(titel), type: 'udbudt' });
+      out.push({ kilde: 'DBA', titel, pris: price.value, valuta: 'DKK', url: url.replace(/\?.*$/, ''), stand: conditionFromText(titel), listedCondition: advertisedCondition(titel), type: 'udbudt' });
     }
     return out;
   }
@@ -116,15 +128,21 @@
       if (!a) continue;
       const h = art.querySelector('h4, h2, h3');
       if (!h) continue;
-      const priceEl = [...art.querySelectorAll('p')].find((p) => /\d\s*kr\.?/i.test(p.textContent));
+      const priceEl = [...art.querySelectorAll('p')].find((p) => /^\s*\d[\d.,\s]*kr\b/i.test(p.textContent));
       if (!priceEl) continue;
       const price = parsePrice(priceEl.textContent);
       if (!price) continue;
-      let url = a.getAttribute('href') || '';
-      if (url.startsWith('/')) url = 'https://www.guloggratis.dk' + url;
+      let url;
+      try { url = new URL(a.getAttribute('href'), 'https://www.guloggratis.dk'); } catch { continue; }
+      if (!['https://www.guloggratis.dk', 'https://guloggratis.dk'].includes(url.origin) || url.username || url.password ||
+          !/^\/annonce\/[^/]+(?:\/[^/]+)?\/?$/.test(url.pathname)) continue;
       const titel = h.textContent.replace(/\s+/g, ' ').trim();
       if (!titel) continue;
-      out.push({ kilde: 'GulogGratis', titel, pris: price.value, valuta: price.currency, url: url.replace(/\?.*$/, ''), stand: conditionFromText(titel), type: 'udbudt' });
+      const conditionLabel = [...art.querySelectorAll('span, small, p')].find((node) => !node.children.length &&
+        /^(?:(?:let )?brugt(?:,? (?:i )?god stand)?|god, men brugt|(?:næsten )?som ny|slidt|ubrugt|(?:helt )?ny|defekt)$/i.test(node.textContent.trim()));
+      const listedCondition = advertisedCondition(conditionLabel?.textContent || titel);
+      const stand = ['som ny', 'slidt'].includes(listedCondition) ? 'brugt' : listedCondition || 'brugt';
+      out.push({ kilde: 'GulogGratis', titel, pris: price.value, valuta: price.currency, url: url.origin + url.pathname, stand, listedCondition, type: 'udbudt' });
     }
     return out;
   }
@@ -132,32 +150,116 @@
   /* ---------- samme vare? ---------- */
   const esc = (x) => x.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
 
-  // "AT-FS750/48" -> mønstre, der også finder "AT FS750 48", "FS750/48", men ikke "FS750/480" eller "FS750/16"
+  const fold = (value) => String(value || '').normalize('NFKD').replace(/\p{M}/gu, '').toLowerCase();
+  const chairType = /\b(?:(?:gamer|gaming)[ -]?(?:stol\w*|chair\w*|stuhl|stuhle)|(?:spille|kontor|skrivebords)stol\w*|(?:office|desk)[ -]chair\w*|(?:buro|dreh)stuhl)\b/;
+  const wholeChair = new RegExp(chairType.source + '|\\b(?:stol(?:en)?|chair|stuhl)\\b');
+  const chairParts = /\b(?:reservedele?|ersatz\w*|replacement\w*|compatible|kompatibel|covers?|overtræk|overtraek|skins?|pads?|nakkepude\w*|lændepude\w*|laendepude\w*|armlæn\w*|armlaen\w*|armrests?|armlehne\w*|casters?|hjul\w*|wheels?|headrests?|footrests?|sæde\w*|saede\w*|pistons?|gaslift\w*|cushions?|pillow\w*|kissen|rollen|bezug\w*|stuhlhussen|tapis|mat(?:te|ter|s)?|originalverpackung|armlehnpolster|fodstøtte|fodstotte|broken|defekt|rep(?:aration|aratur))\b/;
+  const chairVariant = /^[\s.\-/]*(?:nanogen\b)/;
+  const differentVariant = /^[\s.\-/]*(?:\+\s*$|(?:pro|max|ultra|mini|lite|fe|se|plus|mk\s*\d+|gen\s*\d+)\b)/;
+
+  function isChair(ident) {
+    const product = fold([ident.vare, ident.product, ident.typeDa].filter(Boolean).join(' '));
+    return chairType.test(product) || (ident.itemType === 'furniture' && wholeChair.test(product));
+  }
+
+  function chairQuery(ident, lang) {
+    const brand = String(ident.maerke || ident.brand || '').trim();
+    const model = String(ident.model || '').trim();
+    if (!brand || !model || !isChair(ident)) return '';
+    const product = fold([ident.typeDa, ident.vare, ident.product].filter(Boolean).join(' '));
+    const gaming = /gaming|gamer|spillestol/.test(product);
+    const type = lang === 'da' ? (gaming ? 'gamerstol' : 'stol') : lang === 'de' ? (gaming ? 'Gamingstuhl' : 'Stuhl') : (gaming ? 'gaming chair' : 'chair');
+    const brandName = /^secret[ .-]*lab$/i.test(brand) ? 'Secretlab' : brand;
+    return [brandName, model, type].join(' ');
+  }
+
+  function fullChair(title, size) {
+    const bundle = /\b(?:med|with|inkl|including|incl|mit)\b|\+/.exec(title);
+    const main = bundle ? title.slice(0, bundle.index) : title;
+    const listedSize = /\b(?:size|str|storrelse|grosse)\s*[:.]?\s*(small|regular|large|[srml]|xl)\b/.exec(main)?.[1] ||
+      /\b(small|regular|xl)\b/.exec(main)?.[1];
+    const sizeCode = (value) => ({ small: 's', regular: 'r', m: 'r', large: 'l' })[value] || value;
+    return wholeChair.test(main) && !chairParts.test(main) &&
+      !/\b(?:seats?|backrests?|back rest|chair base|stolebase|rygl[aæ]n\w*|sitzfl[aä]che|rucklehne)\b/.test(main) &&
+      !/\b(?:broken|defekt|for parts|not working)\b/.test(title) &&
+      (!size || !listedSize || sizeCode(listedSize) === sizeCode(fold(size).trim()));
+  }
+
+  // Whitespace and punctuation vary between titles. Drop a short SKU prefix only
+  // when the remaining code starts with letters followed by digits.
   function modelPatterns(model) {
-    const chunks = String(model || '').toLowerCase().split(/[^a-z0-9]+/).filter(Boolean);
-    if (!chunks.length || !/\d/.test(chunks.join(''))) return [];
+    const chunks = fold(model).match(/[a-z0-9]+/g) || [];
     const variants = [chunks];
-    if (chunks.length > 1 && /^[a-z]{1,4}$/.test(chunks[0])) variants.push(chunks.slice(1)); // uden "AT-"
+    if (/^[a-z]{1,4}$/.test(chunks[0] || '') && /^[a-z]+\d/.test(chunks[1] || '')) variants.push(chunks.slice(1));
     return variants
-      .filter((c) => c.join('').length >= 4)
-      .map((c) => new RegExp('(?<![a-z0-9])' + c.map(esc).join('[\\s\\-/_.]*') + '(?![0-9])', 'i'));
+      .filter((c) => c.join('').length >= 2)
+      .map((c) => new RegExp('(?<![a-z0-9])' + c.map(esc).join('[\\s\\-/_.]*') + '(?![a-z0-9])'));
   }
   const modelVariants = (model) => modelPatterns(model).map(String);
 
+  const FIXED_TOILET = /\b(?:toilet(?:tet)?|wc(?:-skål|skål)?)\b/i;
+  const PORTABLE_TOILET = /camping|portable|kemisk|chemical|kompost|compost/i;
+  const TOILET_PART = /\b(?:toiletsæde\w*|toiletbræt\w*|toiletlåg\w*|sæde\w*|cisterne\w*|skylleknap\w*|trykplade\w*|ventil\w*|pakning\w*|reservedel\w*|seat\w*|lid\w*|cistern\w*|tank\w*|valve\w*|flush button\w*|spare parts?)\b/i;
+  const WALL_TOILET = /væghængt|vægmonteret|wall[ -](?:hung|mounted)/i;
+  const FLOOR_TOILET = /gulvstående|gulvmonteret|floor[ -](?:standing|mounted)/i;
+
+  function toiletComparable(ident) {
+    // Limit this to sanitary fixtures. Parts and portable toilets have their own matches.
+    const type = String(ident.typeDa || ident.vare || ident.product || '').trim();
+    if (!FIXED_TOILET.test(type) || PORTABLE_TOILET.test(type) || TOILET_PART.test(type)) return () => true;
+    const wantsWall = WALL_TOILET.test(type);
+    const wantsFloor = FLOOR_TOILET.test(type);
+    return (value) => {
+      const title = String(value || '');
+      // Included parts are fine; parts sold alone or for the named toilet are not.
+      const offered = title.split(/\s+(?:med|inkl\.?|with|including|uden|without)\s+/i)[0];
+      if (!FIXED_TOILET.test(offered) || PORTABLE_TOILET.test(offered) || TOILET_PART.test(offered)) return false;
+      if (wantsWall && (!WALL_TOILET.test(offered) || FLOOR_TOILET.test(offered))) return false;
+      if (wantsFloor && (!FLOOR_TOILET.test(offered) || WALL_TOILET.test(offered))) return false;
+      return true;
+    };
+  }
+
   function makeMatcher(ident, lang) {
+    const matchesFixture = toiletComparable(ident);
+    const chair = isChair(ident);
+    const brand = fold(ident.maerke || ident.brand).match(/[a-z0-9]+/g) || [];
+    const brandName = brand.join('');
+    const brandPattern = brand.length ? new RegExp('\\b' +
+      (brandName === 'secretlab' ? 'secret[\\s.\\-]*lab' : brand.join('[\\s.\\-]*')) + '\\b') : null;
+    const matchesBrand = (title) => !brandPattern || brandPattern.test(title);
     const pats = modelPatterns(ident.model);
-    if (pats.length) return (title) => pats.some((re) => re.test(String(title)));
+    if (pats.length) return (title) => {
+      if (!matchesFixture(title)) return false;
+      const t = fold(title);
+      if ((chair || !/\d/.test(ident.model)) && !matchesBrand(t)) return false;
+      if (chair && !fullChair(t, ident.details?.size || ident.size)) return false;
+      return pats.some((re) => {
+        const match = re.exec(t);
+        if (!match) return false;
+        const suffix = t.slice(match.index + match[0].length);
+        return !differentVariant.test(suffix) && !(chair && chairVariant.test(suffix));
+      });
+    };
     const base = lang === 'da' ? (ident.searchQueryDa || ident.vare || ident.product) : (ident.searchQuery || ident.product || ident.vare);
     const words = String(base || '').toLowerCase().split(/[^a-z0-9æøåäö]+/)
       .filter((w) => (w.length >= 3 || /\d/.test(w)) && !GENERIC.has(w) && !DESCRIPTOR.test(w));
     if (!words.length) return () => false;
     const digitWords = words.filter((w) => /\d/.test(w));
+    const model = fold(ident.model).trim();
+    const shortModel = /^[a-z0-9]$/.test(model) ? model : '';
+    const productWords = shortModel ? (fold([base, ident.product, ident.vare, ident.typeDa].filter(Boolean).join(' ')).match(/[a-z]+/g) || [])
+      .filter((word) => word.length >= 3 && !brand.includes(word) && !GENERIC.has(word) && !DESCRIPTOR.test(word)) : [];
     return (title) => {
+      if (!matchesFixture(title)) return false;
       const t = ' ' + String(title).toLowerCase().replace(/[^a-z0-9æøåäö]+/g, ' ') + ' ';
       if (!digitWords.every((w) => t.includes(' ' + w + ' '))) return false;
+      if (shortModel) {
+        const titleWords = ` ${fold(title).replace(/[^a-z0-9]+/g, ' ')} `;
+        if (!titleWords.includes(` ${shortModel} `) || !productWords.some((word) => titleWords.includes(` ${word} `))) return false;
+      }
       // Mærket skal med, hvis vi kender det; ellers skal de fleste ord passe.
-      const brand = String(ident.maerke || ident.brand || '').toLowerCase().split(/[^a-z0-9æøå]+/).filter((w) => w.length >= 2);
-      if (brand.length && !brand.every((w) => t.includes(w))) return false;
+      if (!matchesBrand(fold(title)) || (chair && !fullChair(fold(title), ident.details?.size || ident.size))) return false;
       const hits = words.filter((w) => t.includes(w)).length;
       // "Skuffer til Pax garderobe", "cover for iPhone": tilbehør TIL varen, ikke varen selv.
       const first = Math.min(...words.map((w) => t.indexOf(w)).filter((i) => i >= 0));
@@ -179,14 +281,18 @@
 
   /* Er siden en login- eller robot-side i stedet for søgeresultater? */
   function looksBlocked(res) {
-    const u = String(res.finalUrl || ''), t = String(res.title || '');
-    return /signin\.|\/signin|captcha|splashui|challenge/i.test(u) || /sign in|log ind|captcha|robot|security measure|pardon our interruption/i.test(t);
+    const url = String(res?.finalUrl || '').split(/[?#]/)[0];
+    const title = String(res?.title || '');
+    const htmlStart = String(res?.html || '').slice(0, 2000);
+    return /signin\.|\/(?:signin|login|captcha|splashui|challenge)(?:\/|$)/i.test(url) ||
+      /\bsign in\b|\blog ind\b|captcha|are you a robot|not a robot|robot check|robot-?tjek|verify you are human|security measure|pardon our interruption/i.test(title) ||
+      /captcha-delivery\.com|geo\.captcha|cf-challenge|px-captcha/i.test(`${url} ${htmlStart}`);
   }
 
   function isVehiclePart(ident, comp) {
     if (ident?.itemType !== 'vehicle') return false;
     const title = String(comp?.titel || '');
-    if (/reservedel|for parts|tilbeh[oø]r|del til/i.test(title)) return true;
+    if (/reservedel|for parts|tilbeh[oø]r|\bdel til\b/i.test(title)) return true;
     // Prisgrænsen gælder kun kroner (DKK/SEK/NOK). En pris i USD/EUR/GBP er
     // et langt større beløb og må ikke sorteres fra som reservedel.
     const price = Number(comp?.pris);
@@ -222,7 +328,15 @@
           await new Promise((r) => setTimeout(r, 700));
           res = await fetchPage(url);
         }
-        if (looksBlocked(res)) { sources[key] = { ok: false, url, error: 'Siden bad om login eller robot-tjek' }; return; }
+        if (looksBlocked(res)) {
+          sources[key] = { ok: false, url, error: 'Siden bad om login eller robot-tjek. Åbn søgelinket selv, og tilføj en pris manuelt.' };
+          return;
+        }
+        if (/webpage (?:is )?not available|websiden er ikke tilgængelig|^about:blank$/i.test(res.title) ||
+            String(res.finalUrl || '').startsWith('chrome-error:')) {
+          sources[key] = { ok: false, url, error: 'Søgesiden kunne ikke åbnes' };
+          return;
+        }
         const found = parse(res.html);
         const matched = found.filter((c) => matchers[key](c.titel) && c.stand !== 'defekt' && !isVehiclePart(ident, c));
         sources[key] = { ok: true, url, found: found.length, matched: matched.length };
@@ -235,7 +349,7 @@
     // annonceret på flere platforme med samme titel og pris - den tæller kun én gang
     // på tværs af kilder. Ens annoncer fra samme kilde (fx flere stk. hos samme
     // forhandler) beholdes: de er reelle, separate udbud.
-    const comps = dedupComps(all);
+    const comps = dedupComps(all).map((c) => ({ ...c, priceEvidence: 'listing-card' }));
     return { comps, sources, query };
   }
 
@@ -244,7 +358,8 @@
     const seen = new Set();
     const cross = new Map();
     return all.filter((c) => {
-      const k = c.url || c.titel + c.pris;
+      const gulKey = c.kilde === 'GulogGratis' && !c.manual ? comparableKey(c.url) : '';
+      const k = gulKey || c.url || c.titel + c.pris;
       if (seen.has(k)) return false;
       seen.add(k);
       const ck = norm(c.titel) + '|' + c.pris + '|' + c.valuta;
@@ -255,7 +370,50 @@
     });
   }
 
-  const api = { parsePrice, parseEbay, parseDba, parseGul, conditionFromText, makeMatcher, modelVariants, searchUrls, looksBlocked, research, dedupComps };
+
+  function comparableKey(link) {
+    let url;
+    try { url = new URL(link); } catch (_) { return ''; }
+    if (url.protocol !== 'https:' || url.username || url.password || url.port) return '';
+    const host = url.hostname.replace(/^www\./, '');
+    if (/^ebay\.(?:com|de|co\.uk)$/.test(host)) {
+      const item = /^\/itm\/(?:[^/]+\/)?(\d+)\/?$/.exec(url.pathname);
+      return item ? 'ebay/' + item[1] : '';
+    }
+    if (host === 'dba.dk' && /^\/recommerce\/forsale\/item\/\d+\/?$/.test(url.pathname)) return host + url.pathname.replace(/\/$/, '');
+    if (host === 'guloggratis.dk' && /^\/annonce\/[^/]+/.test(url.pathname)) return host + '/' + url.pathname.split('/')[2];
+    return '';
+  }
+
+  function pricePool(ident, comps, target, rates) {
+    if (target === 'defekt') return { pool: [], reason: 'damaged', count: 0 };
+    const matches = makeMatcher(ident, 'da');
+    const candidates = dedupComps(comps.filter((c) => !c.sandbox && !c.manual && (c.match === 'model' || c.match === 'similar' || !c.match) &&
+      (c.priceEvidence === 'listing-card' || c.priceEvidence === 'market-api') && c.type === 'udbudt' && (c.listedCondition ?? c.stand) === target && matches(c.titel)));
+    const seen = new Set();
+    const pool = [];
+    for (const comp of candidates) {
+      const key = comparableKey(comp.url);
+      const dkk = comp.pris * rates[comp.valuta];
+      if (!key || seen.has(key) || !Number.isFinite(dkk) || dkk <= 0) continue;
+      seen.add(key);
+      pool.push({ ...comp, dkk, stand: target });
+    }
+    const danish = pool.filter((c) => c.valuta === 'DKK' && /^(?:dba\.dk|guloggratis\.dk)\//.test(comparableKey(c.url)));
+    const selected = danish.length >= 3 ? danish : pool;
+    if (selected.length < 3) return { pool: [], reason: 'few', count: selected.length };
+    const values = selected.map((c) => c.dkk).sort((a, b) => a - b);
+    const quartile = (q) => {
+      const index = (values.length - 1) * q;
+      const low = Math.floor(index);
+      return values[low] + (values[Math.ceil(index)] - values[low]) * (index - low);
+    };
+    // Halt when the outer quarters disagree by >3x, before stripping outliers.
+    if (quartile(0.75) > 3 * quartile(0.25) || (values.length === 3 && values[2] > 3 * values[0])) return { pool: [], reason: 'spread', count: selected.length };
+    return { pool: selected, reason: '', count: selected.length };
+  }
+
+  const api = { isChair, chairQuery, pricePool, parsePrice, parseEbay, parseDba, parseGul, conditionFromText, makeMatcher, modelVariants, searchUrls, looksBlocked, research, dedupComps };
   if (typeof module !== 'undefined' && module.exports) module.exports = api;
   else root.Market = api;
 })(typeof window !== 'undefined' ? window : globalThis);

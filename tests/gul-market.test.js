@@ -75,3 +75,35 @@ test('login-side på GulogGratis genkendes og blokerer ikke de andre kilder', as
   assert.ok(r.sources.ebay.ok && r.sources.dba.ok);
   assert.equal(r.comps.length, 4); // uændret: 3 eBay + 1 DBA
 });
+
+test('en robotvare matcher normalt, mens en bot-væg stopper prisopslaget', async () => {
+  const result = await page.evaluate(async () => {
+    const allowed = !Market.looksBlocked({ finalUrl: 'https://www.guloggratis.dk/kategori/q-robotplæneklipper', title: 'Find robot på GulogGratis' });
+    const blocked = await Market.research({ vare: 'Robotplæneklipper', searchQuery: 'robot mower' }, async (url) => ({
+      finalUrl: url,
+      title: 'One moment',
+      html: '<html><head><script src="https://geo.captcha-delivery.com/challenge.js"></script></head></html>',
+    }));
+    return { allowed, blocked: blocked.sources.gul };
+  });
+  assert.equal(result.allowed, true);
+  assert.equal(result.blocked.ok, false);
+  assert.match(result.blocked.error, /manuelt/i);
+});
+
+test('GulogGratis bruger den synlige stand og tæller UUID med nyt slug én gang', async () => {
+  const uuid = '00000000-0000-4000-8000-000000000057';
+  const comps = await page.evaluate((id) => {
+    const card = (href, price) => `<article><a href="${href}"><h3>Kontorstol</h3></a><p>${price}</p><span>Næsten som ny</span></article>`;
+    return Market.dedupComps(Market.parseGul([
+      card(`/annonce/${id}/kontorstol`, '400kr.'),
+      card(`/annonce/${id}/ny-overskrift`, '450 kr.'),
+      card(`https://invalid.example/annonce/${id}/kontorstol`, '5 kr.'),
+      card('/annonce/anden-stol', 'Fragt 35 kr.'),
+    ].join('')));
+  }, uuid);
+  assert.equal(comps.length, 1);
+  assert.equal(comps[0].listedCondition, 'som ny');
+  assert.equal(comps[0].pris, 400);
+  assert.equal(comps[0].url, `https://www.guloggratis.dk/annonce/${uuid}/kontorstol`);
+});

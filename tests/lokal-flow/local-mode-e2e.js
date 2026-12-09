@@ -54,9 +54,9 @@ function phoneMock({ ident, listing, ebay, dba, downloaded, onboarded, legacy, c
     page.on('dialog', (d) => { dialogs.push(d.message()); d.accept(); });
     await page.route('**/v6/latest/DKK', (r) => r.fulfill({ json: fx.erapi })); // deterministiske kurser i tests
     await page.addInitScript(phoneMock, {
-      ident: opts.ident || replies.ident, listing: opts.listing || replies.listing, ebay: fx.ebay, dba: fx.dba,
+      ident: opts.ident || replies.ident, listing: opts.listing || replies.listing, ebay: opts.ebay ?? fx.ebay, dba: opts.dba ?? fx.dba,
       downloaded: opts.downloaded !== false, onboarded: opts.onboarded !== false, legacy: !!opts.legacy,
-      configuration: opts.configuration, ocr: LABEL,
+      configuration: opts.configuration, ocr: opts.ocr ?? LABEL,
     });
     await page.goto(url);
     return { ctx, page, errors, dialogs };
@@ -130,6 +130,42 @@ function phoneMock({ ident, listing, ebay, dba, downloaded, onboarded, legacy, c
     await t.page.waitForSelector('.hist-item', { timeout: 10000 }).catch(() => {});
     ok(await t.page.locator('.hist-item').count() === 1, 'gammel historik er stadig synlig');
     await t.ctx.close();
+
+    console.log('\n[L6] Secretlab-pris: reservedele tæller ikke, utilstrækkelige priser giver tomt skilt');
+    const chair = JSON.stringify({
+      product: 'Secretlab Titan Evo gaming chair', product_da: 'spillestol SECRET LAB TITAN EVO',
+      product_type_da: 'spillestol', item_type: 'other', brand: 'SECRET LAB', model: 'TITAN EVO',
+      condition_guess: 'used', search_en: 'Secret Lab Titan Evo', search_da: 'Secret Lab Titan Evo',
+    });
+    const partCards = Array.from({ length: 20 }, (_, i) =>
+      `<article><h2>Nakkepude til Secretlab Titan Evo stol</h2><a href="/recommerce/forsale/item/${800 + i}">Se</a><span>${180 + i * 8} kr.</span></article>`).join('');
+    const chairCards = [1900, 2400, 2700].map((amount, i) =>
+      `<article><h2>Secretlab Titan Evo gamingstol i god stand</h2><a href="/recommerce/forsale/item/${900 + i}">Se</a><span>${amount} kr.</span></article>`);
+    for (const cards of [chairCards, chairCards.slice(0, 1)]) {
+      t = await mk({ ident: chair, ocr: { lines: [] }, ebay: '', dba: partCards + cards.join('') });
+      await t.page.waitForSelector('#btn-camera');
+      await addPhoto(t.page);
+      ok(!(await t.page.locator('#app').innerText()).split('\n').some(line => line.trim() === 'null'), 'forsiden viser ingen null');
+      await t.page.click('#btn-run');
+      await t.page.locator('#c-model').waitFor();
+      await t.page.click('#btn-confirm');
+      await t.page.waitForSelector('#price-input');
+      const shown = await t.page.inputValue('#price-input');
+      const body = await t.page.locator('#app').innerText();
+      ok((await t.page.evaluate(() => window.__fetched)).some((url) => url.includes('Secretlab%20TITAN%20EVO%20gamerstol')), 'DBA-søgning bruger mærke, model og varetype');
+      ok(!body.includes('Nakkepude til Secretlab'), 'reservedele vises ikke som sammenligninger');
+      if (cards.length === 3) {
+        ok(shown === '2400' && body.includes('af 3 annoncer'), 'tre hele stole giver 2.400 kr. i denne test');
+      } else {
+        ok(shown === '' && body.includes('Intet sikkert prisforslag'), 'én hel stol giver intet automatisk prisforslag');
+        await t.page.fill('#price-input', '2150');
+        await t.page.click('#btn-refresh-prices');
+        await t.page.waitForFunction(() => document.querySelector('[role=status]')?.textContent.includes('Priser opdateret'));
+        ok(await t.page.inputValue('#price-input') === '2150', 'valgt pris bevares ved ny søgning');
+      }
+      ok(t.errors.length === 0, 'ingen JavaScript-fejl i stoleflowet');
+      await t.ctx.close();
+    }
   } catch (e) {
     fail++;
     console.log('TESTFEJL', e);
