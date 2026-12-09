@@ -194,7 +194,8 @@
     const rawUrl = String(res?.finalUrl || '');
     const pathPart = rawUrl.split('?')[0];
     const t = String(res?.title || '');
-    return /signin\.|\/signin|\/login|captcha|splashui|challenge/i.test(pathPart) || /sign in|log ind|captcha|robot|security measure|pardon our interruption/i.test(t);
+    return /signin\.|\/signin|\/login|captcha|splashui|challenge/i.test(pathPart) ||
+      /\bsign in\b|\blog ind\b|captcha|are you a robot|not a robot|robot check|robot-?tjek|verify you are human|security measure|pardon our interruption/i.test(t);
   }
 
   function isPartOrAccessory(ident, comp) {

@@ -716,6 +716,7 @@ window.addEventListener('salgs:locked', () => {
   localAi()?.closePublisherWindow?.().catch(() => {});
   runId++;
   running = false;
+  stopWorkingTimer();
   storagePrefix = null;
   settings = mergeDeep(DEFAULTS, {});
   history = [];
@@ -1009,12 +1010,18 @@ function setStep(key, value) {
   }
 }
 
+function statsForComps(ident, comps, target) {
+  const list = Array.isArray(comps) ? comps : [];
+  const exact = list.filter((c) => !c.sandbox && (c.match === 'model' || !c.match));
+  const similar = list.filter((c) => !c.sandbox && c.match === 'similar' && c.stand === target);
+  const useSimilar = similar.length >= 3 || similar.some((c) => c.manual);
+  return computeStats(ident.model ? exact : useSimilar ? similar : [], target);
+}
+
 function buildResult(ident, rs, ls, extra) {
   const comps = rs.status === 'fulfilled' ? rs.value.comps : [];
   const target = targetCondition(ident);
-  const exact = comps.filter((c) => !c.sandbox && (c.match === 'model' || !c.match));
-  const similar = comps.filter((c) => !c.sandbox && c.match === 'similar' && c.stand === target);
-  const stats = computeStats(ident.model ? exact : similar.length >= 3 ? similar : [], target);
+  const stats = statsForComps(ident, comps, target);
   const strategy = (isWornCondition(ident) && settings.strategy === 'marked' && stats && stats.n >= 3) ? 'under' : settings.strategy;
   const priceDkk = stats ? niceDkk(strategyPrice(stats, strategy)) : 0;
   return {
@@ -1059,7 +1066,7 @@ function captureConfirmOverrides(ident) {
   const fs = ident.fieldSource || {};
   const details = {};
   for (const key of Object.keys(DETAIL_LABELS)) {
-    if (fs[key] === 'user' && ident.details?.[key]) details[key] = ident.details[key];
+    if (fs[key] === 'user') details[key] = ident.details?.[key] || '';
   }
   const answers = {};
   for (const [q, a] of Object.entries(ident.answers || {})) {
@@ -1067,8 +1074,8 @@ function captureConfirmOverrides(ident) {
   }
   return {
     vare: ident.titleEdited ? ident.vare : null,
-    maerke: fs.brand === 'user' ? ident.maerke : null,
-    model: fs.model === 'user' ? ident.model : null,
+    maerke: (fs.brand === 'user' || ident.brandEdited) ? ident.maerke : null,
+    model: (fs.model === 'user' || ident.modelEdited) ? ident.model : null,
     details,
     observedColour: ident.colourEdited ? ident.observedColour : null,
     observedWear: ident.wearEdited ? ident.observedWear : null,
@@ -1080,21 +1087,40 @@ function captureConfirmOverrides(ident) {
   };
 }
 
+function replaceQueryTerm(query, prev, next) {
+  if (!prev) return query;
+  const pattern = prev.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+  const word = new RegExp('(^|[^\\p{L}\\p{N}])' + pattern + '(?![\\p{L}\\p{N}])', 'giu');
+  return String(query || '').replace(word, (_, prefix) => prefix + next).replace(/\s+/g, ' ').trim();
+}
+
 function applyConfirmOverrides(ident, ov) {
   if (!ov || !ident) return ident;
   ident.fieldSource ||= {};
   if (ov.vare !== null) { ident.vare = ov.vare; ident.titleEdited = true; }
   if (ov.maerke !== null) {
+    const prevBrand = ident.maerke;
     ident.maerke = ov.maerke;
+    ident.brandEdited = true;
     ident.fieldSource.brand = ov.maerke ? 'user' : 'none';
     ident.brandConflict = null;
     ident.detailConflicts = (ident.detailConflicts || []).filter((k) => k !== 'brand');
+    if (prevBrand && prevBrand !== ov.maerke) {
+      if (!ov.customSearch?.searchQuery) ident.searchQuery = replaceQueryTerm(ident.searchQuery, prevBrand, ov.maerke);
+      if (!ov.customSearch?.searchQueryDa) ident.searchQueryDa = replaceQueryTerm(ident.searchQueryDa, prevBrand, ov.maerke);
+    }
   }
   if (ov.model !== null) {
+    const prevModel = ident.model;
     ident.model = ov.model;
+    ident.modelEdited = true;
     ident.fieldSource.model = ov.model ? 'user' : 'none';
     ident.modelUnverified = false;
     ident.lowResolutionLabel = false;
+    if (prevModel && prevModel !== ov.model) {
+      if (!ov.customSearch?.searchQuery) ident.searchQuery = replaceQueryTerm(ident.searchQuery, prevModel, ov.model);
+      if (!ov.customSearch?.searchQueryDa) ident.searchQueryDa = replaceQueryTerm(ident.searchQueryDa, prevModel, ov.model);
+    }
   }
   if (ov.details && Object.keys(ov.details).length) {
     ident.details ||= {};
@@ -1293,7 +1319,13 @@ async function localAsk({ system, images, prompt, maxTokens, temperature }) {
   } finally { clearTimeout(timer); }
 }
 
-const CONDITION_DA = { new: 'ny', 'like new': 'som ny', used: 'brugt', worn: 'slidt', broken: 'defekt' };
+const CONDITION_DA = {
+  new: 'ny', ny: 'ny',
+  'like new': 'som ny', 'som ny': 'som ny',
+  used: 'brugt', brugt: 'brugt',
+  worn: 'slidt', slidt: 'slidt',
+  broken: 'defekt', 'for parts': 'defekt', defekt: 'defekt',
+};
 const PRIVATE_FACT = /serial|s\/n|\bsn\b|mac\b|imei|password|adgangskode/i;
 
 // Redder felterne ud af et svar, der er klippet over eller ikke er gyldig JSON.
@@ -1808,6 +1840,7 @@ function modelField(ident, hint, updateQueries) {
       updateQueries(prev, next);
       if (next !== prev) ident.webSpecs = [];
       ident.model = next;
+      ident.modelEdited = true;
       ident.fieldSource ||= {};
       ident.fieldSource.model = next ? 'user' : 'none';
       prev = next;
@@ -1822,11 +1855,9 @@ function viewConfirm() {
   const queries = { searchQuery: 'c-query', searchQueryDa: 'c-query-da' };
   const updateQueries = (prev, next) => {
     if (!prev) return;
-    const pattern = prev.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
-    const word = new RegExp('(^|[^\\p{L}\\p{N}])' + pattern + '(?![\\p{L}\\p{N}])', 'giu');
     for (const [key, id] of Object.entries(queries)) {
       if (ident.customSearch?.[key]) continue;
-      ident[key] = String(ident[key] || '').replace(word, (_, prefix) => prefix + next).replace(/\s+/g, ' ').trim();
+      ident[key] = replaceQueryTerm(ident[key], prev, next);
       $('#' + id).value = ident[key];
     }
   };
@@ -1838,7 +1869,7 @@ function viewConfirm() {
       if (key === 'vare') ident.titleEdited = true;
       if (key === 'observedColour') ident.colourEdited = true;
       if (key === 'observedWear') ident.wearEdited = true;
-      if (key === 'maerke') { ident.fieldSource ||= {}; ident.fieldSource.brand = e.target.value.trim() ? 'user' : 'none'; }
+      if (key === 'maerke') { ident.fieldSource ||= {}; ident.fieldSource.brand = e.target.value.trim() ? 'user' : 'none'; ident.brandEdited = true; }
       if (queries[key]) { ident.customSearch ||= {}; ident.customSearch[key] = true; }
     } }),
     extra || null,
@@ -2220,7 +2251,7 @@ function viewResult() {
   const srcText = priceSourceSummary(r);
   if (r.stats) {
     const s = r.stats;
-    priceCardKids.push(h('p', { class: 'stats' },
+    priceCardKids.push(h('p', { class: 'stats', id: 'price-stats' },
       'Midtpris ', h('b', {}, `${fmt(s.median)} kr.`), ` af ${s.n} ${s.usedSold ? 'solgte' : 'annoncer'} · gennemsnit `, h('b', {}, `${fmt(s.mean)} kr.`),
       ` · fra ${fmt(s.min)} til ${fmt(s.max)} kr.`));
     if (srcText) priceCardKids.push(h('p', { class: 'price-source', id: 'price-source' }, srcText));
@@ -2501,9 +2532,7 @@ async function refreshPrices() {
     r.sources = rs.sources || null;
     r.note = rs.note || '';
     r.nypris = rs.nypris || null;
-    const exact = r.comps.filter((c) => !c.sandbox && (c.match === 'model' || !c.match));
-    const similar = r.comps.filter((c) => !c.sandbox && c.match === 'similar' && c.stand === r.target);
-    r.stats = computeStats(r.ident.model ? exact : similar.length >= 3 ? similar : [], r.target);
+    r.stats = statsForComps(r.ident, r.comps, r.target);
     r.errors ||= {};
     r.errors.research = '';
     persistResult(r);
@@ -2537,9 +2566,7 @@ function addManualComp() {
     stand: r.target, type: 'udbudt',
     match: r.ident.model ? 'model' : 'similar', manual: true, id: 'manual-' + Date.now(),
   });
-  const exact = r.comps.filter((c) => !c.sandbox && (c.match === 'model' || !c.match));
-  const similar = r.comps.filter((c) => !c.sandbox && c.match === 'similar' && c.stand === r.target);
-  r.stats = computeStats(r.ident.model ? exact : similar.length >= 3 ? similar : [], r.target);
+  r.stats = statsForComps(r.ident, r.comps, r.target);
   persistResult(r);
   render();
   toast('Sammenligning tilføjet – prislejet er opdateret');
@@ -2586,9 +2613,7 @@ async function deepSearch() {
     r.comps = window.Market.dedupComps([...manual, ...all]);
     r.sources = Object.keys(sources).length ? sources : null;
     r.deepQueries = queries;
-    const exact = r.comps.filter((c) => !c.sandbox && (c.match === 'model' || !c.match));
-    const similar = r.comps.filter((c) => !c.sandbox && c.match === 'similar' && c.stand === r.target);
-    r.stats = computeStats(r.ident.model ? exact : similar.length >= 3 ? similar : [], r.target);
+    r.stats = statsForComps(r.ident, r.comps, r.target);
     r.errors ||= {};
     r.errors.research = '';
     persistResult(r);

@@ -660,3 +660,107 @@ test('confirm: conflicting OCR values offer one-tap choices and noprice guide le
   await page.locator('#btn-open-manual-comp').click();
   assert.equal(await page.locator('#manual-comp').evaluate((el) => el.open), true);
 });
+
+test('pricing: median trims outliers, few comps give safe range and defekt refuses working prices', async t => {
+  if (baseline) return;
+  const makeEbayCards = (cards) => `<html><body><ul>${cards.map(([id, titel, priceDkk, cond = 'Pre-Owned']) => `
+    <li class="s-card">
+      <a href="https://www.ebay.com/itm/${id}"><span class="s-card__title">${titel}</span></a>
+      <span class="s-card__price">DKK ${priceDkk}.00</span>
+      <span class="s-card__subtitle">${cond}</span>
+    </li>`).join('')}</ul></body></html>`;
+
+  // 1) 5+ brugte annoncer inkl. en vild forhandler-outlier (6500 kr.) og en ny (4900 kr.):
+  //    IQR trimmer outlieren fra, og brugte priser blandes ikke med nyprisen.
+  const outlierHtml = makeEbayCards([
+    [1, 'Northstar N14-82 laptop 14"', 1800],
+    [2, 'Northstar N14-82 laptop', 2000],
+    [3, 'Northstar N14-82 laptop 512GB', 2100],
+    [4, 'Northstar N14-82 laptop good', 2200],
+    [5, 'Northstar N14-82 laptop dealer outlier', 6500],
+    [6, 'Northstar N14-82 laptop Sealed', 4900, 'Brand New'],
+  ]);
+  const p1 = await session(t, { ident: { ...words.laptop, condition_guess: 'used' }, ocr: [laptopLines], ebay: outlierHtml });
+  await p1.locator('#file-camera').setInputFiles(await photo('laptop-outlier'));
+  await p1.locator('.shot').waitFor();
+  assert.equal(await run(p1), false);
+  assert.match(await p1.locator('#price-stats').innerText(), /Midtpris 2\.050 kr\. af 4 annoncer/);
+  assert.equal(await p1.inputValue('#price-input'), '2050');
+
+  // 2) Få fund (2 brugte annoncer): viser ærlig spændvidde og antal fund.
+  const fewHtml = makeEbayCards([
+    [11, 'Northstar N14-82 laptop a', 1500],
+    [12, 'Northstar N14-82 laptop b', 2100],
+  ]);
+  const p2 = await session(t, { ident: { ...words.laptop, condition_guess: 'used' }, ocr: [laptopLines], ebay: fewHtml });
+  await p2.locator('#file-camera').setInputFiles(await photo('laptop-few'));
+  await p2.locator('.shot').waitFor();
+  assert.equal(await run(p2), false);
+  assert.match(await p2.locator('#price-stats').innerText(), /af 2 annoncer/);
+  const fewWarn = await p2.locator('#few-comps-warn').innerText();
+  assert.match(fewWarn, /Spændvidde: fra 1\.500 til 2\.100 kr\./);
+
+  // 3) Defekt vare: må aldrig overtage prisen fra fungerende varer.
+  const p3 = await session(t, {
+    ident: { ...words.laptop, condition_guess: 'defekt' },
+    ocr: [laptopLines],
+    ebay: fewHtml,
+  });
+  await p3.locator('#file-camera').setInputFiles(await photo('laptop-defekt'));
+  await p3.locator('.shot').waitFor();
+  assert.equal(await run(p3), false);
+  await p3.locator('#noprice-guide').waitFor();
+  assert.equal(await p3.inputValue('#price-input'), '');
+});
+
+test('draft completion: fills Kategori, Maerke, Model, Synligt tilbehoer and blocks price 0', async t => {
+  if (baseline) return;
+  const page = await session(t, {
+    ident: {
+      ...words.laptop,
+      category: 'Elektronik',
+      accessories: ['Oplader', 'Etui'],
+    },
+    ocr: [laptopLines],
+    ebay: marketHTML,
+  });
+  await page.locator('#file-camera').setInputFiles(await photo('draft-full'));
+  await page.locator('.shot').waitFor();
+  await page.locator('#f-stand').selectOption('Ny');
+  assert.equal(await run(page), false);
+  const draft = await listing(page);
+  assert.match(draft.title, /^Bærbar computer Northstar N14-82$/);
+  assert.match(draft.desc, /Kategori: Elektronik/);
+  assert.match(draft.desc, /Synligt tilbehør: Oplader, Etui/);
+  assert.match(draft.desc, /Stand: Ny\./);
+  assert.match(draft.desc, /Køber betaler fragt\./);
+
+  await page.locator('#price-input').fill('0');
+  await page.locator('#btn-publish').click();
+  assert.equal(await page.locator('#panel-price-warn').isVisible(), true);
+  assert.match(await page.locator('#panel-price-warn').innerText(), /Pris|Skriv en pris/);
+});
+
+test('confirm: clearing brand/detail persists across re-analyze and manual comp updates model-less stats', async t => {
+  if (baseline) return;
+  const page = await session(t, { ident: { ...words.chair, model: '' }, ocr: [[], []], ebay: '<html></html>' });
+  await page.locator('#file-camera').setInputFiles(await photo('chair-1'));
+  await page.locator('.shot').waitFor();
+  assert.equal(await run(page), true);
+  await page.locator('#c-brand').fill('');
+  await page.locator('#file-gallery').setInputFiles(await photo('chair-2'));
+  await page.waitForFunction(() => document.querySelectorAll('.shot').length === 2);
+  await page.locator('#btn-reanalyze').click();
+  await page.locator('#btn-confirm').waitFor({ timeout: 10000 });
+  assert.equal(await page.inputValue('#c-brand'), '');
+  assert.doesNotMatch(await page.inputValue('#c-query'), /IKEA/);
+  await page.locator('#btn-confirm').click();
+  await page.locator('#noprice-guide').waitFor();
+  await page.locator('#btn-open-manual-comp').click();
+  await page.locator('#mc-title').fill('Kontorstol sort');
+  await page.locator('#mc-price').fill('450');
+  await page.locator('#mc-source').fill('DBA');
+  await page.locator('#btn-add-comp').click();
+  await page.locator('#price-stats').waitFor();
+  assert.match(await page.locator('#price-stats').innerText(), /Midtpris 450 kr\. af 1 annoncer/);
+});
