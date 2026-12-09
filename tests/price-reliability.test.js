@@ -32,6 +32,8 @@ test('automatic chair prices need independent comparable offers in the same cond
   assert.equal(market.pricePool(chair, real, 'defekt', { DKK: 1 }).reason, 'damaged');
   assert.deepEqual(assess([...accessories, ...real]).pool.map((c) => c.dkk), [1900, 2400, 2700]);
   assert.equal(assess([...accessories, real[0]]).reason, 'few');
+  const chairParts = ['seat only', 'backrest', 'base'].map((part, i) => comp(String(11 + i), 200 + i * 40, `Secretlab Titan Evo chair ${part}`));
+  assert.equal(assess(chairParts).reason, 'few');
   assert.equal(assess([real[0], real[0], real[1], comp('new', 5999, undefined, { stand: 'ny' })]).reason, 'few');
   assert.equal(assess([real[0], real[1], comp('3', 2400, undefined, { priceEvidence: 'ai-summary' }),
     comp('4', 2000, undefined, { url: 'https://www.dba.dk/recommerce/forsale/search?q=chair' }),
@@ -40,6 +42,13 @@ test('automatic chair prices need independent comparable offers in the same cond
   assert.equal(assess([comp('7', 200), comp('8', 260), ...real]).reason, 'spread');
   assert.deepEqual(assess([comp('7', 140), comp('8', 160), comp('9', 190)]).pool.map((c) => c.dkk), [140, 160, 190]);
   assert.deepEqual(assess([...real, comp('foreign', 20, undefined, { valuta: 'EUR', kilde: 'eBay DE', url: 'https://www.ebay.de/itm/112233445566' })]).pool.map((c) => c.dkk), [1900, 2400, 2700]);
+});
+
+test('one-character models keep the exact token and fall back to product and brand', () => {
+  const matches = market.makeMatcher({ maerke: 'Apple', model: 'X', searchQuery: 'Apple iPhone X' }, 'en');
+  assert.equal(matches('Apple iPhone X 64 GB'), true);
+  assert.equal(matches('Apple iPhone XS 64 GB'), false);
+  assert.equal(matches('Apple Watch X 64 GB'), false);
 });
 
 test('price parser handles actual amounts and rejects installments and ambiguous currency', () => {

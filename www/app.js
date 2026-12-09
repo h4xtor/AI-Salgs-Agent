@@ -516,7 +516,7 @@ function appendWebSpecs(description, ident, platform) {
 function visualChoice(id, checked = false) {
   if (!account.server) return null; // billedsøgning kræver serveren
   return h('div', {},
-    h('label', { class: 'check' }, h('input', { type: 'checkbox', id, checked }), 'Krydstjek varen med billedsøgning'),
+    h('label', { class: 'check' }, h('input', { type: 'checkbox', id, checked, onchange: (e) => { state.visualRequested = e.target.checked; } }), 'Krydstjek varen med billedsøgning'),
     h('p', { class: 'hint' }, 'Det første foto sikkerhedstjekkes hos Google. Ved godkendelse kan det bruges til billedsøgning hos Google og eBay.'));
 }
 
@@ -768,7 +768,12 @@ window.addEventListener('popstate', (e) => {
   const wasWorking = screen === 'working';
   if (s === 'working' || (s === 'error' && !state.error) || (s === 'result' && !state.result) || (s === 'confirm' && !state.pendingIdent)) s = 'home';
   // Tilbage under en kørsel afbryder den (ellers fortsætter den i baggrunden).
-  if (wasWorking && s === 'home') { runId++; running = false; }
+  if (wasWorking && (s === 'home' || s === 'confirm')) {
+    runId++;
+    running = false;
+    state.confirmOverrides = null;
+    state.forceConfirm = false;
+  }
   screen = s;
   render();
   window.scrollTo(0, 0);
@@ -2021,7 +2026,7 @@ function viewError() {
         ? h('button', { class: 'btn go', onclick: () => openModelScreen('home') }, 'Åbn AI-model')
         : needsSettings
           ? h('button', { class: 'btn go', onclick: () => go('settings') }, 'Åbn indstillinger')
-          : h('button', { class: 'btn go', onclick: () => (state.stepSet === 'localPrice' ? (running = false, runLocalPriceAndWrite()) : runPipeline()) }, 'Prøv igen'),
+          : h('button', { class: 'btn go', onclick: () => (state.stepSet === 'localPrice' ? runLocalPriceAndWrite() : runPipeline({ fromConfirm: state.forceConfirm })) }, 'Prøv igen'),
       e.detail ? h('p', { class: 'hint' }, 'Teknisk: ' + e.detail) : null,
       h('button', { class: 'btn quiet', onclick: async () => { try { await navigator.clipboard.writeText(errorReport()); toast('Fejlrapporten er kopieret'); } catch (x) { toast('Kunne ikke kopiere'); } } }, icon('copy'), 'Kopiér fejlrapport'),
       h('button', { class: 'btn quiet', onclick: () => go('home') }, 'Tilbage til billederne')),
@@ -2506,6 +2511,9 @@ async function deepSearch() {
       all.push(...(rs.comps || []));
     }
     if (state.result !== r) return;
+    if (usePhone && !Object.values(sources).some((source) => source.ok)) {
+      throw new ApiError('scrape', 'Ingen søgesider kunne læses. De seneste priser vises stadig.');
+    }
     // Manuelt tilføjede sammenligninger bevares og går med gennem dubletfilteret.
     r.comps = mergePriceComparisons(r, manual, all);
     r.sources = Object.keys(sources).length ? sources : null;

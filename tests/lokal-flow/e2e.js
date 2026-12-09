@@ -425,6 +425,14 @@ function mockScript({ ident, listing, ebay, dba, mode, downloaded, ocr }) {
   await t.page.waitForSelector('#c-visual');
   ok(!(await t.page.isChecked('#c-visual')) && await t.page.evaluate(() => !window.__accountCalls.some((r) => r.path === '/v1/listings/visual')), 'intet foto sendes før samtykke');
   await t.page.check('#c-visual');
+  await t.page.locator('#btn-reanalyze').click();
+  await t.page.waitForSelector('#c-visual');
+  ok(await t.page.isChecked('#c-visual'), 'samtykke bevares ved genanalyse');
+  await t.page.uncheck('#c-visual');
+  await t.page.locator('#btn-reanalyze').click();
+  await t.page.waitForSelector('#c-visual');
+  ok(!(await t.page.isChecked('#c-visual')), 'tilbagetrukket samtykke bevares ved genanalyse');
+  await t.page.check('#c-visual');
   await t.page.click('#btn-confirm');
   await t.page.waitForSelector('#price-input');
   const visual = await t.page.evaluate(() => window.__accountCalls.filter((r) => r.path === '/v1/listings/visual').map((r) => r.data));

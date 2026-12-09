@@ -180,6 +180,7 @@
       /\b(small|regular|xl)\b/.exec(main)?.[1];
     const sizeCode = (value) => ({ small: 's', regular: 'r', m: 'r', large: 'l' })[value] || value;
     return wholeChair.test(main) && !chairParts.test(main) &&
+      !/\b(?:seats?|backrests?|back rest|chair base|stolebase|rygl[aæ]n\w*|sitzfl[aä]che|rucklehne)\b/.test(main) &&
       !/\b(?:broken|defekt|for parts|not working)\b/.test(title) &&
       (!size || !listedSize || sizeCode(listedSize) === sizeCode(fold(size).trim()));
   }
@@ -228,7 +229,7 @@
       (brandName === 'secretlab' ? 'secret[\\s.\\-]*lab' : brand.join('[\\s.\\-]*')) + '\\b') : null;
     const matchesBrand = (title) => !brandPattern || brandPattern.test(title);
     const pats = modelPatterns(ident.model);
-    if (ident.model) return (title) => {
+    if (pats.length) return (title) => {
       if (!matchesFixture(title)) return false;
       const t = fold(title);
       if ((chair || !/\d/.test(ident.model)) && !matchesBrand(t)) return false;
@@ -245,10 +246,14 @@
       .filter((w) => (w.length >= 3 || /\d/.test(w)) && !GENERIC.has(w) && !DESCRIPTOR.test(w));
     if (!words.length) return () => false;
     const digitWords = words.filter((w) => /\d/.test(w));
+    const model = fold(ident.model).trim();
+    const shortModel = /^[a-z0-9]$/.test(model) ? model : '';
+    const productWords = words.filter((word) => !brand.includes(word) && !/\d/.test(word));
     return (title) => {
       if (!matchesFixture(title)) return false;
       const t = ' ' + String(title).toLowerCase().replace(/[^a-z0-9æøåäö]+/g, ' ') + ' ';
       if (!digitWords.every((w) => t.includes(' ' + w + ' '))) return false;
+      if (shortModel && (!t.includes(` ${shortModel} `) || !productWords.some((word) => t.includes(` ${word} `)))) return false;
       // Mærket skal med, hvis vi kender det; ellers skal de fleste ord passe.
       if (!matchesBrand(fold(title)) || (chair && !fullChair(fold(title), ident.details?.size || ident.size))) return false;
       const hits = words.filter((w) => t.includes(w)).length;

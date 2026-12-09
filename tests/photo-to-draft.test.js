@@ -642,7 +642,15 @@ test('confirm: add photo and re-analyze preserves manual edits, stand and notes'
   await page.locator('#c-notes').fill('Original kasse medfølger.');
   await page.locator('#file-gallery').setInputFiles(await photo('label', { label: 'MODEL N14-82' }));
   await page.waitForFunction(() => document.querySelectorAll('.shot').length === 2);
+  await page.evaluate(() => {
+    const generate = window.__LOCALAI_MOCK.generate;
+    window.__LOCALAI_MOCK.generate = (payload) => {
+      window.__LOCALAI_MOCK.generate = generate;
+      throw new Error('Temporary model error');
+    };
+  });
   await page.locator('#btn-reanalyze').click();
+  await page.getByRole('button', { name: 'Prøv igen', exact: true }).click();
   await page.locator('#btn-confirm').waitFor({ timeout: 10000 });
   assert.equal(await page.inputValue('#c-brand'), 'Lenovo');
   assert.equal(await page.inputValue('#c-colour'), 'Antracit');

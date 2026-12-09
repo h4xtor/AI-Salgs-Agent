@@ -121,6 +121,15 @@
   /** Indeholder teksten et serie-, IMEI- eller MAC-nummer (samme regler som tekstlæseren)? */
   const isPrivate = (text) => PRIVATE_LABEL.test(String(text || ''));
 
+  function privateContinuations(lines) {
+    const privateLabel = /^(?:s\s*\/\s*n|sn|serial(?:\s*(?:no|nr|number|nummer)\.?)?|serie[ -]?(?:nr\.?|nummer)|ser\.?\s*no\.?|imei(?:\s*\d)?|meid|mac(?:[\s-]*(?:id|address|adresse|addr))?)\s*[:#]?$/i;
+    const code = /^(?=.*\d)[a-z0-9]+(?:[ :._-][a-z0-9]+)*$/i;
+    return new Set(lines.flatMap((line, i) => {
+      const previous = lines[i - 1];
+      return previous && (previous.img ?? 0) === (line?.img ?? 0) && privateLabel.test(lineText(previous)) && code.test(lineText(line)) ? [i] : [];
+    }));
+  }
+
   const modelKey = (value) => value.toUpperCase().replace(/[‐‑‒–—−]/g, '-').replace(/\s+/g, '');
   const sameValue = (field, value) => field === 'brand'
     ? value.toLowerCase().replace(/\s+/g, ' ')
@@ -288,7 +297,8 @@
     maxChars = maxChars || 1200;
     const seen = new Set();
     let s = '';
-    const rows = lines || [];
+    const privateRows = privateContinuations(lines || []);
+    const rows = (lines || []).filter((_, i) => !privateRows.has(i));
     const byImg = new Map();
     rows.forEach((l, i) => {
       const img = l?.img ?? 0;
@@ -372,11 +382,13 @@
       ident.fieldSource.model = ident.model ? 'ai' : 'none';
       return ident;
     }
-    const lines = ocr.lines || [];
+    const rawLines = ocr.lines || [];
+    const privateRows = privateContinuations(rawLines);
+    const lines = rawLines.filter((_, i) => !privateRows.has(i));
     const byImage = {};
     // Gemmes i historikken: kun den offentlige tekst, aldrig serie-, IMEI- eller MAC-numre.
     lines.forEach((l) => { byImage[l.img] = (byImage[l.img] ? byImage[l.img] + '\n' : '') + publicText(l); });
-    ident.ocr = { engine: ocr.engine || '', ms: ocr.ms || 0, lineCount: lines.length, text: evidence(lines, 600), byImage, imageCount: ocr.imageCount || 0 };
+    ident.ocr = { engine: ocr.engine || '', ms: ocr.ms || 0, lineCount: rawLines.length, text: evidence(rawLines, 600), byImage, imageCount: ocr.imageCount || 0 };
     const labels = modelLabels(lines);
     const distinctMap = new Map();
     for (const { value } of labels) {
@@ -387,10 +399,10 @@
     ident.labelModelOptions = [...distinctMap.values()];
     if (ident.model) {
       const r = findCode(ident.model, lines, labels);
-      const privateCode = r.status !== 'exact' && lines.some(line => {
+      const privateCode = r.status !== 'exact' && rawLines.some((line, i) => {
         const raw = lineText(line);
         const suffix = raw.search(PRIVATE_LABEL);
-        return suffix >= 0 && exactBounded(ident.model, raw.slice(suffix), true);
+        return privateRows.has(i) ? exactBounded(ident.model, raw, true) : suffix >= 0 && exactBounded(ident.model, raw.slice(suffix), true);
       });
       if (privateCode) {
         ident.modelRejected = ident.model;
