@@ -122,10 +122,10 @@ function saveHistory() {
   clearTimeout(saveHistoryTimer);
   saveHistoryTimer = setTimeout(flushSaveHistory, 400);
 }
-window.addEventListener('pagehide', flushSaveHistory);
+window.addEventListener('pagehide', () => { flushSaveHistory(); if (storagePrefix !== null) saveDraftForm(); });
 // Android sender ikke altid pagehide, når systemet dræber appen i baggrunden.
 // Flush også når appen bliver skjult, så en ændring lige før den lægges væk ikke går tabt.
-document.addEventListener('visibilitychange', () => { if (document.visibilityState === 'hidden') flushSaveHistory(); });
+document.addEventListener('visibilitychange', () => { if (document.visibilityState === 'hidden') { flushSaveHistory(); if (storagePrefix !== null) saveDraftForm(); } });
 const saveDraftForm = () => LS.set('sr.draft-form', { stand: state.stand, notes: state.notes });
 
 const PLATFORMS = {
@@ -160,6 +160,9 @@ const state = {
   result: null,
   tab: 'ebay',
   pendingIdent: null,
+  confirmOverrides: null,
+  forceConfirm: false,
+  photosDirty: false,
   steps: {},
 };
 
@@ -227,8 +230,9 @@ async function addFiles(fileList, { camera = false, rerun = false } = {}) {
   if (!added) return;
   await saveDraft();
   if (!sameDraft()) return;
-  // Nærbillede taget fra "Tjek modelnummeret": læs varen igen med det nye billede.
-  if (rerun) { state.pendingIdent = null; running = false; return runPipeline(); }
+  // Nærbillede taget fra "Tjek modelnummeret": læs varen igen med det nye billede og bevar manuelle rettelser.
+  if (rerun) return reanalyzeFromConfirm();
+  if (screen === 'confirm') state.photosDirty = true;
   render();
 }
 function saveDraft() {
@@ -384,7 +388,12 @@ async function identify(images, ocr) {
 
 function targetCondition(ident) {
   const s = (state.stand || ident.stand_gaet || '').toLowerCase();
+  if (s.includes('defekt') || s.includes('reservedel')) return 'defekt';
   return s.startsWith('ny') || s.startsWith('som ny') ? 'ny' : 'brugt';
+}
+function isWornCondition(ident) {
+  const s = (state.stand || ident.stand_gaet || '').toLowerCase();
+  return s.includes('slidt');
 }
 
 async function research(ident, allowVisual) {
@@ -589,8 +598,16 @@ function quantile(sorted, q) {
 
 function computeStats(comps, target) {
   const withDkk = comps.map((c) => ({ ...c, dkk: toDkk(c.pris, c.valuta) })).filter((c) => c.dkk);
-  let pool = withDkk.filter((c) => c.stand === target);
-  if (pool.length < 3) pool = withDkk;
+  let pool = target === 'defekt'
+    ? withDkk.filter((c) => c.manual || c.stand === 'defekt')
+    : withDkk.filter((c) => c.stand === target);
+  if (target !== 'defekt') {
+    if (target === 'brugt' && pool.length >= 2) {
+      // Undgå at blande dyre nypriser fra forhandlere ind, når vi allerede har mindst 2 brugte fund.
+    } else if (pool.length < 3) {
+      pool = withDkk;
+    }
+  }
   const sold = pool.filter((c) => c.type === 'solgt');
   if (sold.length >= 3) pool = sold;
   if (!pool.length) return null;
@@ -699,6 +716,7 @@ window.addEventListener('salgs:locked', () => {
   localAi()?.closePublisherWindow?.().catch(() => {});
   runId++;
   running = false;
+  stopWorkingTimer();
   storagePrefix = null;
   settings = mergeDeep(DEFAULTS, {});
   history = [];
@@ -711,12 +729,30 @@ window.addEventListener('salgs:locked', () => {
 });
 
 let navDepth = 0;
+let workingTimer = null;
+let workingStartedAt = 0;
+function stopWorkingTimer() {
+  clearInterval(workingTimer);
+  workingTimer = null;
+}
+function syncWorkingTimer() {
+  if (screen !== 'working') { stopWorkingTimer(); return; }
+  if (!workingStartedAt) workingStartedAt = Date.now();
+  if (!workingTimer) {
+    workingTimer = setInterval(() => {
+      const el = $('#working-elapsed');
+      if (el) el.textContent = `${Math.max(0, Math.floor((Date.now() - workingStartedAt) / 1000))} sek.`;
+    }, 1000);
+  }
+}
 function go(next) {
   if (next === 'settings' && screen !== 'settings') state.back = screen;
   // Hver skærm får sin egen plads i browserens historik, så Androids tilbage-knap virker
   if (next !== screen) { window.history.pushState({ s: next }, ''); navDepth++; }
+  if (next === 'working' && screen !== 'working') workingStartedAt = Date.now();
   screen = next;
   render();
+  syncWorkingTimer();
   window.scrollTo(0, 0);
 }
 
@@ -729,6 +765,7 @@ window.addEventListener('popstate', (e) => {
   if (wasWorking && s === 'home') { runId++; running = false; }
   screen = s;
   render();
+  syncWorkingTimer();
   window.scrollTo(0, 0);
 });
 window.history.replaceState({ s: 'home' }, '');
@@ -826,18 +863,25 @@ function viewHome() {
         h('img', { src: p.thumb, alt: `Billede ${i + 1}` }),
         h('button', { 'aria-label': `Fjern billede ${i + 1}`, onclick: () => { state.photos.splice(i, 1); saveDraft(); render(); } }, '×'))),
       state.photos.length < 4 ? h('button', { class: 'shot-add', onclick: () => $('#file-camera').click() }, h('span', {}, icon('plus'), h('br'), 'Tag flere')) : null);
-    body.append(shots,
-      h('div', { class: 'row' },
-        h('button', { class: 'btn quiet small', onclick: () => $('#file-gallery').click() }, icon('image'), 'Galleri')),
-      h('div', { class: 'field' },
-        h('label', { for: 'f-stand' }, 'Stand'),
-        h('select', { id: 'f-stand', onchange: (e) => { state.stand = e.target.value; saveDraftForm(); } },
-          STAND.map((s) => h('option', { value: s, selected: s === state.stand }, s || 'Ikke oplyst')))),
-      h('div', { class: 'field' },
-        h('label', { for: 'f-notes' }, 'Noter til annoncen'),
-        h('input', { type: 'text', id: 'f-notes', value: state.notes, placeholder: 'Fx: følger med strømkabel, aldrig brugt', oninput: (e) => { state.notes = e.target.value; saveDraftForm(); } })),
-      visualChoice('home-visual'),
-      h('button', { class: 'btn go', id: 'btn-run', onclick: runPipeline, disabled: needsKey }, 'Lav annonce'));
+    body.append(...[
+      h('section', { class: 'card' },
+        h('div', { class: 'card-head' },
+          h('h2', { class: 'card-title' }, `Dine billeder (${state.photos.length} af 4)`),
+          h('span', { class: 'step-pill' }, 'Trin 1 af 3')),
+        shots,
+        state.photos.length < 4 ? h('button', { class: 'btn quiet small', onclick: () => $('#file-gallery').click() }, icon('image'), 'Tilføj fra galleri') : null),
+      h('section', { class: 'card' },
+        h('h2', { class: 'card-title' }, 'Oplysninger til annoncen'),
+        h('div', { class: 'field' },
+          h('label', { for: 'f-stand' }, 'Stand'),
+          h('select', { id: 'f-stand', onchange: (e) => { state.stand = e.target.value; saveDraftForm(); } },
+            STAND.map((s) => h('option', { value: s, selected: s === state.stand }, s || 'Ikke oplyst')))),
+        h('div', { class: 'field' },
+          h('label', { for: 'f-notes' }, 'Noter til annoncen'),
+          h('input', { type: 'text', id: 'f-notes', value: state.notes, placeholder: 'Fx: følger med strømkabel, aldrig brugt', oninput: (e) => { state.notes = e.target.value; saveDraftForm(); } })),
+        visualChoice('home-visual')),
+      h('button', { class: 'btn go', id: 'btn-run', onclick: runPipeline, disabled: needsKey }, 'Lav annonce'),
+    ].filter(Boolean));
   }
   out.push(body);
 
@@ -924,17 +968,31 @@ const STEP_DEFS = {
   ],
 };
 
-function viewWorking() {
+function activeWorkingDefs() {
   const phoneSearch = !account.server && !!(localAi() && localAi().fetchPage);
   const steps = state.stepSet === 'localFull' ? [...STEP_DEFS.localSee, ...STEP_DEFS.localPrice] : STEP_DEFS[state.stepSet || 'cloud'];
-  const defs = steps.map((d) => d[0] === 'price' && phoneSearch ? ['price', 'Søger priser på eBay, DBA og GulogGratis', 'Sammenligner aktive annoncer'] : d);
+  return steps.map((d) => d[0] === 'price' && phoneSearch ? ['price', 'Søger priser på eBay, DBA og GulogGratis', 'Sammenligner aktive annoncer'] : d);
+}
+
+function viewWorking() {
+  const defs = activeWorkingDefs();
+  const activeIdx = defs.findIndex(([k]) => state.steps[k] === 'active');
+  const doneCount = defs.filter(([k]) => state.steps[k] === 'done' || state.steps[k] === 'skipped').length;
+  const current = activeIdx >= 0 ? activeIdx + 1 : Math.min(defs.length, doneCount + 1);
+  const elapsed = workingStartedAt ? Math.max(0, Math.floor((Date.now() - workingStartedAt) / 1000)) : 0;
   return [
     topBar({ title: 'Arbejder' }),
-    h('p', { class: 'hint' }, isLocal() ? 'AI-modellen kører på telefonen. Det kan tage et minut eller to. Lad appen stå åben.' : 'Det kan tage op til et minut. Lad appen stå åben.'),
-    h('ol', { class: 'steps' }, defs.map(([key, title, sub]) =>
-      h('li', { class: 'step', 'data-step': key, 'data-state': state.steps[key] || 'wait' },
-        h('span', { class: 'dot' }), h('span', {}, h('strong', {}, title), h('small', {}, sub))))),
-    h('button', { class: 'btn quiet', id: 'btn-stop', onclick: stopRun }, 'Stop'),
+    h('div', { class: 'stack' },
+      h('div', { class: 'working-meta' },
+        h('span', { class: 'step-pill', id: 'working-step-pill' }, `Trin ${current} af ${defs.length}`),
+        h('span', { class: 'hint', id: 'working-elapsed' }, `${elapsed} sek.`)),
+      state.photos.length ? h('div', { class: 'working-shots' },
+        state.photos.slice(0, 4).map((p, i) => h('img', { src: p.thumb, alt: `Billede ${i + 1}` }))) : null,
+      h('p', { class: 'hint' }, isLocal() ? 'AI-modellen kører på telefonen. Det kan tage et minut eller to. Lad appen stå åben.' : 'Det kan tage op til et minut. Lad appen stå åben.'),
+      h('ol', { class: 'steps', style: 'margin:4px 0' }, defs.map(([key, title, sub]) =>
+        h('li', { class: 'step', 'data-step': key, 'data-state': state.steps[key] || 'wait' },
+          h('span', { class: 'dot' }), h('span', {}, h('strong', {}, title), h('small', {}, sub))))),
+      h('button', { class: 'btn quiet', id: 'btn-stop', onclick: stopRun }, 'Stop')),
   ];
 }
 
@@ -942,15 +1000,29 @@ function setStep(key, value) {
   state.steps[key] = value;
   const el = $(`.step[data-step="${key}"]`);
   if (el) el.setAttribute('data-state', value);
+  const pill = $('#working-step-pill');
+  if (pill) {
+    const defs = activeWorkingDefs();
+    const activeIdx = defs.findIndex(([k]) => state.steps[k] === 'active');
+    const doneCount = defs.filter(([k]) => state.steps[k] === 'done' || state.steps[k] === 'skipped').length;
+    const current = activeIdx >= 0 ? activeIdx + 1 : Math.min(defs.length, doneCount + 1);
+    pill.textContent = `Trin ${current} af ${defs.length}`;
+  }
+}
+
+function statsForComps(ident, comps, target) {
+  const list = Array.isArray(comps) ? comps : [];
+  const exact = list.filter((c) => !c.sandbox && (c.match === 'model' || !c.match));
+  const similar = list.filter((c) => !c.sandbox && c.match === 'similar' && c.stand === target);
+  const useSimilar = similar.length >= 3 || similar.some((c) => c.manual);
+  return computeStats(ident.model ? exact : useSimilar ? similar : [], target);
 }
 
 function buildResult(ident, rs, ls, extra) {
   const comps = rs.status === 'fulfilled' ? rs.value.comps : [];
   const target = targetCondition(ident);
-  const exact = comps.filter((c) => !c.sandbox && (c.match === 'model' || !c.match));
-  const similar = comps.filter((c) => !c.sandbox && c.match === 'similar' && c.stand === target);
-  const stats = computeStats(ident.model ? exact : similar.length >= 3 ? similar : [], target);
-  const strategy = settings.strategy;
+  const stats = statsForComps(ident, comps, target);
+  const strategy = (isWornCondition(ident) && settings.strategy === 'marked' && stats && stats.n >= 3) ? 'under' : settings.strategy;
   const priceDkk = stats ? niceDkk(strategyPrice(stats, strategy)) : 0;
   return {
     id: 'r' + Date.now(),
@@ -978,12 +1050,107 @@ function buildResult(ident, rs, ls, extra) {
 function showResult(result) {
   state.result = result;
   state.photosFor = result.id;
+  state.confirmOverrides = null;
+  state.forceConfirm = false;
+  state.photosDirty = false;
   state.tab = Object.keys(result.listings)[0] || 'ebay';
   history.unshift(result);
   history = history.slice(0, 30);
   saveHistory();
   running = false;
   go('result');
+}
+
+function captureConfirmOverrides(ident) {
+  if (!ident) return null;
+  const fs = ident.fieldSource || {};
+  const details = {};
+  for (const key of Object.keys(DETAIL_LABELS)) {
+    if (fs[key] === 'user') details[key] = ident.details?.[key] || '';
+  }
+  const answers = {};
+  for (const [q, a] of Object.entries(ident.answers || {})) {
+    if (String(a || '').trim()) answers[q] = String(a);
+  }
+  return {
+    vare: ident.titleEdited ? ident.vare : null,
+    maerke: (fs.brand === 'user' || ident.brandEdited) ? ident.maerke : null,
+    model: (fs.model === 'user' || ident.modelEdited) ? ident.model : null,
+    details,
+    observedColour: ident.colourEdited ? ident.observedColour : null,
+    observedWear: ident.wearEdited ? ident.observedWear : null,
+    answers,
+    customSearch: ident.customSearch ? {
+      searchQuery: ident.customSearch.searchQuery ? ident.searchQuery : null,
+      searchQueryDa: ident.customSearch.searchQueryDa ? ident.searchQueryDa : null,
+    } : null,
+  };
+}
+
+function replaceQueryTerm(query, prev, next) {
+  if (!prev) return query;
+  const pattern = prev.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+  const word = new RegExp('(^|[^\\p{L}\\p{N}])' + pattern + '(?![\\p{L}\\p{N}])', 'giu');
+  return String(query || '').replace(word, (_, prefix) => prefix + next).replace(/\s+/g, ' ').trim();
+}
+
+function applyConfirmOverrides(ident, ov) {
+  if (!ov || !ident) return ident;
+  ident.fieldSource ||= {};
+  if (ov.vare !== null) { ident.vare = ov.vare; ident.titleEdited = true; }
+  if (ov.maerke !== null) {
+    const prevBrand = ident.maerke;
+    ident.maerke = ov.maerke;
+    ident.brandEdited = true;
+    ident.fieldSource.brand = ov.maerke ? 'user' : 'none';
+    ident.brandConflict = null;
+    ident.detailConflicts = (ident.detailConflicts || []).filter((k) => k !== 'brand');
+    if (prevBrand && prevBrand !== ov.maerke) {
+      if (!ov.customSearch?.searchQuery) ident.searchQuery = replaceQueryTerm(ident.searchQuery, prevBrand, ov.maerke);
+      if (!ov.customSearch?.searchQueryDa) ident.searchQueryDa = replaceQueryTerm(ident.searchQueryDa, prevBrand, ov.maerke);
+    }
+  }
+  if (ov.model !== null) {
+    const prevModel = ident.model;
+    ident.model = ov.model;
+    ident.modelEdited = true;
+    ident.fieldSource.model = ov.model ? 'user' : 'none';
+    ident.modelUnverified = false;
+    ident.lowResolutionLabel = false;
+    if (prevModel && prevModel !== ov.model) {
+      if (!ov.customSearch?.searchQuery) ident.searchQuery = replaceQueryTerm(ident.searchQuery, prevModel, ov.model);
+      if (!ov.customSearch?.searchQueryDa) ident.searchQueryDa = replaceQueryTerm(ident.searchQueryDa, prevModel, ov.model);
+    }
+  }
+  if (ov.details && Object.keys(ov.details).length) {
+    ident.details ||= {};
+    for (const [k, v] of Object.entries(ov.details)) {
+      ident.details[k] = v;
+      ident.fieldSource[k] = 'user';
+      ident.detailConflicts = (ident.detailConflicts || []).filter((c) => c !== k);
+    }
+  }
+  if (ov.observedColour !== null) { ident.observedColour = ov.observedColour; ident.colourEdited = true; }
+  if (ov.observedWear !== null) { ident.observedWear = ov.observedWear; ident.wearEdited = true; }
+  if (ov.answers && Object.keys(ov.answers).length) {
+    ident.answers = { ...(ident.answers || {}), ...ov.answers };
+  }
+  if (ov.customSearch) {
+    ident.customSearch ||= {};
+    if (ov.customSearch.searchQuery !== null) { ident.searchQuery = ov.customSearch.searchQuery; ident.customSearch.searchQuery = true; }
+    if (ov.customSearch.searchQueryDa !== null) { ident.searchQueryDa = ov.customSearch.searchQueryDa; ident.customSearch.searchQueryDa = true; }
+  }
+  ident.usikkerhed = clarificationText(ident);
+  return ident;
+}
+
+function reanalyzeFromConfirm() {
+  if (!state.photos.length) { toast('Tilføj mindst ét billede først.'); return; }
+  state.confirmOverrides = captureConfirmOverrides(state.pendingIdent);
+  state.forceConfirm = true;
+  state.photosDirty = false;
+  running = false;
+  return runPipeline({ fromConfirm: true });
 }
 
 function fail(e) {
@@ -996,10 +1163,15 @@ function fail(e) {
 let running = false;
 let runId = 0;
 function stopRun() { runId++; running = false; toast('Stoppet'); go('home'); }
-async function runPipeline() {
+async function runPipeline({ fromConfirm = false } = {}) {
   await draftReady;
   if (running || !state.photos.length || !account.active || !onboarded) return;
-  state.visualRequested = !!$('#home-visual')?.checked;
+  if (!fromConfirm) {
+    state.confirmOverrides = null;
+    state.forceConfirm = false;
+    state.photosDirty = false;
+    state.visualRequested = !!$('#home-visual')?.checked;
+  }
   if (!isLocal() && account.server && !window.confirm('Du bruger en AI i skyen. Salgsassistent sender varebillederne til Google til sikkerhedskontrol. Godkendte fotos sendes derefter til den AI-udbyder, du har valgt. Fortsæt?')) return;
   if (isLocal()) return runLocalIdentify();
   running = true;
@@ -1019,8 +1191,10 @@ async function runPipeline() {
     if (id !== runId) return;
     const ident = await identify(images, ocr);
     if (id !== runId) return;
+    if (state.confirmOverrides) { applyConfirmOverrides(ident, state.confirmOverrides); state.confirmOverrides = null; }
+    const force = state.forceConfirm; state.forceConfirm = false;
     setStep('see', 'done');
-    if (needsCheck(ident)) return reviewIdentification(ident);
+    if (force || needsCheck(ident)) return reviewIdentification(ident);
     return runCloudContinue(ident, id, state.visualRequested);
   } catch (e) { if (id === runId) fail(e); }
 }
@@ -1145,7 +1319,13 @@ async function localAsk({ system, images, prompt, maxTokens, temperature }) {
   } finally { clearTimeout(timer); }
 }
 
-const CONDITION_DA = { new: 'ny', 'like new': 'som ny', used: 'brugt', worn: 'slidt', broken: 'defekt' };
+const CONDITION_DA = {
+  new: 'ny', ny: 'ny',
+  'like new': 'som ny', 'som ny': 'som ny',
+  used: 'brugt', brugt: 'brugt',
+  worn: 'slidt', slidt: 'slidt',
+  broken: 'defekt', 'for parts': 'defekt', defekt: 'defekt',
+};
 const PRIVATE_FACT = /serial|s\/n|\bsn\b|mac\b|imei|password|adgangskode/i;
 
 // Redder felterne ud af et svar, der er klippet over eller ikke er gyldig JSON.
@@ -1249,6 +1429,18 @@ const EMPTY_VAL = /^(empty|none|null|n\/?a|unknown|ukendt|ingen|-+|\?+)$/i;
 const SPEC_ONLY = /^[\s\d.,/x×-]*(\d+(?:[.,]\d+)?\s*(v|volt|ah|mah|wh|w|kw|hk|gb|tb|mb|mm|cm|m|kg|g|l|ml|"|tommer|inch|in)\b[\s\d.,/x×-]*)+$/i;
 // Vægt pr. type, når AI ikke giver et brugbart skøn (bruges kun til at foreslå forsendelse).
 const TYPE_WEIGHT = { electronics: 2, clothing: 1, shoes: 1.5, furniture: 20, tool: 3, kitchen: 2, toy: 1, sport: 3, vehicle: 0, vehicle_part: 5, book_media: 0.5, jewelry: 0.2, decor: 2, garden: 5, baby: 3, other: 2 };
+const COLOUR_DA = {
+  black: 'sort', white: 'hvid', grey: 'grå', gray: 'grå', 'dark grey': 'mørkegrå', 'dark gray': 'mørkegrå',
+  'light grey': 'lysegrå', 'light gray': 'lysegrå', silver: 'sølv', blue: 'blå', 'dark blue': 'mørkeblå',
+  'light blue': 'lyseblå', navy: 'marineblå', red: 'rød', 'dark red': 'mørkerød', green: 'grøn',
+  'dark green': 'mørkegrøn', 'light green': 'lysegrøn', yellow: 'gul', brown: 'brun', 'dark brown': 'mørkebrun',
+  'light brown': 'lysebrun', beige: 'beige', orange: 'orange', pink: 'lyserød', purple: 'lilla', gold: 'guld',
+};
+function normalizeColourDa(raw) {
+  const s = cleanVal(raw);
+  if (!s) return '';
+  return s.split(/\s*(?:,|\/|&|\band\b|\bog\b)\s*/i).map((p) => COLOUR_DA[p.toLowerCase()] || p).join(' og ');
+}
 function cleanVal(v) { const t = String(v == null ? '' : v).trim(); return EMPTY_VAL.test(t) ? '' : t; }
 
 function normalizeIdent(j, product) {
@@ -1267,11 +1459,26 @@ function normalizeIdent(j, product) {
     j.product_da = strip(j.product_da) || j.product_da;
   }
   const attrs = j.attributes && typeof j.attributes === 'object' ? j.attributes : {};
+  const colourDa = normalizeColourDa(attrs.colour || '');
   const attrFacts = [['colour', 'Farve'], ['material', 'Materiale'], ['size', 'Størrelse'], ['other', '']]
-    .map(([k, label]) => (attrs[k] ? (label ? `${label}: ${attrs[k]}` : String(attrs[k])) : '')).filter(Boolean);
+    .map(([k, label]) => {
+      const val = k === 'colour' ? colourDa : attrs[k];
+      return val ? (label ? `${label}: ${val}` : String(val)) : '';
+    }).filter(Boolean);
   const facts = [...attrFacts, ...(Array.isArray(j.facts) ? j.facts : []).map(String), j.condition_notes ? `Synligt slid: ${j.condition_notes}` : '']
     .filter((f) => f && !PRIVATE_FACT.test(f));
   const model = String(j.model || '').trim();
+  const fc = {};
+  if (j.field_confidence && typeof j.field_confidence === 'object') {
+    for (const k of ['brand', 'model', 'category', 'condition']) {
+      const n = Number(j.field_confidence[k]);
+      if (Number.isFinite(n)) fc[k] = Math.min(1, Math.max(0, n));
+    }
+  }
+  const accessories = window.SaleGuard.cleanFacts(
+    (Array.isArray(j.accessories) ? j.accessories : []).map((x) => cleanVal(x)).filter((f) => f && !PRIVATE_FACT.test(f)),
+    j.item_type
+  );
   const searchEn = String(j.search_en || j.search_query || [j.brand, model].filter(Boolean).join(' ') || product).trim();
   return {
     vare: String(j.product_da || product || model).trim(),
@@ -1280,13 +1487,14 @@ function normalizeIdent(j, product) {
     listingAllowed: j.listing_allowed !== false,
     safetyCategory: String(j.safety_category || 'none'),
     typeDa: cleanVal(j.product_type_da),
-    observedColour: attrs.colour || '',
+    observedColour: colourDa,
     observedWear: j.condition_notes || '',
     suggestedSize: attrs.size || '',
+    accessories,
     maerke: String(j.brand || '').trim(),
     model,
     kategori: String(j.category || ''),
-    color: attrs.colour || '',
+    color: colourDa,
     size: attrs.size || '',
     stand_gaet: CONDITION_DA[String(j.condition_guess || '').toLowerCase()] || '',
     data: [...new Set(facts)].slice(0, 12),
@@ -1299,6 +1507,7 @@ function normalizeIdent(j, product) {
     answers: {},
     soegeord: [],
     sikkerhed: Number(j.confidence) || 0,
+    fieldConfidence: fc,
     usikkerhed: '',
   };
 }
@@ -1323,18 +1532,39 @@ function withoutIdentity(name, ...identifiers) {
 
 function applyLabelEvidence(ident, ocr) {
   const label = Ocr.labelFacts(ocr?.lines || []);
+  const choices = Ocr.labelFactChoices ? Ocr.labelFactChoices(ocr?.lines || []) : {};
   const seller = Ocr.labelFacts(String(state.notes || '').split(/\r?\n/).map(text => ({ text })));
+  ident.ocrUnavailable = !ocr;
   ident.typeDa = withoutIdentity(ident.typeDa || ident.vare, ident.model, ident.modelCorrectedFrom, ident.modelRejected, ident.maerke) ||
     DANISH_TYPES[ident.itemType] || 'Vare';
   ident.details = { ...label.values, ...seller.values };
   ident.detailConflicts = label.conflicts.filter(key => !seller.values[key]);
+  ident.detailConflictOptions = Object.fromEntries(ident.detailConflicts.map(key => [key, choices[key] || []]).filter(([, opts]) => opts.length));
   for (const key of Object.keys(ident.details)) ident.fieldSource[key] = seller.values[key] ? 'user' : 'label';
-  if (ident.details.brand) ident.maerke = ident.details.brand;
+  if (ident.details.brand) {
+    if (ident.maerke && ident.maerke.toLowerCase() !== ident.details.brand.toLowerCase()) {
+      ident.brandConflict = { ai: ident.maerke, label: ident.details.brand };
+      ident.detailConflictOptions.brand = [...new Set([ident.details.brand, ident.maerke])];
+    }
+    ident.maerke = ident.details.brand;
+  }
   if (ident.detailConflicts.includes('brand')) {
     ident.maerke = '';
     ident.fieldSource.brand = 'none';
   }
-  if (ident.model && ident.fieldSource.model === 'ai') ident.modelUnverified = true;
+  if (ident.model && ident.fieldSource.model === 'ai') {
+    ident.modelUnverified = true;
+    const modelConf = ident.fieldConfidence?.model;
+    const lowConf = (Number.isFinite(modelConf) && modelConf < 0.55) || (ident.sikkerhed > 0 && ident.sikkerhed < 0.55);
+    if (lowConf) {
+      // Lav konfidens på uverificeret model: søg hellere bredere på mærke + kategori/varetype end et forkert modelgæt.
+      const fallbackDa = [ident.maerke, ident.typeDa || ident.kategori].filter(Boolean).join(' ').trim();
+      const fallbackEn = [ident.maerke, ident.kategori || ident.typeDa].filter(Boolean).join(' ').trim();
+      if (fallbackDa) ident.searchQueryDa = fallbackDa;
+      if (fallbackEn) ident.searchQuery = fallbackEn;
+      ident.lowModelConfidence = true;
+    }
+  }
   if (ident.fieldSource.model === 'label' && ocr?.fullSize.includes(false) &&
       Ocr.findCode(ident.model, ocr.lines.filter(line => ocr.fullSize[line.img])).status !== 'exact') {
     ident.fieldSource.model = 'label-only';
@@ -1342,7 +1572,32 @@ function applyLabelEvidence(ident, ocr) {
     ident.modelUnverified = true;
     ident.lowResolutionLabel = true;
   }
+  ident.usikkerhed = clarificationText(ident);
   return ident;
+}
+
+function clarificationText(ident) {
+  const hints = [];
+  if (ident.ocrUnavailable && ident.model) {
+    hints.push('Tekstlæseren kunne ikke læse billedet. Tjek modelnummeret mod typeskiltet eller tag et skarpere nærfoto.');
+  } else if (ident.modelUnverified) {
+    hints.push(modelWarnText(ident));
+  } else if (!ident.model && !['clothing', 'shoes', 'furniture', 'book_media', 'decor'].includes(ident.itemType)) {
+    hints.push('Intet modelnummer fundet. Tag evt. et nærfoto af typeskiltet eller mærkaten for et mere præcist prisforslag.');
+  }
+  if (ident.brandConflict) {
+    hints.push(`Mærket er uklart (mærkat: ${ident.brandConflict.label}, billede: ${ident.brandConflict.ai}). Vælg eller ret mærket.`);
+  }
+  if (ident.detailConflicts?.length) {
+    hints.push('Billederne viser modstridende oplysninger. Vælg den rigtige værdi herunder, eller fjern det forkerte billede.');
+  }
+  if (ident.suggestedSize && !ident.details?.size) {
+    hints.push(`Størrelsen (${ident.suggestedSize}) kunne ikke bekræftes på mærkaten. Tag evt. et nærfoto af størrelsesmærket eller ret feltet.`);
+  }
+  if (!hints.length && ident.sikkerhed > 0 && ident.sikkerhed < 0.6) {
+    hints.push('Robotten er usikker på genkendelsen. Tilføj evt. et tydeligere foto af varen eller typeskiltet.');
+  }
+  return hints[0] || '';
 }
 
 function draftDetails(ident) {
@@ -1377,7 +1632,8 @@ function groundedFacts(ident) {
 
 function danishTitle(ident) {
   if (ident.titleEdited && ident.vare) return ident.vare;
-  const type = ident.typeDa || withoutIdentity(ident.vare || '', ident.maerke, ident.model) || 'Vare';
+  const rawType = ident.typeDa || withoutIdentity(ident.vare || '', ident.maerke, ident.model) || 'Vare';
+  const type = rawType.charAt(0).toLocaleUpperCase('da-DK') + rawType.slice(1);
   const identity = [ident.maerke, ident.model].filter(Boolean).join(' ');
   const max = PLATFORMS.dba.maxTitle;
   const title = [type, identity].filter(Boolean).join(' ');
@@ -1392,15 +1648,22 @@ function orderedListings(listings) {
   return Object.fromEntries(Object.keys(PLATFORMS).filter(key => listings[key]).map(key => [key, listings[key]]));
 }
 
-function danishDrafts(ident, draft) {
+function danishDrafts(ident, draft, comps = []) {
   const platforms = ['dba', 'gul'].filter(k => settings.platforms[k]);
   if (!platforms.length) return {};
   const titel = danishTitle(ident);
+  const titelLower = titel.toLocaleLowerCase('da-DK');
   const notes = listingNotes(ident, draft);
+  const category = ident.kategori || DANISH_TYPES[ident.itemType] || '';
+  const showCategory = category && !titelLower.includes(category.toLocaleLowerCase('da-DK')) && category.toLowerCase() !== 'other';
+  const accessories = window.SaleGuard.cleanFacts(ident.accessories || [], ident.itemType);
+  // Hvis sammenlignelige annoncer bruger afhentning/levering i formatet, bevares vores faste ærlige fragtlinje sidst.
   const lines = [
     titel.replace(/[.!?]$/, '') + '.',
-    !titel.includes(ident.maerke || '') ? 'Mærke: ' + ident.maerke : '',
-    !titel.includes(ident.model || '') ? 'Model: ' + ident.model : '',
+    showCategory ? 'Kategori: ' + category : '',
+    ident.maerke && !titelLower.includes(ident.maerke.toLocaleLowerCase('da-DK')) ? 'Mærke: ' + ident.maerke : '',
+    ident.model && !titelLower.includes(ident.model.toLocaleLowerCase('da-DK')) ? 'Model: ' + ident.model : '',
+    accessories.length ? 'Synligt tilbehør: ' + accessories.join(', ') : '',
     notes,
     ...groundedFacts(ident).filter(line => !notes.includes(line)),
     COND_TXT[draft.stand]?.da[1],
@@ -1493,8 +1756,10 @@ async function runLocalIdentify() {
     setStep('see', 'active');
     const ident = await identifyLocal(images, ocr);
     if (id !== runId) return;
+    if (state.confirmOverrides) { applyConfirmOverrides(ident, state.confirmOverrides); state.confirmOverrides = null; }
+    const force = state.forceConfirm; state.forceConfirm = false;
     setStep('see', 'done');
-    if (needsCheck(ident)) return reviewIdentification(ident);
+    if (force || needsCheck(ident)) return reviewIdentification(ident);
     state.pendingIdent = ident;
     return runLocalPriceAndWrite(state.visualRequested, id);
   } catch (e) { if (id === runId) fail(e); }
@@ -1536,18 +1801,26 @@ function reviewIdentification(ident) {
 // Skal brugeren se varen, før appen går videre? Aldrig et modelnummer, der ikke står på mærkaten, uden at spørge.
 function needsCheck(ident) {
   if (settings.confirmFirst) return true;
-  if (!ident.model) return true;
+  const brandOkNoModel = ['clothing', 'shoes', 'furniture', 'book_media', 'decor'].includes(ident.itemType) &&
+    ident.fieldSource?.brand === 'label' && ident.sikkerhed >= 0.7;
+  if (!ident.model && !brandOkNoModel) return true;
   if (ident.maerke && !['label', 'user'].includes(ident.fieldSource?.brand)) return true;
-  if (ident.modelUnverified || ident.lowResolutionLabel || ident.detailConflicts?.length || (ident.suggestedSize && !ident.details?.size)) return true;
+  if (ident.brandConflict || ident.modelUnverified || ident.lowResolutionLabel || ident.detailConflicts?.length || (ident.suggestedSize && !ident.details?.size)) return true;
   if (ident.itemType === 'vehicle') return true;
   if ((ident.missing || []).length) return true;
+  if (!ident.model && brandOkNoModel) return false;
   return ident.fieldSource?.model !== 'label';
 }
+
+function endDot(s) { return String(s).trim().replace(/[.!?]+$/, '') + '.'; }
 
 function modelWarnText(ident) {
   const fs = ident.fieldSource?.model;
   if (ident.lowResolutionLabel) return 'Kladden har et lille billede af mærkaten. Bekræft modelnummeret, eller tag et nærbillede.';
-  if (fs === 'label-conflict') return 'Billederne viser forskellige modelnumre. Tjek nummeret på varen, eller lad feltet stå tomt.';
+  if (fs === 'label-conflict') {
+    const opts = ident.labelModelOptions?.length > 1 ? ` (${ident.labelModelOptions.join(' / ')})` : '';
+    return `Billederne viser forskellige modelnumre${opts}. Vælg eller ret nummeret på varen, eller tag et nærbillede af typeskiltet.`;
+  }
   if (fs === 'label-approx') return `På mærkaten står der ${ident.labelModelText}, men AI'en læste ${ident.modelCorrectedFrom || ident.model}. De ligner hinanden, men kan være to forskellige varianter. Tjek nummeret på varen, eller tag et nærbillede.`;
   if (fs === 'label-only') return `Tekstlæseren fandt ${ident.labelModelText} på mærkaten, men AI'en så ikke noget modelnummer. Tjek at det er rigtigt, eller tag et nærbillede.`;
   return `Robotten mener, det er ${ident.model}, men kunne ikke finde det i teksten på billederne. Tag et nærbillede af typeskiltet eller mærkaten, eller ret modellen herunder.`;
@@ -1567,6 +1840,7 @@ function modelField(ident, hint, updateQueries) {
       updateQueries(prev, next);
       if (next !== prev) ident.webSpecs = [];
       ident.model = next;
+      ident.modelEdited = true;
       ident.fieldSource ||= {};
       ident.fieldSource.model = next ? 'user' : 'none';
       prev = next;
@@ -1581,28 +1855,40 @@ function viewConfirm() {
   const queries = { searchQuery: 'c-query', searchQueryDa: 'c-query-da' };
   const updateQueries = (prev, next) => {
     if (!prev) return;
-    const pattern = prev.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
-    const word = new RegExp('(^|[^\\p{L}\\p{N}])' + pattern + '(?![\\p{L}\\p{N}])', 'giu');
     for (const [key, id] of Object.entries(queries)) {
       if (ident.customSearch?.[key]) continue;
-      ident[key] = String(ident[key] || '').replace(word, (_, prefix) => prefix + next).replace(/\s+/g, ' ').trim();
+      ident[key] = replaceQueryTerm(ident[key], prev, next);
       $('#' + id).value = ident[key];
     }
   };
-  const field = (id, label, value, key, hint) => h('div', { class: 'field' },
+  const field = (id, label, value, key, hint, extra) => h('div', { class: 'field' },
     h('label', { for: id }, label),
     h('input', { type: 'text', id, value: value || '', oninput: (e) => {
-      if (key === 'maerke') { ident.webSpecs = []; updateQueries(ident.maerke, e.target.value); }
+      if (key === 'maerke') { ident.webSpecs = []; updateQueries(ident.maerke, e.target.value); ident.brandConflict = null; }
       ident[key] = e.target.value;
       if (key === 'vare') ident.titleEdited = true;
-      if (key === 'maerke') { ident.fieldSource ||= {}; ident.fieldSource.brand = 'user'; }
+      if (key === 'observedColour') ident.colourEdited = true;
+      if (key === 'observedWear') ident.wearEdited = true;
+      if (key === 'maerke') { ident.fieldSource ||= {}; ident.fieldSource.brand = e.target.value.trim() ? 'user' : 'none'; ident.brandEdited = true; }
       if (queries[key]) { ident.customSearch ||= {}; ident.customSearch[key] = true; }
     } }),
+    extra || null,
     hint ? h('span', { class: 'hint' }, hint) : null);
+  const choiceChips = (options, current, onPick) => {
+    if (!options || !options.length) return null;
+    return h('div', { class: 'choice-row' },
+      h('span', { class: 'hint' }, 'Fundet på billederne:'),
+      options.map((opt) => h('button', {
+        type: 'button',
+        class: 'choice-chip' + (current === opt ? ' is-picked' : ''),
+        onclick: () => onPick(opt),
+      }, opt)));
+  };
   const detailFields = Object.entries(DETAIL_LABELS).flatMap(([key, label]) => {
     const value = ident.details?.[key] || '';
     const conflict = ident.detailConflicts?.includes(key);
-    const hint = conflict ? 'Modstridende værdier på billederne. Ret feltet, hvis du kender værdien.' :
+    const conflictOpts = ident.detailConflictOptions?.[key] || [];
+    const hint = conflict ? 'Modstridende værdier på billederne. Vælg en værdi eller ret feltet.' :
       key === 'size' && !value && ident.suggestedSize ? 'AI foreslog ' + ident.suggestedSize + '. Indtast værdien, hvis du kan bekræfte den.' :
         ident.fieldSource?.[key] === 'user' ? 'Fra dine oplysninger.' : 'Aflæst på mærkaten.';
     if (!value && !conflict && !(key === 'size' && ident.suggestedSize)) return [];
@@ -1611,33 +1897,126 @@ function viewConfirm() {
       h('input', { type: 'text', id: 'c-' + key, value, oninput: e => {
         ident.details ||= {}; ident.details[key] = e.target.value.trim();
         ident.fieldSource ||= {}; ident.fieldSource[key] = 'user';
-      } }), h('span', { class: 'hint' }, hint))];
+      } }),
+      conflictOpts.length ? choiceChips(conflictOpts, value, (opt) => {
+        ident.details ||= {}; ident.details[key] = opt;
+        ident.fieldSource ||= {}; ident.fieldSource[key] = 'user';
+        ident.detailConflicts = (ident.detailConflicts || []).filter((c) => c !== key);
+        const inp = $('#c-' + key);
+        if (inp) inp.value = opt;
+        render();
+      }) : null,
+      h('span', { class: 'hint' }, hint))];
   });
   const questions = (ident.missing || []).map((q, i) => h('div', { class: 'field' },
     h('label', { for: `c-q${i}` }, q),
     h('input', { type: 'text', id: `c-q${i}`, value: (ident.answers || {})[q] || '', placeholder: 'Skriv svaret, eller lad stå tomt', oninput: (e) => { ident.answers = ident.answers || {}; ident.answers[q] = e.target.value; } })));
+  const modelChoices = (ident.fieldSource?.model === 'label-conflict' || ident.fieldSource?.model === 'label-approx')
+    ? [...new Set([...(ident.labelModelOptions || []), ident.modelCorrectedFrom, ident.model].filter(Boolean))]
+    : [];
+  const brandOpts = ident.detailConflictOptions?.brand || (ident.brandConflict ? [ident.brandConflict.label, ident.brandConflict.ai] : []);
+  const summaryText = [
+    'Robotten fandt: ' + endDot(ident.vare || 'ukendt vare'),
+    ident.maerke ? ' Mærke: ' + endDot(ident.maerke) : '',
+    ident.model ? ' Model: ' + endDot(ident.model) : '',
+  ].join('');
+  const brandBadge = ident.fieldSource?.brand === 'label' || ident.fieldSource?.brand === 'user'
+    ? h('span', { class: 'badge badge-ok' }, ident.fieldSource.brand === 'user' ? 'Mærke: rettet' : 'Mærke: på mærkat')
+    : ident.maerke
+      ? h('span', { class: 'badge badge-warn' }, 'Mærke: tjek')
+      : h('span', { class: 'badge badge-info' }, 'Mærke: ukendt');
+  const modelBadge = ident.fieldSource?.model === 'label'
+    ? h('span', { class: 'badge badge-ok' }, 'Model: bekræftet')
+    : ident.fieldSource?.model === 'user'
+      ? h('span', { class: 'badge badge-ok' }, 'Model: rettet')
+      : ident.model
+        ? h('span', { class: 'badge badge-warn' }, 'Model: skal tjekkes')
+        : h('span', { class: 'badge badge-info' }, 'Model: ingen');
   return [
     topBar({ left: h('button', { class: 'icon-btn', 'aria-label': 'Tilbage', onclick: () => go('home') }, icon('back'), 'Tilbage'), right: h('span', { class: 'bar-title' }, 'Er det rigtigt?') }),
     h('div', { class: 'stack' },
-      h('div', { class: 'shots' }, state.photos.slice(0, 4).map((p, i) => h('div', { class: 'shot' }, h('img', { src: p.thumb, alt: `Billede ${i + 1}` })))),
+      h('div', { class: 'notice', id: 'confirm-summary' },
+        h('div', { class: 'card-head' },
+          h('strong', {}, summaryText),
+          h('span', { class: 'step-pill' }, 'Trin 2 af 3')),
+        h('span', {}, ident.usikkerhed || 'Tjek oplysningerne herunder, og tryk derefter Find pris og skriv annonce.'),
+        h('div', { class: 'badges' }, brandBadge, modelBadge)),
+      h('section', { class: 'card' },
+        h('div', { class: 'card-head' },
+          h('h2', { class: 'card-title' }, `Dine billeder (${state.photos.length} af 4)`)),
+        h('div', { class: 'shots' },
+          state.photos.slice(0, 4).map((p, i) => h('div', { class: 'shot' },
+            h('img', { src: p.thumb, alt: `Billede ${i + 1}` }),
+            h('button', { 'aria-label': `Fjern billede ${i + 1}`, onclick: () => {
+              state.photos.splice(i, 1);
+              saveDraft();
+              if (!state.photos.length) { state.pendingIdent = null; state.photosDirty = false; go('home'); return; }
+              state.photosDirty = true;
+              render();
+            } }, '×'))),
+          state.photos.length < 4 ? h('button', { class: 'shot-add', id: 'btn-confirm-camera', onclick: () => { state.rerunAfterPhoto = false; $('#file-camera').click(); } }, h('span', {}, icon('plus'), h('br'), 'Tilføj foto')) : null),
+        h('div', { class: 'row' },
+          state.photos.length < 4 ? h('button', { class: 'btn quiet small', id: 'btn-confirm-gallery', onclick: () => $('#file-gallery').click() }, icon('image'), 'Vælg fra galleri') : null,
+          h('button', { class: state.photosDirty ? 'btn small' : 'btn quiet small', id: 'btn-reanalyze', onclick: reanalyzeFromConfirm }, 'Læs billeder igen')),
+        state.photosDirty ? h('p', { class: 'hint' }, 'Du har ændret billederne. Tryk "Læs billeder igen" for at opdatere med de nye fotos (dine rettelser bevares).') : null),
       ident.itemType === 'vehicle' ? h('div', { class: 'notice warn' }, h('strong', {}, 'Køretøjer'), 'Prisen afhænger især af årgang og kilometer. Skriv dem herunder. Appen udfylder ikke DBA Motor og Bilbasen endnu, men du får tekst og prisforslag.') : null,
-      field('c-name', 'Varen', ident.vare, 'vare'),
-      field('c-brand', 'Mærke', ident.maerke, 'maerke', ident.detailConflicts?.includes('brand') ? 'Forskellige mærker på billederne. Tjek mærket.' :
-        ident.fieldSource?.brand === 'label' ? 'Aflæst på mærkaten.' : 'Tjek mærket, eller lad feltet stå tomt.'),
-      ident.modelUnverified ? h('div', { class: 'notice warn', id: 'model-warn' }, h('strong', {}, 'Tjek modelnummeret'),
-        modelWarnText(ident),
-        state.photos.length < 4 ? h('button', { class: 'btn quiet small', id: 'btn-closeup', style: 'margin-top:10px', onclick: () => { state.rerunAfterPhoto = true; $('#file-camera').click(); } }, icon('plus'), 'Tag nærbillede og læs igen') : null) : null,
-      modelField(ident, ident.fieldSource?.model === 'label'
-        ? 'Læst ens af både tekstlæser og AI.'
-        : ident.model ? 'Tjek det mod etiketten. Priserne findes ud fra modellen.' : 'Udfyld, hvis du kender den. Ellers bruges mærke og type.', updateQueries),
-      ...detailFields,
-      ident.observedColour ? field('c-colour', 'Synlig farve', ident.observedColour, 'observedColour', 'Visuelt forslag fra billederne.') : null,
-      ident.observedWear ? field('c-wear', 'Synlige spor eller fejl', ident.observedWear, 'observedWear', 'Visuelt forslag fra billederne.') : null,
-      questions.length ? h('h2', { class: 'section-title' }, 'Robotten mangler') : null,
-      ...questions,
-      field('c-query', 'Søgeord (eBay)', ident.searchQuery, 'searchQuery'),
-      field('c-query-da', 'Søgeord til manuelt opslag på DBA', ident.searchQueryDa, 'searchQueryDa'),
-      state.photos.length ? visualChoice('c-visual', state.visualRequested) : null,
+      h('section', { class: 'card' },
+        h('h2', { class: 'card-title' }, 'Vare og mærkat'),
+        field('c-name', 'Varen', ident.vare, 'vare'),
+        field('c-brand', 'Mærke', ident.maerke, 'maerke',
+          ident.detailConflicts?.includes('brand') ? 'Forskellige mærker på billederne. Vælg eller ret mærket.' :
+            ident.brandConflict ? `Mærkat viste ${ident.brandConflict.label}, billedet lignede ${ident.brandConflict.ai}. Vælg det rigtige.` :
+              ident.fieldSource?.brand === 'label' ? 'Aflæst på mærkaten.' :
+                ident.fieldSource?.brand === 'user' ? 'Fra dine rettelser.' : 'Tjek mærket, eller lad feltet stå tomt.',
+          brandOpts.length ? choiceChips(brandOpts, ident.maerke, (opt) => {
+            const prev = ident.maerke;
+            ident.maerke = opt;
+            ident.fieldSource ||= {}; ident.fieldSource.brand = 'user';
+            ident.brandConflict = null;
+            ident.detailConflicts = (ident.detailConflicts || []).filter((c) => c !== 'brand');
+            updateQueries(prev, opt);
+            const inp = $('#c-brand');
+            if (inp) inp.value = opt;
+            render();
+          }) : null),
+        ident.modelUnverified ? h('div', { class: 'notice warn', id: 'model-warn' }, h('strong', {}, 'Tjek modelnummeret'),
+          modelWarnText(ident),
+          modelChoices.length > 1 ? choiceChips(modelChoices, ident.model, (opt) => {
+            const prev = ident.model;
+            if (prev && !ident.titleEdited && ident.vare.includes(prev)) ident.vare = ident.vare.split(prev).join(opt);
+            updateQueries(prev, opt);
+            ident.model = opt;
+            ident.fieldSource ||= {}; ident.fieldSource.model = 'user';
+            ident.modelUnverified = false;
+            const inp = $('#c-model');
+            if (inp) inp.value = opt;
+            render();
+          }) : null,
+          state.photos.length < 4 ? h('button', { class: 'btn quiet small', id: 'btn-closeup', style: 'margin-top:10px', onclick: () => { state.rerunAfterPhoto = true; $('#file-camera').click(); } }, icon('plus'), 'Tag nærbillede og læs igen') : null) : null,
+        modelField(ident, ident.fieldSource?.model === 'label'
+          ? 'Læst ens af både tekstlæser og AI.'
+          : ident.fieldSource?.model === 'user'
+            ? 'Fra dine rettelser.'
+            : ident.model ? 'Tjek det mod etiketten. Priserne findes ud fra modellen.' : 'Udfyld, hvis du kender den. Ellers bruges mærke og type.', updateQueries),
+        ...detailFields,
+        ident.observedColour ? field('c-colour', 'Synlig farve', ident.observedColour, 'observedColour', 'Visuelt forslag fra billederne.') : null,
+        ident.observedWear ? field('c-wear', 'Synlige spor eller fejl', ident.observedWear, 'observedWear', 'Visuelt forslag fra billederne.') : null,
+        h('div', { class: 'field' },
+          h('label', { for: 'c-stand' }, 'Stand'),
+          h('select', { id: 'c-stand', onchange: (e) => { state.stand = e.target.value; saveDraftForm(); } },
+            STAND.map((s) => h('option', { value: s, selected: s === state.stand }, s || 'Ikke oplyst'))),
+          ident.stand_gaet && !state.stand ? h('span', { class: 'hint' }, `Billedet ligner: ${ident.stand_gaet}. Vælg stand, hvis den skal med i annoncen.`) : null),
+        h('div', { class: 'field' },
+          h('label', { for: 'c-notes' }, 'Noter til annoncen'),
+          h('input', { type: 'text', id: 'c-notes', value: state.notes, placeholder: 'Fx: følger med strømkabel, mål eller tilbehør', oninput: (e) => { state.notes = e.target.value; saveDraftForm(); } }))),
+      questions.length ? h('section', { class: 'card' },
+        h('h2', { class: 'card-title' }, 'Robotten mangler'),
+        ...questions) : null,
+      h('section', { class: 'card' },
+        h('h2', { class: 'card-title' }, 'Søgeord til prissøgning'),
+        field('c-query', 'Søgeord (eBay)', ident.searchQuery, 'searchQuery'),
+        field('c-query-da', 'Søgeord til manuelt opslag på DBA', ident.searchQueryDa, 'searchQueryDa'),
+        state.photos.length ? visualChoice('c-visual', state.visualRequested) : null),
       (ident.ocr && ident.ocr.text) || ident.labelText ? h('details', { class: 'comps' }, h('summary', {}, 'Tekst, robotten læste på billedet'), h('p', { class: 'hint', style: 'padding:0 16px 12px;white-space:pre-wrap' }, (ident.ocr && ident.ocr.text) || ident.labelText)) : null,
       h('button', { class: 'btn go', id: 'btn-confirm', onclick: () => {
         ident.vare = String(ident.vare || '').trim(); ident.model = String(ident.model || '').trim(); ident.maerke = String(ident.maerke || '').trim();
@@ -1749,6 +2128,8 @@ function setPrice(dkk, { tick = true } = {}) {
   if (tag && tick) { tag.classList.remove('tick'); void tag.offsetWidth; tag.classList.add('tick'); }
   const el = $('#panel-price');
   if (el) fillPanelPrice(el);
+  const warn = $('#panel-price-warn');
+  if (warn) warn.hidden = !!(r.priceDkk > 0);
   persistResult();
 }
 
@@ -1779,20 +2160,38 @@ function stepPrice(direction) {
   setPrice(Math.max(0, v + direction * step));
 }
 
+function priceSourceSummary(r) {
+  if (!r.comps || !r.comps.length) return '';
+  const counts = {};
+  for (const c of r.comps) {
+    const label = c.manual ? 'Manuel sammenligning' : (c.kilde || 'Ukendt kilde');
+    counts[label] = (counts[label] || 0) + 1;
+  }
+  const bySource = Object.entries(counts).map(([k, n]) => `${k} (${n})`).join(', ');
+  const basis = r.ident?.model ? 'samme model' : r.comps.some((c) => c.match === 'visual' || c.visual) ? 'billedmatch' : 'lignende varer';
+  return `Prisgrundlag: ${bySource} · ${basis}.`;
+}
+
 function viewResult() {
   const r = state.result;
   const out = [
     topBar({
-      left: h('button', { class: 'icon-btn', id: 'btn-home', 'aria-label': 'Tilbage til forsiden', onclick: () => { state.photos = []; state.stand = ''; state.notes = ''; saveDraftForm(); saveDraft(); go('home'); } }, icon('back'), 'Ny vare'),
+      left: h('button', { class: 'icon-btn', id: 'btn-home', 'aria-label': 'Tilbage til forsiden', onclick: () => { state.photos = []; state.stand = ''; state.notes = ''; state.pendingIdent = null; state.confirmOverrides = null; state.forceConfirm = false; state.photosDirty = false; saveDraftForm(); saveDraft(); go('home'); } }, icon('back'), 'Ny vare'),
       right: h('button', { class: 'icon-btn', 'aria-label': 'Indstillinger', onclick: () => go('settings') }, icon('gear')),
     }),
   ];
 
-  out.push(h('h1', { class: 'item-name' }, r.name),
-    h('p', { class: 'item-sub' }, [r.ident.kategori, r.stand].filter(Boolean).join(' · ')));
+  const thumbSrc = r.thumb || (r.thumbs && r.thumbs[0]) || '';
+  const body = [];
+  body.push(h('div', { class: 'result-head' },
+    thumbSrc ? h('img', { class: 'result-thumb', src: thumbSrc, alt: '' }) : null,
+    h('div', { style: 'min-width:0;flex:1' },
+      h('span', { class: 'step-pill', style: 'margin-bottom:6px' }, 'Trin 3 af 3 · Pris og annonce'),
+      h('h1', { class: 'item-name', style: 'margin-top:0' }, r.name),
+      h('p', { class: 'item-sub' }, [r.ident.kategori || DANISH_TYPES[r.ident.itemType], r.stand].filter(Boolean).join(' · ')))));
 
   if (!isLocal() || localAi()) {
-    out.push(h('button', { class: 'btn quiet small', id: 'btn-fix', style: 'margin-top:10px', onclick: () => {
+    body.push(h('button', { class: 'btn quiet small', id: 'btn-fix', style: 'justify-self:start', onclick: () => {
       state.pendingIdent = structuredClone(r.ident);
       if (state.photosFor !== r.id || !state.photos.length) state.photos = listingThumbs(r).map((t) => ({ dataUrl: t, thumb: t }));
       state.photosFor = null;
@@ -1802,81 +2201,100 @@ function viewResult() {
       go('confirm');
     } }, 'Forkert vare? Ret og søg igen'));
   }
-  if (!r.ident.model) out.push(h('p', { class: 'hint', style: 'margin-top:10px' }, 'Intet modelnummer fundet. Robotten søger efter lignende varer ud fra mærke og type. Tjek pris og detaljer før udgivelse.'));
+  if (!r.ident.model) body.push(h('p', { class: 'hint' }, 'Intet modelnummer fundet. Robotten søger efter lignende varer ud fra mærke og type. Tjek pris og detaljer før udgivelse.'));
 
   if (r.ident.sikkerhed && r.ident.sikkerhed < 0.6) {
-    out.push(h('div', { class: 'notice warn', style: 'margin-top:12px' },
+    body.push(h('div', { class: 'notice warn' },
       h('strong', {}, 'Robotten er usikker på varen'),
       r.ident.usikkerhed || 'Tjek navnet og modelnummeret, før du bruger prisen.'));
   }
 
   // Varer uden mærke/model (møbler, tøj ...) har ofte en meget bred prisspredning.
   if (r.stats && r.stats.n >= 4 && r.stats.q1 > 0 && r.stats.q3 / r.stats.q1 >= 4) {
-    out.push(h('div', { class: 'notice', style: 'margin-top:12px' },
+    body.push(h('div', { class: 'notice' },
       h('strong', {}, 'Priserne svinger meget'),
       `Lignende varer sælges fra ${fmt(r.stats.q1)} til ${fmt(r.stats.q3)} kr. Mærke, størrelse og stand betyder meget her, så se på de fundne annoncer og ret prisen, hvis din vare er finere eller mere almindelig.`));
   }
 
-  // prisskiltet
+  // priskiltet og beviser i ét samlet priskort
   const priceInput = h('input', {
     id: 'price-input', class: 'tag-input', type: 'text', inputmode: 'numeric', 'aria-label': 'Pris i kroner', placeholder: '–',
     value: r.priceDkk || '',
     oninput: (e) => { const n = Number(e.target.value.replace(/\D/g, '')); e.target.value = n ? String(n) : ''; setPrice(n || 0, { tick: false }); },
   });
-  out.push(h('section', { class: 'tag-wrap', 'aria-label': 'Salgspris' },
-    h('div', { class: 'tag' },
-      h('span', { class: 'tag-hole' }),
-      h('div', { class: 'tag-shape' },
-        h('div', { class: 'tag-body' }, h('div', { class: 'tag-label' }, 'Sælg til'),
-          h('div', { class: 'tag-price' }, priceInput, h('span', { class: 'tag-cur' }, 'kr.'))))),
-    h('div', { class: 'seg', role: 'group', 'aria-label': 'Prisstrategi' },
-      Object.entries(STRATEGIES).map(([k, s]) => h('button', {
-        'data-strategy': k,
-        'aria-pressed': String(r.strategy === k),
-        onclick: () => {
-          r.strategy = k;
-          if (r.stats) setPrice(niceDkk(strategyPrice(r.stats, k)));
-          else persistResult(r);
-          for (const b of document.querySelectorAll('.seg button')) b.setAttribute('aria-pressed', String(b.dataset.strategy === k));
-        },
-      }, s.label, r.stats ? h('small', { class: 'seg-price' }, fmt(niceDkk(strategyPrice(r.stats, k))) + ' kr.') : null))),
-    h('div', { class: 'row', style: 'width:100%' },
-      h('button', { class: 'btn quiet small', 'aria-label': 'Sænk prisen', onclick: () => stepPrice(-1) }, '− Billigere'),
-      h('button', { class: 'btn quiet small', 'aria-label': 'Hæv prisen', onclick: () => stepPrice(1) }, '+ Dyrere'))));
+  const priceCardKids = [
+    h('div', { class: 'card-head' },
+      h('h2', { class: 'card-title' }, 'Prisforslag og kilder'),
+      r.stats ? h('span', { class: 'badge badge-ok' }, `${r.stats.n} ${r.stats.usedSold ? 'solgte' : 'fund'}`) : h('span', { class: 'badge badge-warn' }, 'Skriv egen pris')),
+    h('section', { class: 'tag-wrap', style: 'margin:8px 0 4px', 'aria-label': 'Salgspris' },
+      h('div', { class: 'tag' },
+        h('span', { class: 'tag-hole' }),
+        h('div', { class: 'tag-shape' },
+          h('div', { class: 'tag-body' }, h('div', { class: 'tag-label' }, 'Sælg til'),
+            h('div', { class: 'tag-price' }, priceInput, h('span', { class: 'tag-cur' }, 'kr.'))))),
+      h('div', { class: 'seg', role: 'group', 'aria-label': 'Prisstrategi' },
+        Object.entries(STRATEGIES).map(([k, s]) => h('button', {
+          'data-strategy': k,
+          'aria-pressed': String(r.strategy === k),
+          onclick: () => {
+            r.strategy = k;
+            if (r.stats) setPrice(niceDkk(strategyPrice(r.stats, k)));
+            else persistResult(r);
+            for (const b of document.querySelectorAll('.seg button')) b.setAttribute('aria-pressed', String(b.dataset.strategy === k));
+          },
+        }, s.label, r.stats ? h('small', { class: 'seg-price' }, fmt(niceDkk(strategyPrice(r.stats, k))) + ' kr.') : null))),
+      h('div', { class: 'row', style: 'width:100%' },
+        h('button', { class: 'btn quiet small', 'aria-label': 'Sænk prisen', onclick: () => stepPrice(-1) }, '− Billigere'),
+        h('button', { class: 'btn quiet small', 'aria-label': 'Hæv prisen', onclick: () => stepPrice(1) }, '+ Dyrere'))),
+  ];
 
-  // beviser for prisen
+  const srcText = priceSourceSummary(r);
   if (r.stats) {
     const s = r.stats;
-    out.push(h('p', { class: 'stats' },
+    priceCardKids.push(h('p', { class: 'stats', id: 'price-stats' },
       'Midtpris ', h('b', {}, `${fmt(s.median)} kr.`), ` af ${s.n} ${s.usedSold ? 'solgte' : 'annoncer'} · gennemsnit `, h('b', {}, `${fmt(s.mean)} kr.`),
       ` · fra ${fmt(s.min)} til ${fmt(s.max)} kr.`));
-    if (s.n < 3) out.push(h('div', { class: 'notice warn', style: 'margin-top:10px' }, h('strong', {}, 'Få sammenligninger'), 'Prisen er et groft bud. Tjek listen herunder, før du bruger den.'));
+    if (srcText) priceCardKids.push(h('p', { class: 'price-source', id: 'price-source' }, srcText));
+    if (s.n < 3) {
+      const rangeMsg = s.n === 2
+        ? `Spændvidde: fra ${fmt(s.min)} til ${fmt(s.max)} kr. Prisen er et groft bud på få fund – tjek listen herunder.`
+        : `Kun 1 sammenligning fundet (${fmt(s.median)} kr.) – for få fund til en sikker spændvidde. Tjek listen herunder.`;
+      priceCardKids.push(h('div', { class: 'notice warn', id: 'few-comps-warn' }, h('strong', {}, 'Få sammenligninger'), rangeMsg));
+    }
   } else {
-    out.push(h('div', { class: 'notice warn' }, h('strong', {}, r.comps.length ? 'Skriv din egen pris' : 'Ingen priser fundet'),
-      r.errors?.research || r.note || 'Skriv din egen pris på skiltet.'));
+    const emptyMsg = r.target === 'defekt'
+      ? 'Varen er sat til defekt eller til reservedele. Sammenligningerne gælder fungerende varer – sæt selv prisen.'
+      : (r.errors?.research || r.note || 'Vi gætter ikke priser uden sammenligninger. Skriv din egen pris på skiltet.');
+    priceCardKids.push(h('div', { class: 'notice warn', id: 'noprice-guide' },
+      h('strong', {}, r.comps.length ? 'Skriv din egen pris' : 'Ingen priser fundet'),
+      emptyMsg,
+      h('p', { class: 'hint', style: 'margin-top:8px' }, 'Sådan kommer du videre: skriv din egen pris på det gule skilt, søg dybere, eller tilføj en sammenligning fra en anden side.'),
+      h('div', { class: 'row', style: 'flex-wrap:wrap;gap:8px;margin-top:10px' },
+        h('button', { class: 'btn quiet small', id: 'btn-focus-price', onclick: () => { const el = $('#price-input'); if (el) { el.focus(); el.scrollIntoView({ behavior: 'smooth', block: 'center' }); } } }, 'Skriv pris på skiltet'),
+        h('button', { class: 'btn quiet small', id: 'btn-open-manual-comp', onclick: () => { const d = $('#manual-comp'); if (d) { d.open = true; d.scrollIntoView({ behavior: 'smooth', block: 'center' }); $('#mc-title')?.focus(); } } }, 'Tilføj sammenligning'))));
   }
   if (r.sources) {
     const names = { ebay: 'eBay', dba: 'DBA', gul: 'GulogGratis' };
-    out.push(h('p', { class: 'stats' }, Object.entries(r.sources).map(([k, v]) => v.ok ? `${names[k] || k}: ${v.matched} af ${v.found} annoncer ${r.ident.model ? "var samme model" : "lignede din vare"}` : `${names[k] || k}: ${v.error}`).join(' · ') + '.'));
+    priceCardKids.push(h('p', { class: 'stats' }, Object.entries(r.sources).map(([k, v]) => v.ok ? `${names[k] || k}: ${v.matched} af ${v.found} annoncer ${r.ident.model ? "var samme model" : "lignede din vare"}` : `${names[k] || k}: ${v.error}`).join(' · ') + '.'));
   }
   if (r.priceKind === 'udbudt' && r.comps.length) {
     const checkedEbay = r.comps.every((c) => c.kilde === 'eBay DE' && c.checkedAt);
-    out.push(h('p', { class: 'stats' }, (checkedEbay ? 'Udbudspriser fra eBay Tyskland.' : 'Udbudspriser fra de viste annoncer.') +
+    priceCardKids.push(h('p', { class: 'stats' }, (checkedEbay ? 'Udbudspriser fra eBay Tyskland.' : 'Udbudspriser fra de viste annoncer.') +
       (r.ident.model ? ' Beløbene i kroner er omtrentlige.' : ' Lignende varer kan have en anden model, stand eller størrelse.')));
   }
   if (r.comps.some((c) => c.valuta && c.valuta !== 'DKK')) {
-    out.push(h('p', { class: 'hint', id: 'fx-hint' }, settings.ratesAt
+    priceCardKids.push(h('p', { class: 'hint', id: 'fx-hint' }, settings.ratesAt
       ? `Valutakurser: ${settings.ratesSource || 'ukendt kilde'}, ${settings.ratesAt}.`
       : 'Fremmed valuta er omregnet med indbyggede ca.-kurser uden dato.'));
   }
-  if (r.nypris) out.push(h('p', { class: 'stats' }, `Ny pris: ca. ${fmt(r.nypris.pris)} ${r.nypris.valuta || ''}${r.nypris.kilde ? ' hos ' + r.nypris.kilde : ''}.`));
-  if (r.note && r.stats) out.push(h('p', { class: 'stats' }, r.note));
-  if (r.ident.webSpecs?.length) out.push(h('details', { class: 'comps' }, h('summary', {}, 'Produktdata med kilder'),
+  if (r.nypris) priceCardKids.push(h('p', { class: 'stats' }, `Ny pris: ca. ${fmt(r.nypris.pris)} ${r.nypris.valuta || ''}${r.nypris.kilde ? ' hos ' + r.nypris.kilde : ''}.`));
+  if (r.note && r.stats) priceCardKids.push(h('p', { class: 'stats' }, r.note));
+  if (r.ident.webSpecs?.length) priceCardKids.push(h('details', { class: 'comps' }, h('summary', {}, 'Produktdata med kilder'),
     h('ul', {}, r.ident.webSpecs.map(({ name, value, sources }) => h('li', {}, `${name}: ${value} · `,
       sources.map((url, i) => h('a', { href: url, target: '_blank', rel: 'noopener noreferrer' }, `Kilde ${i + 1} `)))))));
 
   if (r.comps.length) {
-    out.push(h('details', { class: 'comps' }, h('summary', {}, `Se de ${r.comps.length} sammenligninger`),
+    priceCardKids.push(h('details', { class: 'comps', style: 'margin-top:2px' }, h('summary', {}, `Se de ${r.comps.length} sammenligninger`),
       h('ul', { class: 'comp-list' }, r.comps.map((c) => {
         const dkk = toDkk(c.pris, c.valuta);
         return h('li', { class: 'comp' },
@@ -1889,7 +2307,7 @@ function viewResult() {
             dkk ? `ca. ${fmt(dkk)} kr.` : ''].filter(Boolean).join(' · ')));
       }))));
   }
-  out.push(h('details', { class: 'comps', id: 'manual-comp' },
+  priceCardKids.push(h('details', { class: 'comps', id: 'manual-comp', style: 'margin-top:0' },
     h('summary', {}, 'Tilføj sammenligning fra en anden side'),
     h('p', { class: 'hint', style: 'padding:0 16px' }, 'Find varen på en salgsside via søge-linksene nedenfor (fx Tradera eller Vinted), og indtast det, du ser. Din indtastning tæller med i prislejet og markeres som manuel.'),
     h('div', { style: 'padding:0 16px 12px;display:grid;gap:8px' },
@@ -1909,30 +2327,37 @@ function viewResult() {
     ['eBay', 'https://www.ebay.com/sch/i.html?_nkw=' + encodeURIComponent(manualQuery), manualQuery],
     ['Tradera', 'https://www.tradera.com/search?q=' + encodeURIComponent(manualQuery), manualQuery],
   ].filter(([, , q]) => q);
-  if (manualLinks.length) out.push(h('div', { class: 'row', style: 'flex-wrap:wrap;gap:8px;margin-top:12px' },
+  if (manualLinks.length) priceCardKids.push(h('div', { class: 'link-grid' },
     manualLinks.map(([name, href]) => h('a', { class: 'btn quiet small', href, target: '_blank', rel: 'noopener noreferrer' }, `Søg selv på ${name}`))));
-  out.push(h('div', { class: 'row', style: 'flex-wrap:wrap;gap:8px;margin-top:10px' },
+  priceCardKids.push(h('div', { class: 'row', style: 'flex-wrap:wrap;gap:8px' },
     h('button', { class: 'btn quiet small', id: 'btn-refresh-prices', onclick: refreshPrices }, 'Opdater priser'),
     h('button', { class: 'btn quiet small', id: 'btn-deep-search', onclick: deepSearch }, 'Søg dybt – grundig søgning')));
-  if (r.deepQueries?.length) out.push(h('p', { class: 'hint' }, `Dyb søgning brugte: ${r.deepQueries.join(' · ')}`));
+  if (r.deepQueries?.length) priceCardKids.push(h('p', { class: 'hint' }, `Dyb søgning brugte: ${r.deepQueries.join(' · ')}`));
+
+  body.push(h('section', { class: 'card' }, ...priceCardKids));
 
   // annoncer
   const keys = Object.keys(r.listings || {});
   if (r.errors?.listings) {
-    out.push(h('div', { class: 'notice warn', style: 'margin-top:20px' }, h('strong', {}, 'Annoncerne blev ikke skrevet'), r.errors.listings,
+    body.push(h('div', { class: 'notice warn' }, h('strong', {}, 'Annoncerne blev ikke skrevet'), r.errors.listings,
       h('button', { class: 'btn small quiet', style: 'margin-top:10px', onclick: regenerateListings }, 'Skriv annoncerne igen')));
   }
   if (keys.length) {
     if (!keys.includes(state.tab)) state.tab = keys[0];
-    out.push(h('button', { class: 'btn go', id: 'btn-publish-all', style: 'margin-top:22px', onclick: publishAll }, icon('out'), `Lav opslag på alle ${keys.length} sider`));
-    out.push(h('div', { class: 'tabs', role: 'tablist' }, keys.map((k) => h('button', {
-      role: 'tab', 'aria-selected': String(state.tab === k),
-      onclick: () => { state.tab = k; render(); },
-    }, PLATFORMS[k].name))));
-    out.push(h('p', { class: 'hint', style: 'margin:6px 0 0' }, 'Swipe til venstre for næste platform · til højre for tilbage'));
-    out.push(listingPanel(state.tab));
-    if (!r.errors?.listings) out.push(h('button', { class: 'btn quiet small', id: 'btn-regenerate-listings', onclick: regenerateListings }, 'Skriv udkastet igen'));
+    body.push(h('section', { class: 'card' },
+      h('div', { class: 'card-head' },
+        h('h2', { class: 'card-title' }, 'Redigerbar annonce'),
+        h('span', { class: 'badge badge-info' }, `${keys.length} ${keys.length === 1 ? 'platform' : 'platforme'}`)),
+      h('button', { class: 'btn go', id: 'btn-publish-all', onclick: publishAll }, icon('out'), `Lav opslag på alle ${keys.length} sider`),
+      h('div', { class: 'tabs', style: 'margin:4px 0 0', role: 'tablist' }, keys.map((k) => h('button', {
+        role: 'tab', 'aria-selected': String(state.tab === k),
+        onclick: () => { state.tab = k; render(); },
+      }, PLATFORMS[k].name))),
+      h('p', { class: 'hint' }, 'Swipe til venstre for næste platform · til højre for tilbage'),
+      listingPanel(state.tab),
+      !r.errors?.listings ? h('button', { class: 'btn quiet small', id: 'btn-regenerate-listings', onclick: regenerateListings }, 'Skriv udkastet igen') : null));
   }
+  out.push(h('div', { class: 'stack' }, ...body));
   return out;
 }
 
@@ -2048,8 +2473,13 @@ function listingPanel(pf) {
     }
     toast(ok ? `${what} er kopieret` : 'Kunne ikke kopiere. Hold fingeren på teksten og vælg kopiér.');
   };
+  const metaTags = [
+    (r.ident.kategori || DANISH_TYPES[r.ident.itemType]) ? `Kategori: ${r.ident.kategori || DANISH_TYPES[r.ident.itemType]}` : '',
+    (pf === 'dba' || pf === 'gul' ? r.ident.searchQueryDa : r.ident.searchQuery) ? `Søgeord: ${pf === 'dba' || pf === 'gul' ? r.ident.searchQueryDa : r.ident.searchQuery}` : '',
+  ].filter(Boolean).join(' · ');
   return h('section', { class: 'panel', role: 'tabpanel' },
     priceEl,
+    metaTags ? h('p', { class: 'hint', id: 'panel-meta' }, metaTags) : null,
     r.ident.itemType !== 'vehicle' ? h('div', { class: 'field' },
       h('label', { for: 'l-package-weight' }, 'Pakkevægt (kg, valgfri)'),
       h('input', { type: 'text', inputmode: 'decimal', id: 'l-package-weight',
@@ -2076,8 +2506,10 @@ function listingPanel(pf) {
     h('div', { class: 'field' },
       h('label', { for: 'l-desc' }, `Beskrivelse (${def.lang})`),
       h('textarea', { id: 'l-desc', oninput: (e) => { applyDraftEdit(r, pf, 'beskrivelse', e.target.value); } }, l.beskrivelse)),
-    h('button', { class: 'btn quiet', onclick: () => copy(l.beskrivelse, 'Beskrivelsen') }, icon('copy'), 'Kopiér beskrivelse'),
-    h('button', { class: 'btn quiet', onclick: () => copy(l.titel + '\n\n' + l.beskrivelse, 'Opslaget') }, icon('copy'), 'Kopiér opslag'),
+    h('div', { class: 'row', style: 'flex-wrap:wrap;gap:8px' },
+      h('button', { class: 'btn quiet', style: 'min-width:140px', onclick: () => copy(l.beskrivelse, 'Beskrivelsen') }, icon('copy'), 'Kopiér beskrivelse'),
+      h('button', { class: 'btn quiet', style: 'min-width:140px', onclick: () => copy(l.titel + '\n\n' + l.beskrivelse, 'Opslaget') }, icon('copy'), 'Kopiér opslag')),
+    r.ident.itemType !== 'vehicle' ? h('p', { class: 'hint', id: 'panel-price-warn', hidden: r.priceDkk > 0 }, 'Skriv en pris på prisskiltet ovenfor, før du åbner salgssiden.') : null,
     h('button', { class: 'btn go', id: 'btn-publish', onclick: () => publish([pf]) }, icon('out'), `Lav opslaget på ${def.name}`),
     h('p', { class: 'hint' }, 'Første gang logger du selv ind på salgssiden. Appen gemmer ikke dine brugernavne eller adgangskoder; siden kan huske login med cookies. Du kontrollerer og udgiver selv annoncen.'));
 }
@@ -2100,9 +2532,7 @@ async function refreshPrices() {
     r.sources = rs.sources || null;
     r.note = rs.note || '';
     r.nypris = rs.nypris || null;
-    const exact = r.comps.filter((c) => !c.sandbox && (c.match === 'model' || !c.match));
-    const similar = r.comps.filter((c) => !c.sandbox && c.match === 'similar' && c.stand === r.target);
-    r.stats = computeStats(r.ident.model ? exact : similar.length >= 3 ? similar : [], r.target);
+    r.stats = statsForComps(r.ident, r.comps, r.target);
     r.errors ||= {};
     r.errors.research = '';
     persistResult(r);
@@ -2136,9 +2566,7 @@ function addManualComp() {
     stand: r.target, type: 'udbudt',
     match: r.ident.model ? 'model' : 'similar', manual: true, id: 'manual-' + Date.now(),
   });
-  const exact = r.comps.filter((c) => !c.sandbox && (c.match === 'model' || !c.match));
-  const similar = r.comps.filter((c) => !c.sandbox && c.match === 'similar' && c.stand === r.target);
-  r.stats = computeStats(r.ident.model ? exact : similar.length >= 3 ? similar : [], r.target);
+  r.stats = statsForComps(r.ident, r.comps, r.target);
   persistResult(r);
   render();
   toast('Sammenligning tilføjet – prislejet er opdateret');
@@ -2185,9 +2613,7 @@ async function deepSearch() {
     r.comps = window.Market.dedupComps([...manual, ...all]);
     r.sources = Object.keys(sources).length ? sources : null;
     r.deepQueries = queries;
-    const exact = r.comps.filter((c) => !c.sandbox && (c.match === 'model' || !c.match));
-    const similar = r.comps.filter((c) => !c.sandbox && c.match === 'similar' && c.stand === r.target);
-    r.stats = computeStats(r.ident.model ? exact : similar.length >= 3 ? similar : [], r.target);
+    r.stats = statsForComps(r.ident, r.comps, r.target);
     r.errors ||= {};
     r.errors.research = '';
     persistResult(r);

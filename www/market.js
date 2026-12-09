@@ -61,47 +61,55 @@
 
   /* ---------- eBay ---------- */
   function parseEbay(html, base) {
-    const doc = new DOMParser().parseFromString(html, 'text/html');
-    const out = [];
-    const cards = doc.querySelectorAll('li.s-card, li.s-item');
-    for (const c of cards) {
-      const a = c.querySelector('a[href*="/itm/"]');
-      if (!a) continue;
-      const href = a.getAttribute('href') || '';
-      if (/\/itm\/123456(\D|$)/.test(href)) continue; // eBays pladsholder-kort
-      const titleEl = c.querySelector('.s-card__title, .s-item__title');
-      const priceEl = c.querySelector('.s-card__price, .s-item__price');
-      if (!titleEl || !priceEl) continue;
-      const titel = titleEl.textContent.replace(/Opens in a new window or tab/gi, '').replace(/^New Listing/i, '').replace(/\s+/g, ' ').trim();
-      if (!titel || /^shop on ebay$/i.test(titel)) continue;
-      const price = parsePrice(priceEl.textContent);
-      if (!price) continue;
-      const subEl = c.querySelector('.s-card__subtitle, .SECONDARY_INFO');
-      let url = href.replace(/\?.*$/, '');
-      if (url.startsWith('/')) url = (base || 'https://www.ebay.com') + url;
-      out.push({ kilde: 'eBay', titel, pris: price.value, valuta: price.currency, url, stand: conditionFromText(subEl ? subEl.textContent : ''), type: 'udbudt' });
-    }
-    return out;
+    try {
+      const doc = new DOMParser().parseFromString(String(html || ''), 'text/html');
+      const out = [];
+      const cards = doc.querySelectorAll('li.s-card, li.s-item');
+      for (const c of cards) {
+        try {
+          const a = c.querySelector('a[href*="/itm/"]');
+          if (!a) continue;
+          const href = a.getAttribute('href') || '';
+          if (/\/itm\/123456(\D|$)/.test(href)) continue; // eBays pladsholder-kort
+          const titleEl = c.querySelector('.s-card__title, .s-item__title');
+          const priceEl = c.querySelector('.s-card__price, .s-item__price');
+          if (!titleEl || !priceEl) continue;
+          const titel = titleEl.textContent.replace(/Opens in a new window or tab/gi, '').replace(/^New Listing/i, '').replace(/\s+/g, ' ').trim();
+          if (!titel || /^shop on ebay$/i.test(titel)) continue;
+          const price = parsePrice(priceEl.textContent);
+          if (!price) continue;
+          const subEl = c.querySelector('.s-card__subtitle, .SECONDARY_INFO');
+          let url = href.replace(/\?.*$/, '');
+          if (url.startsWith('/')) url = (base || 'https://www.ebay.com') + url;
+          out.push({ kilde: 'eBay', titel, pris: price.value, valuta: price.currency, url, stand: conditionFromText(titel + ' ' + (subEl ? subEl.textContent : '')), type: 'udbudt' });
+        } catch (e) { /* spring et ødelagt kort over */ }
+      }
+      return out;
+    } catch (e) { return []; }
   }
 
   /* ---------- DBA ---------- */
   function parseDba(html) {
-    const doc = new DOMParser().parseFromString(html, 'text/html');
-    const out = [];
-    for (const art of doc.querySelectorAll('article')) {
-      const a = art.querySelector('a[href*="/item/"]');
-      const h = art.querySelector('h2, h3');
-      if (!a || !h) continue;
-      const priceLeaf = [...art.querySelectorAll('span, div, p')].find((e) => e.children.length === 0 && /^\s*[\d.\s ]+\s*kr\.?\s*$/i.test(e.textContent));
-      if (!priceLeaf) continue;
-      const price = parsePrice(priceLeaf.textContent);
-      if (!price) continue;
-      let url = a.getAttribute('href') || '';
-      if (url.startsWith('/')) url = 'https://www.dba.dk' + url;
-      const titel = h.textContent.replace(/\s+/g, ' ').trim();
-      out.push({ kilde: 'DBA', titel, pris: price.value, valuta: 'DKK', url: url.replace(/\?.*$/, ''), stand: conditionFromText(titel), type: 'udbudt' });
-    }
-    return out;
+    try {
+      const doc = new DOMParser().parseFromString(String(html || ''), 'text/html');
+      const out = [];
+      for (const art of doc.querySelectorAll('article')) {
+        try {
+          const a = art.querySelector('a[href*="/item/"]');
+          const h = art.querySelector('h2, h3');
+          if (!a || !h) continue;
+          const priceLeaf = [...art.querySelectorAll('span, div, p')].find((e) => e.children.length === 0 && /^\s*[\d.\s ]+\s*kr\.?\s*$/i.test(e.textContent));
+          if (!priceLeaf) continue;
+          const price = parsePrice(priceLeaf.textContent);
+          if (!price) continue;
+          let url = a.getAttribute('href') || '';
+          if (url.startsWith('/')) url = 'https://www.dba.dk' + url;
+          const titel = h.textContent.replace(/\s+/g, ' ').trim();
+          out.push({ kilde: 'DBA', titel, pris: price.value, valuta: 'DKK', url: url.replace(/\?.*$/, ''), stand: conditionFromText(titel), type: 'udbudt' });
+        } catch (e) { /* spring et ødelagt kort over */ }
+      }
+      return out;
+    } catch (e) { return []; }
   }
 
   /* ---------- GulogGratis ---------- */
@@ -109,24 +117,28 @@
   // nypriser og "På lager") har ikke noget annonce-link og må IKKE blandes ind i
   // brugte sammenligninger - de ville fordreje gennemsnitsprisen voldsomt.
   function parseGul(html) {
-    const doc = new DOMParser().parseFromString(html, 'text/html');
-    const out = [];
-    for (const art of doc.querySelectorAll('article')) {
-      const a = art.querySelector('a[href*="/annonce/"]');
-      if (!a) continue;
-      const h = art.querySelector('h4, h2, h3');
-      if (!h) continue;
-      const priceEl = [...art.querySelectorAll('p')].find((p) => /\d\s*kr\.?/i.test(p.textContent));
-      if (!priceEl) continue;
-      const price = parsePrice(priceEl.textContent);
-      if (!price) continue;
-      let url = a.getAttribute('href') || '';
-      if (url.startsWith('/')) url = 'https://www.guloggratis.dk' + url;
-      const titel = h.textContent.replace(/\s+/g, ' ').trim();
-      if (!titel) continue;
-      out.push({ kilde: 'GulogGratis', titel, pris: price.value, valuta: price.currency, url: url.replace(/\?.*$/, ''), stand: conditionFromText(titel), type: 'udbudt' });
-    }
-    return out;
+    try {
+      const doc = new DOMParser().parseFromString(String(html || ''), 'text/html');
+      const out = [];
+      for (const art of doc.querySelectorAll('article')) {
+        try {
+          const a = art.querySelector('a[href*="/annonce/"]');
+          if (!a) continue;
+          const h = art.querySelector('h4, h2, h3');
+          if (!h) continue;
+          const priceEl = [...art.querySelectorAll('p')].find((p) => /\d\s*kr\.?/i.test(p.textContent));
+          if (!priceEl) continue;
+          const price = parsePrice(priceEl.textContent);
+          if (!price) continue;
+          let url = a.getAttribute('href') || '';
+          if (url.startsWith('/')) url = 'https://www.guloggratis.dk' + url;
+          const titel = h.textContent.replace(/\s+/g, ' ').trim();
+          if (!titel) continue;
+          out.push({ kilde: 'GulogGratis', titel, pris: price.value, valuta: price.currency, url: url.replace(/\?.*$/, ''), stand: conditionFromText(titel), type: 'udbudt' });
+        } catch (e) { /* spring et ødelagt kort over */ }
+      }
+      return out;
+    } catch (e) { return []; }
   }
 
   /* ---------- samme vare? ---------- */
@@ -179,8 +191,24 @@
 
   /* Er siden en login- eller robot-side i stedet for søgeresultater? */
   function looksBlocked(res) {
-    const u = String(res.finalUrl || ''), t = String(res.title || '');
-    return /signin\.|\/signin|captcha|splashui|challenge/i.test(u) || /sign in|log ind|captcha|robot|security measure|pardon our interruption/i.test(t);
+    const rawUrl = String(res?.finalUrl || '');
+    const pathPart = rawUrl.split('?')[0];
+    const t = String(res?.title || '');
+    return /signin\.|\/signin|\/login|captcha|splashui|challenge/i.test(pathPart) ||
+      /\bsign in\b|\blog ind\b|captcha|are you a robot|not a robot|robot check|robot-?tjek|verify you are human|security measure|pardon our interruption/i.test(t);
+  }
+
+  function isPartOrAccessory(ident, comp) {
+    const title = String(comp?.titel || '');
+    if (!title) return false;
+    const itemText = [ident?.vare, ident?.product, ident?.typeDa].filter(Boolean).join(' ');
+    const itemIsAccessory = /reservedel|æske|emballage|manual|brugsanvisning|oplader|charger|batteri|battery|fjernbetjening|remote|cover|etui|kabel|cable|strømforsyning|adapter|ørepuder/i.test(itemText);
+    if (ident?.itemType !== 'vehicle_part' && !itemIsAccessory) {
+      if (/\b(?:for parts|not working|reservedel(?:e)?|defekt|i stykker|tom æske|kun æske|empty box|box only|kun manual|brugsanvisning)\b/i.test(title)) return true;
+      if (/\b(?:cover|etui|taske|skærm|beskyttelsesglas|batteri|oplader|lader|strømforsyning|kabel|adapter|fjernbetjening|ørepuder|ear\s*pads?|rem|strap|tilbehør)\s+(?:til|for|passer til|compatible with|fits)\b/i.test(title)) return true;
+      if (/\b(?:passer til|compatible with|replacement for|erstatning for|reservedel til)\b/i.test(title)) return true;
+    }
+    return false;
   }
 
   function isVehiclePart(ident, comp) {
@@ -223,8 +251,10 @@
           res = await fetchPage(url);
         }
         if (looksBlocked(res)) { sources[key] = { ok: false, url, error: 'Siden bad om login eller robot-tjek' }; return; }
-        const found = parse(res.html);
-        const matched = found.filter((c) => matchers[key](c.titel) && c.stand !== 'defekt' && !isVehiclePart(ident, c));
+        let found;
+        try { found = parse(res.html); }
+        catch (parseErr) { sources[key] = { ok: false, url, error: 'Søgesiden ændrede format og kunne ikke læses' }; return; }
+        const matched = found.filter((c) => matchers[key](c.titel) && c.stand !== 'defekt' && !isVehiclePart(ident, c) && !isPartOrAccessory(ident, c));
         sources[key] = { ok: true, url, found: found.length, matched: matched.length };
         all.push(...matched);
       } catch (e) {
@@ -255,7 +285,7 @@
     });
   }
 
-  const api = { parsePrice, parseEbay, parseDba, parseGul, conditionFromText, makeMatcher, modelVariants, searchUrls, looksBlocked, research, dedupComps };
+  const api = { parsePrice, parseEbay, parseDba, parseGul, conditionFromText, makeMatcher, modelVariants, searchUrls, looksBlocked, isVehiclePart, isPartOrAccessory, research, dedupComps };
   if (typeof module !== 'undefined' && module.exports) module.exports = api;
   else root.Market = api;
 })(typeof window !== 'undefined' ? window : globalThis);

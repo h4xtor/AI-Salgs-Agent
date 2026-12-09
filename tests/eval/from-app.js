@@ -31,14 +31,18 @@ function toEvalRow(ident, meta) {
   };
   if (row.status !== 'ok' || !ident) return row;
   const src = ident.fieldSource || {};
+  const fc = ident.fieldConfidence || {};
   const brand = ['none', 'user'].includes(src.brand) ? null : blankToNull(ident.maerke);
   const model = src.model === 'user' ? null : blankToNull(ident.model);
+  const confidence = {};
+  if (brand && Number.isFinite(fc.brand)) confidence.brand = fc.brand;
+  if (model && Number.isFinite(fc.model)) confidence.model_code = fc.model;
   row.identification = {
     brand,
     model_code: model,
     size: sizeFrom(ident),
-    // Ingen kalibreret confidence pr. felt endnu. Kilde (label/label-approx/label-only/ai) eksporteres i stedet.
-    confidence: {},
+    // Ingen kalibreret confidence pr. felt uden eksplicit fieldConfidence. Kilde (label/label-approx/label-only/ai) eksporteres altid.
+    confidence,
     source: { brand: src.brand || (brand ? 'ai' : 'none'), model_code: src.model || (model ? 'ai' : 'none') },
     needs_user_check: !!(ident.modelUnverified || ident.detailConflicts?.length || (ident.suggestedSize && !ident.details?.size)),
   };
