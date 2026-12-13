@@ -43,7 +43,7 @@ class LocalAiPlugin : Plugin() {
     private val ioThread = Executors.newSingleThreadExecutor()
     private val main = Handler(Looper.getMainLooper())
     private val cancelDownload = AtomicBoolean(false)
-    private var core: LocalLlmCore? = null
+    @Volatile private var core: LocalLlmCore? = null
 
     private fun modelDir(): File = File(context.filesDir, "models").apply { mkdirs() }
     private fun modelFile(name: String): File = File(modelDir(), name)
@@ -65,7 +65,7 @@ class LocalAiPlugin : Plugin() {
             put("downloaded", f.exists())
             put("bytes", if (f.exists()) f.length() else 0L)
             put("partialBytes", if (part.exists()) part.length() else 0L)
-            put("loaded", core?.isLoaded() == true)
+            put("loaded", core?.isLoadedFor(f.path) == true)
             put("backend", core?.backendName ?: "ingen")
             put("gpuBad", context.getSharedPreferences("localai", Context.MODE_PRIVATE).getBoolean("gpu_bad", false))
             put("freeBytes", stat.availableBytes)
@@ -89,6 +89,12 @@ class LocalAiPlugin : Plugin() {
         ioThread.execute {
             try {
                 val stat = StatFs(context.filesDir.path)
+                val otherBytes = modelDir().listFiles().orEmpty().filter {
+                    it != target && it != part && (it.name.endsWith(".litertlm") || it.name.endsWith(".litertlm.part"))
+                }.sumOf { it.length() }
+                if (expected <= 0L || expected > 7_000_000_000L - otherBytes) {
+                    throw IllegalStateException("Modellerne må tilsammen højst fylde 7 GB. Fjern en ubrugt model først.")
+                }
                 val need = expected - (if (part.exists()) part.length() else 0L)
                 if (expected > 0 && stat.availableBytes < need + 300_000_000L) {
                     throw IllegalStateException("Der er ikke plads nok på telefonen. Frigør ca. ${(need / 1_000_000_000.0).let { "%.1f".format(it) }} GB og prøv igen.")
@@ -108,6 +114,7 @@ class LocalAiPlugin : Plugin() {
                         val loc = conn.getHeaderField("Location") ?: throw IllegalStateException("Download blev omdirigeret uden adresse")
                         current = URL(current, loc)
                         conn.disconnect()
+                        if (current.protocol != "https") throw IllegalStateException("Usikker omdirigering af model")
                         if (++redirects > 8) throw IllegalStateException("For mange omdirigeringer")
                         continue
                     }
@@ -129,6 +136,7 @@ class LocalAiPlugin : Plugin() {
                             if (cancelDownload.get()) throw InterruptedException("Stoppet")
                             val n = input.read(buf)
                             if (n < 0) break
+                            if (done + n > expected) throw IllegalStateException("Modellen er større end forventet")
                             out.write(buf, 0, n)
                             done += n
                             val now = System.currentTimeMillis()
@@ -188,6 +196,10 @@ class LocalAiPlugin : Plugin() {
             try {
                 val f = modelFile(name)
                 if (!f.exists()) throw IllegalStateException("AI-modellen er ikke hentet endnu")
+                if (core?.isLoadedFor(f.path) != true) {
+                    core?.unload()
+                    core = null
+                }
                 val c = core ?: LocalLlmCore(f.path, File(context.cacheDir, "litertlm").apply { mkdirs() }.path).also { core = it }
                 // Nødbremse: hvis appen døde sidst, mens grafikchippen var i brug, bruges processoren fremover.
                 val prefs = context.getSharedPreferences("localai", Context.MODE_PRIVATE)
@@ -440,7 +452,17 @@ class LocalAiPlugin : Plugin() {
             var failed = false
             fun needsLogin(target: String?) = failed || !isSellerPage(target) ||
                 authPath.containsMatchIn(android.net.Uri.parse(target).path.orEmpty())
-            fun canFill() = publisherWeb === web && script.isNotEmpty() && !needsLogin(web.url)
+            fun canFill(): Boolean {
+                if (publisherWeb !== web || script.isEmpty() || needsLogin(web.url)) return false
+                val path = android.net.Uri.parse(web.url).path.orEmpty()
+                return when (sellerHost) {
+                    "www.dba.dk" -> Regex("^/(create-item/start|recommerce/create)(/|$)").containsMatchIn(path)
+                    "www.guloggratis.dk" -> Regex("^/annonce/opret(/|$)").containsMatchIn(path)
+                    "www.tradera.com" -> Regex("^/selling/(new|draft)(/|$)").containsMatchIn(path)
+                    "www.ebay.com" -> Regex("^/(sl|lstng|sell)/").containsMatchIn(path)
+                    else -> false
+                }
+            }
             val runFill = Runnable { if (canFill()) web.evaluateJavascript(script, null) }
             cancelFill = { main.removeCallbacks(runFill) }
             web.webViewClient = object : WebViewClient() {
@@ -488,7 +510,7 @@ class LocalAiPlugin : Plugin() {
             }
             refill.setOnClickListener {
                 if (canFill()) {
-                    web.evaluateJavascript("window.__saState=null;window.__saRunning=false;", null)
+                    web.evaluateJavascript("if(!window.__saRunning && window.__saState){window.__saState.done={};window.__saState.log=[];}", null)
                     runFill.run()
                 }
             }

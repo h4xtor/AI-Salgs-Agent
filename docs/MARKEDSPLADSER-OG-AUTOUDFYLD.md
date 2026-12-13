@@ -20,6 +20,32 @@ Ved testen kunne de fleste af de afprøvede markedspladser efterlade hovedkatego
 - Behold skiltet efter autoudfyld. Vis pr. markedsplads, hvad der faktisk er udfyldt, hvor mange billeder der er kommet med, og hvad brugeren mangler at gøre. Bekræft først status for en udgivelse, når markedspladsen har bekræftet den.
 - **Luk** øverst i markedspladsvisningen skal føre tilbage til annoncekladden i appen, også når brugeren har trykket **Udgiv**. I et flow med flere markedspladser er **Gå til næste markedsplads** en særskilt handling øverst til højre. Kun den handling åbner næste markedsplads.
 
+## Hvad Test-grenen er afprøvet med den 13. december 2026
+
+Lokale Chromium-formularer for DBA, GulogGratis, eBay og Tradera kan køres med `node --test tests/photo-to-draft.test.js`. De efterligner en annonce med to billedfiler, lokal billedvisning, hoved- og underkategori, stand, størrelse, mærke, model, titel, beskrivelse og valuta. Et manglende postnummer skal blokere forhåndsvisning. Kun brugeren må udgive. En ny udfyldning skal bevare brugerens rettelse og undgå en ekstra billedoverførsel. Testen måler hverken netværksupload eller markedspladsens accept.
+
+### Valg af lokal vision
+
+Fire syntetiske JPEG-filer på 1024 × 768 blev læst på en Windows-pc med LiteRT-LM 0.19.1, fire CPU-tråde, temperatur 0,1, seed 1 og en ny samtale pr. billede. Opgaven var kun at aflæse mærke, model og størrelse og lade manglende felter være tomme. Ét point kræver alle tre værdier korrekte. Tallene er enkeltmålinger uden indlæsningstid med en kort testprompt og kan ikke bruges til at forudsige hastigheden på en telefon.
+
+| Model | Fil i GB | Korrekte mærkater | Sekunder pr. mærkat i rækkefølge |
+| --- | ---: | ---: | --- |
+| Gemma 4 E4B | 3,66 | 4/4 | 19,75 / 9,66 / 10,09 / 9,05 |
+| Gemma 4 E2B | 2,59 | 3/4 | 8,77 / 7,50 / 6,95 / 6,69 |
+| InternVL3-2B | 1,43 | 3/4 | 11,11 / 7,92 / 7,83 / 7,73 |
+| LFM2.5-VL-3B INT4 fixB | 2,35 | 4/4 | 49,67 / 43,39 / 12,39 / 12,03 |
+
+1. NORTHSTAR, N14-82 og 512 GB, 55 px, vandret.
+2. ALBA, EU 42 og Cotton 100%, 42 px, −5°.
+3. KYST, A0B128 og 120 W, 25 px, 8°. E2B udelod mærket.
+4. Kun Made in Denmark og 100% Cotton, 46 px, vandret. InternVL udfyldte fejlagtigt mærke og model.
+
+E4B forbliver standard, og E2B er det kompakte valg. De to filer fylder samlet 6,25 GB. Grænsen på 7 GB gælder modelfiler, inklusive delvise downloads. Arbejdshukommelse, cache, fotos og selve appen er separate. Der mangler blind test på rigtige brugtvarer med appens fulde prompt og flere fysiske telefoner.
+
+### Tekstgenkendelse
+
+ML Kit Latin 16.0.1 på Android 14 i haxi34 læste først KYST-koden som AOB128. Appens ekstra gennemløb ved dobbelt størrelse læste A0B128. Begge muligheder blev bevaret, og modelnummeret krævede bekræftelse. Genlæsning er begrænset til ét usikkert modelnummer pr. kørsel. Det er en konkret fejltest og kan ikke afgøre, hvilken tekstlæser der generelt er mest præcis.
+
 ## Accepttest på telefonen
 
 Gennemgå det rigtige annonceflow på en fysisk Android-telefon for hver markedsplads, der understøtter autoudfyld. Start med brugerens valg af markedspladser, og kontrollér både et gyldigt login og et udløbet login. Brug en kladde med mindst to billeder, og kontrollér den viste hovedkategori, de krævede felter og at begge billeder er med. Kontrollér også GulogGratis-popup, skiltet efter autoudfyld og hver af handlingerne **Luk** og **Gå til næste markedsplads**. Notér resultatet pr. markedsplads og hvilke trin, der stadig kræver brugerens hjælp.

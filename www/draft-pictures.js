@@ -11,8 +11,11 @@
         const db = request.result;
         const transaction = db.transaction('pictures', mode);
         const store = transaction.objectStore('pictures');
-        const action = mode === 'readonly' ? store.get(key) : store.put(draft, key);
-        transaction.oncomplete = () => { db.close(); resolve(action.result); };
+        let action;
+        if (mode === 'readonly') action = store.get(key);
+        else if (Array.isArray(key)) key.forEach(k => store.delete(k));
+        else action = store.put(draft, key);
+        transaction.oncomplete = () => { db.close(); resolve(action?.result); };
         transaction.onabort = () => { db.close(); reject(transaction.error); };
       };
     });
@@ -21,5 +24,6 @@
   root.DraftPictures = {
     read: (key = 'current') => exchange('readonly', null, key),
     write: (draft, key = 'current') => exchange('readwrite', draft, key),
+    remove: keys => exchange('readwrite', null, keys),
   };
 })(typeof window !== 'undefined' ? window : globalThis);
