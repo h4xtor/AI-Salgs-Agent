@@ -41,6 +41,7 @@ function installMock({ ident, ocr, minHeight, listing, ebay }) {
       return { text: JSON.stringify(images.length ? ident : listing), ms: 0 };
     },
     fetchPage: async ({ url }) => { window.flow.fetches.push(url); return { html: url.includes('ebay') ? ebay : '<html></html>', finalUrl: url }; },
+    openLens: async (payload) => { (window.flow.lens ||= []).push(payload); return { opened: window.flow.lens.length < 2 }; },
     openPublisher: async (payload) => { window.flow.exports.push(payload); return { closed: true }; },
   };
 }
@@ -733,6 +734,23 @@ test('a concrete product name wins over a vague type', async t => {
   await page.click('#btn-confirm');
   await page.locator('#l-title').waitFor();
   assert.equal(await page.inputValue('#l-title'), 'Stol');
+});
+
+test('Google Lens gets the first photo only when the seller taps the button', async t => {
+  const page = await session(t, { ident: { product: 'poser', product_da: 'poser', product_type_da: 'poser', item_type: 'other', brand: '', model: '' } });
+  await page.locator('#file-camera').setInputFiles(await photo('lens'));
+  await page.locator('.shot').waitFor();
+  await run(page);
+  await page.locator('#btn-lens').waitFor();
+  assert.equal(await page.evaluate(() => window.flow.lens), undefined);
+  await page.click('#btn-lens');
+  const sent = await page.evaluate(() => window.flow.lens.map(p => p.image === state.photos[0].dataUrl));
+  assert.deepEqual(sent, [true]);
+  // Mangler Google-appen, åbner telefonen Play Butik, og sælgeren får at vide hvorfor.
+  await page.click('#btn-lens');
+  await page.getByText('Hent den i Play Butik').waitFor();
+  await page.evaluate(() => { showMarkets = true; render(); });
+  assert.match(await page.innerText('#market-tradera'), /10 % af salgsprisen/);
 });
 
 test('stray letters become a brand choice, never a brand', async t => {

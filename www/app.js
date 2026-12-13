@@ -132,7 +132,8 @@ const PLATFORMS = {
   ebay: { name: 'eBay', lang: 'engelsk', maxTitle: 80, url: 'https://www.ebay.com/sl/sell', open: 'Åbn eBay' },
   dba: { name: 'DBA', lang: 'dansk', maxTitle: 60, url: 'https://www.dba.dk/', open: 'Åbn DBA' },
   gul: { name: 'GulogGratis', lang: 'dansk', maxTitle: 60, url: 'https://www.guloggratis.dk/', open: 'Åbn GulogGratis' },
-  tradera: { name: 'Tradera', lang: 'svensk', maxTitle: 80, url: 'https://www.tradera.com/', open: 'Åbn Tradera' },
+  tradera: { name: 'Tradera', lang: 'svensk', maxTitle: 80, url: 'https://www.tradera.com/', open: 'Åbn Tradera',
+    fee: 'Tager 10 % af salgsprisen, når varen er solgt (3–200 SEK)' }, // tradera.com/support, december 2026
 };
 const STRATEGIES = {
   under: { label: 'Hurtigt salg', q: 0.25, factor: 0.9, hint: 'under prislejet' },
@@ -770,7 +771,8 @@ function marketChoices() {
           $('#market-' + key + ' input')?.focus({ preventScroll: true });
         } }),
         h('span', {}, h('strong', {}, name),
-          canOpen ? h('small', {}, !selected ? 'Ikke valgt' : confirmed ? 'Bekræftet af dig' : 'Login ikke bekræftet') : null)),
+          canOpen ? h('small', {}, !selected ? 'Ikke valgt' : confirmed ? 'Bekræftet af dig' : 'Login ikke bekræftet') : null,
+          PLATFORMS[key].fee ? h('small', {}, PLATFORMS[key].fee) : null)),
       canOpen && selected ? h('button', { class: 'btn small quiet', id: 'market-login-' + key,
         'aria-label': (confirmed ? 'Tjek login på ' : 'Log ind på ') + name, disabled: !!openingMarket,
         onclick: () => setupMarket(key) }, openingMarket === key ? 'Åbner…' : confirmed ? 'Tjek login' : 'Log ind', icon('out')) : null);
@@ -2203,6 +2205,20 @@ function modelField(ident, hint, updateQueries, updateType) {
 }
 
 /* ---------- ret varen (lokal) ---------- */
+// Lens kan ikke sende svaret tilbage til appen, så sælgeren skriver selv navnet bagefter.
+function lensButton() {
+  if (!localAi()?.openLens || !state.photos.length) return null;
+  return h('div', { class: 'field' },
+    h('button', { class: 'btn quiet small', id: 'btn-lens', onclick: async () => {
+      try {
+        const { opened } = await localAi().openLens({ image: state.photos[0].dataUrl });
+        if (!opened) toast('Google Lens følger med Google-appen. Hent den i Play Butik, og prøv igen.');
+      }
+      catch (e) { logError('lens', e); toast('Google Lens kunne ikke åbnes. Skriv selv navnet på varen.'); }
+    } }, icon('image'), 'Find varen med Google Lens'),
+    h('span', { class: 'hint' }, 'Sender dit første billede til Google. Gå tilbage hertil, og skriv navnet, du fandt.'));
+}
+
 function viewConfirm() {
   const ident = state.pendingIdent;
   if (!ident) return viewHome();
@@ -2312,6 +2328,7 @@ function viewConfirm() {
           h('p', { class: 'hint' }, 'Prøv “Læs billeder igen” for at forstørre små fotos med svært læsbar tekst.') : null,
       ident.itemType === 'vehicle' ? h('div', { class: 'notice warn' }, h('strong', {}, 'Køretøjer'), 'Prisen afhænger især af årgang og kilometer. Skriv dem herunder. Appen udfylder ikke DBA Motor og Bilbasen endnu, men du får tekst og prisforslag.') : null,
       field('c-name', 'Varen', ident.vare, 'vare'),
+      lensButton(),
       h('div', { class: 'field' },
         h('label', { for: 'c-type' }, 'Varegruppe'),
         h('select', { id: 'c-type', onchange: (e) => { setItemType(ident, e.target.value); render(); } },
@@ -2484,7 +2501,7 @@ function viewError() {
     h('div', { class: 'stack' },
       h('div', { class: 'notice warn' }, h('strong', {}, e.kind === 'manual' ? 'Fortæl om varen' : 'Robotten stoppede'), e.message),
       state.stepSet === 'localSee' && state.photos.length && ['manual', 'analysis-timeout', 'parse', 'loadfail', 'localgen'].includes(e.kind)
-        ? h('div', { class: 'field' }, h('label', { for: 'manual-item' }, 'Hvad vil du sælge?'),
+        ? h('div', { class: 'field' }, lensButton(), h('label', { for: 'manual-item' }, 'Hvad vil du sælge?'),
           h('input', { id: 'manual-item', type: 'text', maxlength: 80, placeholder: 'Skriv et par ord om varen' }),
           h('button', { class: 'btn go', id: 'btn-manual-item', onclick: manualItem }, 'Fortsæt med mine billeder'),
           needsModel ? h('button', { class: 'btn quiet', onclick: () => runPipeline() }, 'Prøv AI igen') : null) : null,

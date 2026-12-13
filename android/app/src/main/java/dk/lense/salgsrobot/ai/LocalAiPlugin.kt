@@ -326,6 +326,38 @@ class LocalAiPlugin : Plugin() {
         }
     }
 
+    // ---------------- Google Lens ----------------
+    /** Deler ét varefoto med Google Lens, når sælgeren selv trykker. Lens giver ikke noget svar tilbage. */
+    @PluginMethod
+    fun openLens(call: PluginCall) {
+        val image = call.getString("image") ?: return call.reject("Mangler billede")
+        ioThread.execute {
+            try {
+                val file = File(File(context.cacheDir, "lens").apply { mkdirs() }, "vare.jpg")
+                file.writeBytes(Base64.decode(image.substringAfter(","), Base64.DEFAULT))
+                val uri = androidx.core.content.FileProvider.getUriForFile(context, context.packageName + ".fileprovider", file)
+                val google = "com.google.android.googlequicksearchbox"
+                val intent = android.content.Intent(android.content.Intent.ACTION_SEND).apply {
+                    type = "image/jpeg"
+                    putExtra(android.content.Intent.EXTRA_STREAM, uri)
+                    clipData = android.content.ClipData.newRawUri("vare", uri)
+                    addFlags(android.content.Intent.FLAG_GRANT_READ_URI_PERMISSION)
+                    setClassName(google, "com.google.android.apps.search.lens.LensShareEntryPointActivity")
+                }
+                main.post {
+                    try {
+                        try { activity.startActivity(intent); call.resolve(JSObject().put("opened", true)) }
+                        catch (e: android.content.ActivityNotFoundException) {
+                            activity.startActivity(android.content.Intent(android.content.Intent.ACTION_VIEW, android.net.Uri.parse("market://details?id=$google")))
+                            call.resolve(JSObject().put("opened", false))
+                        }
+                    }
+                    catch (e: Exception) { call.reject("Google Lens kunne ikke åbnes", "NOLENS", e) }
+                }
+            } catch (e: Exception) { call.reject("Billedet kunne ikke gøres klar til Google Lens", "NOLENS", e) }
+        }
+    }
+
     // ---------------- usynlig browser ----------------
     @SuppressLint("SetJavaScriptEnabled")
     @PluginMethod
