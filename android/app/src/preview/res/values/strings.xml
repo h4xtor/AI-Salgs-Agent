@@ -1,7 +1,7 @@
 <?xml version='1.0' encoding='utf-8'?>
 <resources>
-    <string name="app_name">aisalg test</string>
-    <string name="title_activity_main">aisalg test</string>
+    <string name="app_name">TestSalgsrobot</string>
+    <string name="title_activity_main">TestSalgsrobot</string>
     <string name="package_name">dk.lense.salgsrobot.preview</string>
     <string name="custom_url_scheme">dk.lense.salgsrobot.preview</string>
 </resources>

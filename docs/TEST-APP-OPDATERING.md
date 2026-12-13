@@ -1,6 +1,6 @@
 # Test-appen opdaterer sig selv (Firebase)
 
-Kun **aisalg test** (`dk.lense.salgsrobot.preview`) kan opdatere sig selv. Prod (`Salgsrobot`) gør det aldrig – det tjekkes af `tools/verify-android-variants.mjs`.
+Kun **TestSalgsrobot** (`dk.lense.salgsrobot.preview`) kan opdatere sig selv. Prod (`Salgsrobot`) gør det aldrig – det tjekkes af `tools/verify-android-variants.mjs`.
 
 ## Sådan virker det
 1. Du merger til `develop` → CI bygger og signerer Test-APK'en → CI sender den til Firebase App Distribution.
@@ -8,7 +8,7 @@ Kun **aisalg test** (`dk.lense.salgsrobot.preview`) kan opdatere sig selv. Prod 
 3. Er der det, viser appen en boks. Tryk **Opdater** → APK'en hentes → Android viser **Installer** → appen lukker og åbner i den nye version.
 4. Du kan også trykke **Indstillinger → Søg efter opdatering**.
 
-Android tillader ikke, at en app installerer sig selv helt usynligt. Du skal derfor altid trykke **Installer**, og første gang skal du tillade "Installer ukendte apps" for aisalg test.
+Android tillader ikke, at en app installerer sig selv helt usynligt. Du skal derfor altid trykke **Installer**, og første gang skal du tillade "Installer ukendte apps" for TestSalgsrobot.
 
 ## Opsætning (én gang, ca. 15 min)
 **1. Firebase**

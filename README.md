@@ -2,7 +2,7 @@
 
 Tag et varefoto. Salgsassistent læser mærkaten, foreslår en pris med kilder og skriver et kort annonceudkast. Åbn din salgsside, tjek udkastet og udgiv selv.
 
-Testudgaven **aisalg test** kan installeres ved siden af Salgsrobot. Uden serveradresse kører den i lokal tilstand; med en testserver kræver den app-login.
+Testudgaven **TestSalgsrobot** kan installeres ved siden af Salgsrobot. Uden serveradresse kører den i lokal tilstand; med en testserver kræver den app-login.
 
 ## To tilstande
 Appen vælger selv tilstand ved opstart ud fra build-indstillingen `salgsApiOrigin`.
@@ -34,7 +34,7 @@ For stole kræver et automatisk prisforslag mindst tre forskellige annoncer for 
 
 ## Byg APK
 
-Den samme kildekode bygger nu to adskilte apps: **Salgsrobot Prod** (`dk.lense.salgsrobot`) og **aisalg test** (`dk.lense.salgsrobot.preview`). Begge kan ligge på samme telefon. Test appen får ikke produktionens private appdata.
+Den samme kildekode bygger nu to adskilte apps: **Salgsrobot Prod** (`dk.lense.salgsrobot`) og **TestSalgsrobot** (`dk.lense.salgsrobot.preview`). Begge kan ligge på samme telefon. Test appen får ikke produktionens private appdata.
 
 1. `npm ci`
 2. `npx cap sync android`
@@ -46,7 +46,7 @@ Lokale debug-builds er signeret med Androids debug-nøgle. De **permanent signer
 
 Opsæt den permanente nøgle én gang på en betroet Windows-PC med `tools/setup-android-signing.ps1`. Gem nøglefil og password i sikre backups. Se [Android Prod/Test signering og distribution](docs/ANDROID-RELEASE-OPERATIONS.md) for hele proceduren samt adskilte backend-adresser, emulator, APK'er og rollback.
 
-Kør `npm ci`, `npx playwright install chromium` og `npm test` fra roden. Se [login, priskilder, billedkontrol og aisalg test](docs/SECURE-SMART-LISTINGS.md) for backend- og Android-opsætning.
+Kør `npm ci`, `npx playwright install chromium` og `npm test` fra roden. Se [login, priskilder, billedkontrol og TestSalgsrobot](docs/SECURE-SMART-LISTINGS.md) for backend- og Android-opsætning.
 
 Kør browsertestene med Node 24. Kør `npm ci`, `npx playwright install chromium` og `npm test`. Se [målingerne fra foto til dansk kladde](docs/PHOTO-TO-DRAFT-VERIFICATION.md).
 

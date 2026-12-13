@@ -59,7 +59,7 @@ android {
             dimension "audience"
             applicationId "dk.lense.salgsrobot.preview"
             versionNameSuffix "-test"
-            manifestPlaceholders = [appLabel: "aisalg test", activityLabel: "aisalg test"]
+            manifestPlaceholders = [appLabel: "TestSalgsrobot", activityLabel: "TestSalgsrobot"]
             buildConfigField 'String', 'SALGS_API_ORIGIN', "\"${testApiOrigin}\""
             if (testFirebase.google_app_id) {
                 testFirebase.each { name, value -> resValue 'string', name, value }

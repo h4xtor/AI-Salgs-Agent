@@ -1,4 +1,4 @@
-# aisalg test
+# TestSalgsrobot
 
 Den nye Android-testudgave fortsætter PR #19 og bruger backend, database og ejerlogin fra den eksisterende PR0–PR3-stak. Den kan installeres sammen med hovedappen. Appen åbner først efter godkendt login. Herefter vælger brugeren den lille eller store lokale Gemma-model og henter den i appen. Brugere med en eksisterende sky-AI-konfiguration kan fortsætte med den. På salgssiderne logger brugeren separat ind og trykker selv på Udgiv.
 
@@ -10,7 +10,7 @@ Kør `npm ci`, `npx cap sync android` og derefter følgende fra `android/` med J
 ./gradlew :app:testDebugUnitTest :app:assembleDebug -PsalgsPreview=true -PsalgsApiOrigin=https://DIT-TEST-HOSTNAVN
 ```
 
-På Windows bruges `gradlew.bat`. Testpakken hedder **aisalg test** med applicationId `dk.lense.salgsrobot.preview` og version `2.5.1-preview`. Uden preview-flag bygger Gradle det normale applicationId `dk.lense.salgsrobot`. GitHub Actions bruger den offentlige repo-variabel `SALGS_TEST_API_ORIGIN`. En APK bygget uden en adresse viser loginlåsen og oplyser, at serveren mangler. Brug en særskilt HTTPS-testserver og testdatabase til integrationstesten.
+På Windows bruges `gradlew.bat`. Testpakken hedder **TestSalgsrobot** med applicationId `dk.lense.salgsrobot.preview` og version `2.5.1-preview`. Uden preview-flag bygger Gradle det normale applicationId `dk.lense.salgsrobot`. GitHub Actions bruger den offentlige repo-variabel `SALGS_TEST_API_ORIGIN`. En APK bygget uden en adresse viser loginlåsen og oplyser, at serveren mangler. Brug en særskilt HTTPS-testserver og testdatabase til integrationstesten.
 
 ## Backend
 

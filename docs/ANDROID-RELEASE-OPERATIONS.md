@@ -7,7 +7,7 @@ This repository uses **one shared app source** (`www/` + `android/`) and two Gra
 | Variant | Installed app label | Android application ID | Build tasks |
 | --- | --- | --- | --- |
 | Prod | Salgsrobot | `dk.lense.salgsrobot` | `:app:assembleProdDebug`, `:app:assembleProdRelease` |
-| Test | aisalg test | `dk.lense.salgsrobot.preview` | `:app:assemblePreviewDebug`, `:app:assemblePreviewRelease` |
+| Test | TestSalgsrobot | `dk.lense.salgsrobot.preview` | `:app:assemblePreviewDebug`, `:app:assemblePreviewRelease` |
 
 Both apps can be installed side by side, because their `applicationId` differs. Installing one will not update the other. Both flavors share the same repository source and may be signed by the **same fixed release keystore**. They do not share app-private Android data.
 
@@ -48,7 +48,7 @@ Keep an independently encrypted or offline backup of the keystore **and** its pa
 
 `.github/workflows/android-delivery.yml`:
 1. On pull requests (and every push), builds Prod/Test debug APKs and unsigned releases, runs the Android unit tests of both flavors (JavaScript tests run in the separate `P0 baseline` workflow). Pull-request artifacts are **never signed** and the job never sees signing secrets.
-2. On a push (or `workflow_dispatch`) to **`develop`**, only the **Test** app is signed: `aisalg-test-<run>.apk` (package `dk.lense.salgsrobot.preview`). The trusted signing job builds its Test APK locally, sends it to Firebase when configured, then attempts the seven-day GitHub artifact upload. If Firebase succeeds, reaching the GitHub artifact quota does not fail Test delivery. On a push to **`main`**, only the **Prod** app is signed: `aisalg-prod-<run>.apk` (package `dk.lense.salgsrobot`), artifact `aisalg-prod-signed-<run>` (30 days). Other branches are never signed.
+2. On a push (or `workflow_dispatch`) to **`develop`**, only the **Test** app is signed: `testsalgsrobot-<run>.apk` (package `dk.lense.salgsrobot.preview`). The trusted signing job builds its Test APK locally, sends it to Firebase when configured, then attempts the seven-day GitHub artifact upload. If Firebase succeeds, reaching the GitHub artifact quota does not fail Test delivery. On a push to **`main`**, only the **Prod** app is signed: `salgsrobot-<run>.apk` (package `dk.lense.salgsrobot`), artifact `salgsrobot-signed-<run>` (30 days). Other branches are never signed.
 3. The signing job runs `apksigner verify`, checks the package ID, records versionCode and certificate SHA-256 in a `.json` file next to the APK and, when the repository variable `AISALG_CERT_SHA256` is set, fails if the signer is not the permanent certificate.
 4. **Prod is never published automatically** to Google Play or testers.
 5. Only the **Test** APK (from `develop`) can be sent to Firebase App Distribution testers, and only when all three TEST secrets below exist. Without them the signed APK is still a workflow artifact, installable with `tools/deploy/android-adb-latest.ps1` or `tools/android/Install-Apk.ps1`.

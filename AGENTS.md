@@ -9,13 +9,13 @@ Ved arbejde med login og udgivelse skal alle AI'er følge Lennarts [krav til mar
 
 ## Start her: sådan arbejder alle AI'er sammen (Claude, ChatGPT/Codex, OpenCode, FreeBuff, Muse/Kurt, Qwen, Ollie, Antigravity, ZCode, Gemini m.fl.)
 
-Målet er én fælles app, som Lennart kan bygge som to apps side om side: **Salgsrobot** (Prod) og **aisalg test** (Test). Ingen server er påkrævet endnu; appen kører lokalt på telefonen.
+Målet er én fælles app, som Lennart kan bygge som to apps side om side: **Salgsrobot** (Prod) og **TestSalgsrobot** (Test). Ingen server er påkrævet endnu; appen kører lokalt på telefonen.
 
 ### Mapper på Lennarts PC (må ikke ændres)
 | Mappe | Branch | Hvem |
 | --- | --- | --- |
 | `C:\Users\Lenna\Documents\AI-Salgs-Agent` | `main` | Kun ejeren, Claude og ChatGPT/Codex. Bygger Prod. Andre AI'er må **aldrig** arbejde her. |
-| `C:\Users\Lenna\Documents\AI-Salgs-Agent-Test` | `develop` | Integrationsmappen for test. Bygger **aisalg test**. |
+| `C:\Users\Lenna\Documents\AI-Salgs-Agent-Test` | `develop` | Integrationsmappen for test. Bygger **TestSalgsrobot**. |
 | `...\AI-Salgs-Agent-Test\andre-ai-branches\<ai>-<opgave>` | `<ai>/<opgave>` | Din egen git-worktree. Her arbejder alle andre AI'er. |
 
 Opret din worktree fra Test-mappen (ret `<ai>` og `<opgave>`):
@@ -25,7 +25,7 @@ git -C C:\Users\Lenna\Documents\AI-Salgs-Agent-Test worktree add .\andre-ai-bran
 ```
 
 ### Flowet
-`din branch` → **pull request til `develop`** → CI-test (grøn) → Lennarts godkendelse → merge → `develop` bygger **aisalg test** → Lennart tester → **pull request `develop` → `main`** → godkendelse → Prod.
+`din branch` → **pull request til `develop`** → CI-test (grøn) → Lennarts godkendelse → merge → `develop` bygger **TestSalgsrobot** → Lennart tester → **pull request `develop` → `main`** → godkendelse → Prod.
 
 1. **Egen branch pr. AI og opgave:** `claude/<opgave>`, `codex/<opgave>`, `kurt/<opgave>` (Muse), `gemini/<opgave>`, `opencode/<opgave>`, `freebuff/<opgave>`, `qwen/<opgave>`, `ollie/<opgave>`, `antigravity/<opgave>`, `zcode/<opgave>`. Nye AI'er bruger deres eget navn som præfiks.
 2. **Skriv aldrig til en anden AI's branch, og push aldrig direkte til `develop` eller `main`.** Kun pull requests.
@@ -69,7 +69,7 @@ Do not use domain name or finalized branding. Keep working title Salgsassistent.
 
 ## Android Prod/Test release contract
 - **One source, two installable apps.** `www/` and `android/` are the shared source. `AI-Salgs-Agent Prod/` and `AI-Salgs-Agent Test/` contain documentation/configuration metadata, not independent source forks.
-- `prod` flavor: `dk.lense.salgsrobot` (label *Salgsrobot*); `preview` flavor (the **Test** app): `dk.lense.salgsrobot.preview`, visible label `aisalg test`. Android Gradle Plugin forbids a flavor named `test…`, hence `preview`. Do not change either application ID casually.
+- `prod` flavor: `dk.lense.salgsrobot` (label *Salgsrobot*); `preview` flavor (the **Test** app): `dk.lense.salgsrobot.preview`, visible label `TestSalgsrobot`. Android Gradle Plugin forbids a flavor named `test…`, hence `preview`. Do not change either application ID casually.
 - Local Gradle: `:app:assembleProdDebug`, `:app:assemblePreviewDebug`, `:app:assembleProdRelease`, `:app:assemblePreviewRelease`. CI: pushes to `develop` sign **only Test**; pushes to `main` sign **only Prod**; pull requests are never signed and never see secrets.
 - Local APK tools (never commit APKs): `tools/android/Verify-Apk.ps1`, `Save-LocalApk.ps1` (copies into `local-apk\`), `Install-Apk.ps1` (checks package, signer and a higher versionCode, then `adb install -r`; never uninstalls).
 - Permanent signing key is owner-managed outside Git; four `AISALG_*` secrets are managed with `tools/setup-android-signing.ps1` on a trusted Windows PC. No agent should generate, replace, reveal or commit it.

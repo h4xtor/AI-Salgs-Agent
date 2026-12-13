@@ -3,7 +3,7 @@
 .SYNOPSIS
 Copies a verified APK into the local-apk folder with an unambiguous name. Never committed to Git.
 .DESCRIPTION
-Name: aisalg-<prod|test>-v<versionName>-c<versionCode>-<first 8 of file SHA256>.apk, plus a .json sidecar.
+Name: <salgsrobot|testsalgsrobot>-v<versionName>-c<versionCode>-<first 8 of file SHA256>.apk, plus a .json sidecar.
 Goes to <Prod or Test checkout>\local-apk (the folder of the checkout, also when run from a worktree).
 Existing files are never overwritten with different content.
 .EXAMPLE
@@ -26,7 +26,8 @@ if (-not $OutputDirectory) { $OutputDirectory = Join-Path (Get-CheckoutRoot) 'lo
 New-Item -ItemType Directory -Force -Path $OutputDirectory | Out-Null
 
 $safeVersion = ($info.VersionName -replace '[^0-9A-Za-z.+-]', '_')
-$name = "aisalg-$($info.Environment)-v$safeVersion-c$($info.VersionCode)-$($info.Sha256.Substring(0, 8)).apk"
+$prefix = if ($info.Environment -eq 'prod') { 'salgsrobot' } else { 'testsalgsrobot' }
+$name = "$prefix-v$safeVersion-c$($info.VersionCode)-$($info.Sha256.Substring(0, 8)).apk"
 $target = Join-Path $OutputDirectory $name
 if (Test-Path -LiteralPath $target) {
     if ((Get-FileHash -LiteralPath $target -Algorithm SHA256).Hash.ToLowerInvariant() -ne $info.Sha256) {

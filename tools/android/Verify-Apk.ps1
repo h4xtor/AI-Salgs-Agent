@@ -5,7 +5,7 @@ Checks an APK: package ID, signature, versionCode and (optionally) the permanent
 .DESCRIPTION
 Exit code 0 only when every requested check passed. Read-only.
 .EXAMPLE
-.\tools\android\Verify-Apk.ps1 -Apk .\local-apk\aisalg-test-v2.5.1-c100012-ab12cd34.apk -Environment test
+.\tools\android\Verify-Apk.ps1 -Apk .\local-apk\testsalgsrobot-v2.5.1-c100012-ab12cd34.apk -Environment test
 .EXAMPLE
 .\tools\android\Verify-Apk.ps1 -Apk app.apk -Environment prod -ExpectedCertSha256 (Get-Content $env:USERPROFILE\.aisalg\signing\certificate-sha256.txt)
 #>

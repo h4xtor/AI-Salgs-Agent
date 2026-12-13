@@ -8,7 +8,7 @@ what is already installed: same package ID, SAME signing certificate and a HIGHE
 It NEVER uninstalls, clears data or works around a signature conflict. If the checks fail it stops
 and explains why. The ADB port is never opened to the internet; use an already paired device.
 .EXAMPLE
-.\tools\android\Install-Apk.ps1 -Apk .\local-apk\aisalg-test-v2.5.1-c100012-ab12cd34.apk
+.\tools\android\Install-Apk.ps1 -Apk .\local-apk\testsalgsrobot-v2.5.1-c100012-ab12cd34.apk
 .EXAMPLE
 .\tools\android\Install-Apk.ps1 -Apk app.apk -ConnectAddress 192.168.1.50:41321
 #>

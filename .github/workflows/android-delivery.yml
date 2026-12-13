@@ -1,6 +1,6 @@
 name: Auto Salg AI - Android Prod and Test APKs
 
-# develop -> builds, tests and signs ONLY the Test app (aisalg test, dk.lense.salgsrobot.preview)
+# develop -> builds, tests and signs ONLY the Test app (TestSalgsrobot, dk.lense.salgsrobot.preview)
 # main    -> builds, tests and signs ONLY the Prod app (Salgsrobot, dk.lense.salgsrobot)
 # pull requests -> compile + test only. They never see signing secrets.
 on:
@@ -140,6 +140,7 @@ jobs:
       VARIANT: ${{ github.ref == 'refs/heads/main' && 'prod' || 'preview' }}
       EXPECTED_PACKAGE: ${{ github.ref == 'refs/heads/main' && 'dk.lense.salgsrobot' || 'dk.lense.salgsrobot.preview' }}
       ENV_NAME: ${{ github.ref == 'refs/heads/main' && 'prod' || 'test' }}
+      APK_PREFIX: ${{ github.ref == 'refs/heads/main' && 'salgsrobot' || 'testsalgsrobot' }}
     steps:
       - name: Check out Test release source
         if: env.VARIANT == 'preview'
@@ -233,7 +234,7 @@ jobs:
             exit 1
           fi
           aligned="dist/${VARIANT}.aligned.apk"
-          output="dist/aisalg-${ENV_NAME}-${GITHUB_RUN_NUMBER}.apk"
+          output="dist/${APK_PREFIX}-${GITHUB_RUN_NUMBER}.apk"
           "$TOOLS/zipalign" -f -p 4 "$input" "$aligned"
           "$TOOLS/apksigner" sign \
             --ks "$KEYSTORE_PATH" \
@@ -308,17 +309,17 @@ jobs:
           set -euo pipefail
           npm install --global firebase-tools@14.27.0
           firebase appdistribution:distribute \
-            "dist/aisalg-test-${GITHUB_RUN_NUMBER}.apk" \
+            "dist/testsalgsrobot-${GITHUB_RUN_NUMBER}.apk" \
             --app "$FIREBASE_TEST_ANDROID_APP_ID" \
             --testers "$FIREBASE_TESTER_EMAILS" \
-            --release-notes "aisalg test build $GITHUB_RUN_NUMBER • $GITHUB_SHA"
+            --release-notes "TestSalgsrobot build $GITHUB_RUN_NUMBER • $GITHUB_SHA"
 
       - name: Upload the signed ${{ env.ENV_NAME }} APK (NOT public distribution)
         if: ${{ !cancelled() && steps.signed.outcome == 'success' }}
         continue-on-error: ${{ steps.distribute.outcome == 'success' }}
         uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f # v6
         with:
-          name: aisalg-${{ env.ENV_NAME }}-signed-${{ github.run_number }}
-          path: dist/aisalg-${{ env.ENV_NAME }}-*
+          name: ${{ env.APK_PREFIX }}-signed-${{ github.run_number }}
+          path: dist/${{ env.APK_PREFIX }}-*
           if-no-files-found: error
           retention-days: ${{ github.ref == 'refs/heads/main' && 30 || 7 }}

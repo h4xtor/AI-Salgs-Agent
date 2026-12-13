@@ -7,12 +7,12 @@ Dette dokument beskriver Prod/Test-opsætningen på Lennarts Windows-PC og i Git
 | Mappe | Git-branch | Bygger | Hvem |
 | --- | --- | --- | --- |
 | `C:\Users\Lenna\Documents\AI-Salgs-Agent` | `main` | Prod: **Salgsrobot** `dk.lense.salgsrobot` | Ejeren, Claude, ChatGPT/Codex |
-| `C:\Users\Lenna\Documents\AI-Salgs-Agent-Test` | `develop` | Test: **aisalg test** `dk.lense.salgsrobot.preview` | Alle AI'er via egne branches/worktrees |
+| `C:\Users\Lenna\Documents\AI-Salgs-Agent-Test` | `develop` | Test: **TestSalgsrobot** `dk.lense.salgsrobot.preview` | Alle AI'er via egne branches/worktrees |
 
 Begge mapper er almindelige Git-checkouts af `h4xtor/AI-Salgs-Agent` med samme kodebase. Der findes ingen tredje projektmappe. Lokale, ikke-committede mapper (listet i `.git/info/exclude` i hver mappe): `apk\`, `local-apk\`, `local-archive\`, `andre-ai-branches\`, `claude-worktrees\`.
 
 ```
-egen branch  →  PR til develop  →  CI grøn  →  ejer godkender  →  develop (bygger aisalg test)
+egen branch  →  PR til develop  →  CI grøn  →  ejer godkender  →  develop (bygger TestSalgsrobot)
                                                               →  PR develop → main  →  ejer godkender  →  main (bygger Prod)
 ```
 
@@ -40,7 +40,7 @@ Repositoryet er **privat på GitHub Free**. Målt via GitHub API den 22.11.2026:
 
 - Prod: `C:\Users\Lenna\Documents\AI-Salgs-Agent\local-apk`
 - Test: `C:\Users\Lenna\Documents\AI-Salgs-Agent-Test\local-apk`
-- Filnavn: `aisalg-<prod|test>-v<versionName>-c<versionCode>-<sha8>.apk` (+ `.json` med pakke, versionCode, certifikat-SHA-256).
+- Filnavn: `<salgsrobot|testsalgsrobot>-v<versionName>-c<versionCode>-<sha8>.apk` (+ `.json` med pakke, versionCode, certifikat-SHA-256).
 
 ```powershell
 .\tools\android\Verify-Apk.ps1  -Apk <fil.apk> -Environment test
