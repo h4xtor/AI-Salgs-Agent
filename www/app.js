@@ -1754,7 +1754,8 @@ function readShortAnswer(text) {
     safety_category: 'none', item_type: known?.type || 'other', brand, model,
     product: known?.en || name, product_da: known?.da || name, product_type_da: known?.da || name,
     search_en: [brand, model || known?.en || name].filter(Boolean).join(' '),
-    attributes: { colour: line('Colou?r'), material: MATERIAL_DA[line('Material').toLowerCase()] || '' },
+    // En farve uden dansk navn udelades, så der ikke kommer engelsk i den danske annonce.
+    attributes: { colour: colourIn('en', normalizeColourDa(line('Colou?r'))) ? line('Colou?r') : '', material: MATERIAL_DA[line('Material').toLowerCase()] || '' },
     name_unknown: !known,
   };
 }
@@ -1802,7 +1803,10 @@ const COLOUR_DA = {
 function normalizeColourDa(raw) {
   const s = cleanVal(raw);
   if (!s) return '';
-  return s.split(/\s*(?:,|\/|&|\band\b|\bog\b)\s*/i).map((p) => COLOUR_DA[p.toLowerCase()] || p).join(' og ');
+  return s.split(/\s*(?:,|\/|&|\band\b|\bog\b)\s*/i).map((p) => {
+    const [, shade, base] = p.toLowerCase().match(/^(dark|light)\s+(.+)$/) || [];
+    return COLOUR_DA[p.toLowerCase()] || (COLOUR_DA[base] ? { dark: 'mørke', light: 'lyse' }[shade] + COLOUR_DA[base] : p);
+  }).join(' og ');
 }
 function cleanVal(v) { const t = String(v == null ? '' : v).trim(); return EMPTY_VAL.test(t) ? '' : t; }
 
@@ -2067,9 +2071,9 @@ function finishListing(raw, lang, stand, shipping) {
 const COLOUR_SV = { sort: 'svart', hvid: 'vit', rød: 'röd', grøn: 'grön', lyserød: 'rosa', lilla: 'lila', sølv: 'silver', marineblå: 'marinblå', grå: 'grå', blå: 'blå', gul: 'gul', brun: 'brun', beige: 'beige', orange: 'orange', guld: 'guld' };
 function colourIn(lang, danish) {
   const parts = danish.split(' og ').map((c) => {
-    if (lang === 'en') return Object.keys(COLOUR_DA).find((k) => COLOUR_DA[k] === c);
-    const [, shade, base] = c.match(/^(mørke|lyse)?(.+)$/) || [];
-    return c in COLOUR_SV ? COLOUR_SV[c] : COLOUR_SV[base] && { mørke: 'mörk', lyse: 'ljus' }[shade] + COLOUR_SV[base];
+    const name = (danishName) => lang === 'en' ? Object.keys(COLOUR_DA).find((k) => COLOUR_DA[k] === danishName) : COLOUR_SV[danishName];
+    const [, shade, base] = c.match(/^(mørke|lyse)(.+)$/) || [];
+    return name(c) || (name(base) && (lang === 'en' ? { mørke: 'dark ', lyse: 'light ' } : { mørke: 'mörk', lyse: 'ljus' })[shade] + name(base));
   });
   return parts.every(Boolean) ? parts.join(lang === 'en' ? ' and ' : ' och ') : '';
 }

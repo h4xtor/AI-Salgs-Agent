@@ -767,6 +767,14 @@ test('on a small phone known items get English and Swedish texts without the AI'
   assert.deepEqual(read.other, [null, null, null], 'fejl og noter må ikke forsvinde');
 });
 
+test('colours are Danish in the Danish text and unknown colours are left out', async t => {
+  const page = await session(t, {});
+  assert.deepEqual(await page.evaluate(() => ['light purple', 'Pink and yellow', 'dark blue', 'teal', 'none'].map((c) => {
+    const da = normalizeColourDa(readShortAnswer('Item: mug\nColour: ' + c).attributes.colour);
+    return [da, colourIn('en', da), colourIn('sv', da)];
+  })), [['lyselilla', 'light purple', 'ljuslila'], ['lyserød og gul', 'pink and yellow', 'rosa och gul'], ['mørkeblå', 'dark blue', 'mörkblå'], ['', '', ''], ['', '', '']]);
+});
+
 test('a concrete product name wins over a vague type', async t => {
   const page = await session(t, { ident: { product: 'stol', product_da: 'stol', product_type_da: 'møbel', item_type: 'furniture', brand: '', model: '' } });
   await page.locator('#file-camera').setInputFiles(await photo('vague'));
