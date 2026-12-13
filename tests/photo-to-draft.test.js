@@ -675,6 +675,71 @@ test('6 GB or less uses a single image, keeps OCR on both and accepts a Danish-o
     lightPhone({ totalRam: 7.5e9 })]), [true, 2, 1, 1, true, true, false]);
 });
 
+const shelf = { product: 'Wooden shelf', product_da: 'Træhylde', product_type_da: 'Træhylde', item_type: 'furniture', category: 'Møbler > Hylder', brand: 'enje', model: '', missing: [], confidence: 0.5 };
+const formFields = page => page.evaluate(() => {
+  const { typeDa, itemType, kategori, weightKg, searchQuery, searchQueryDa } = state.pendingIdent;
+  return { typeDa, itemType, kategori, weightKg, searchQuery, searchQueryDa };
+});
+
+test('a corrected item type replaces the old type in search, texts and categories', async t => {
+  const page = await session(t, { ident: shelf, ocr: [asLabels('enje')], settings: { platforms: { ebay: true, dba: true, gul: true, tradera: true } },
+    listing: { search_en: 'knife block', en: { title: 'Knife block', description: 'For knives' }, sv: { title: 'Knivblock', description: 'För knivar' } } });
+  await page.locator('#file-camera').setInputFiles(await photo('type'));
+  await page.locator('.shot').waitFor();
+  assert.equal(await run(page), true);
+  await page.evaluate(() => { window.before = structuredClone(state.pendingIdent); });
+  await page.selectOption('#c-type', 'decor');
+  assert.equal((await formFields(page)).kategori, '', 'en ny varegruppe fjerner AI-kategorien fra den gamle');
+  await page.evaluate(() => { state.pendingIdent = window.before; render(); });
+  await page.fill('#c-name', 'Hylde');
+  assert.equal((await formFields(page)).itemType, 'furniture', 'en kortere form af samme type beholder gruppen');
+  await page.fill('#c-name', 'Knivblok');
+  assert.deepEqual(await formFields(page), { typeDa: 'Knivblok', itemType: 'other', kategori: '', weightKg: 2, searchQuery: 'Knivblok', searchQueryDa: 'Knivblok' });
+  assert.equal(await page.inputValue('#c-type'), 'other');
+  await page.selectOption('#c-type', 'kitchen');
+  await page.click('#btn-confirm');
+  await page.locator('#l-title').waitFor();
+  const { calls, fetches } = await page.evaluate(() => flow);
+  assert.ok(fetches.some(u => u.includes('ebay') && u.includes('knife%20block')), fetches.join('\n'));
+  assert.ok(fetches.some(u => u.includes('dba') && u.includes('Knivblok')), fetches.join('\n'));
+  const writing = calls.filter(c => !c.dims.length).at(-1).prompt;
+  assert.match(writing, /"type":"kitchen","product":"Knivblok"/);
+  assert.doesNotMatch(writing, /Træhylde|Hylder|enje/);
+  const data = await page.evaluate(() => publishData('dba'));
+  assert.deepEqual([data.productType, data.itemType, data.title, data.brand], ['Knivblok', 'kitchen', 'Knivblok', '']);
+  assert.doesNotMatch(data.categoryHint, /hylde|møbler/i);
+});
+
+test('a corrected type also wins over a wrong model and survives reading the photos again', async t => {
+  const page = await session(t, { ident: { ...shelf, brand: '', model: 'XQ-91', product_da: 'Træhylde XQ-91' } });
+  await page.locator('#file-camera').setInputFiles(await photo('again'));
+  await page.locator('.shot').waitFor();
+  assert.equal(await run(page), true);
+  await page.fill('#c-name', 'Knivblok');
+  assert.equal((await formFields(page)).typeDa, 'Knivblok');
+  await page.fill('#c-model', '');
+  assert.equal(await page.inputValue('#c-query'), 'Knivblok');
+  await page.selectOption('#c-type', 'kitchen');
+  await page.click('#btn-reanalyze');
+  await page.waitForFunction(() => flow.calls.length === 2 && document.querySelector('#btn-confirm'));
+  assert.deepEqual(await formFields(page), { typeDa: 'Knivblok', itemType: 'kitchen', kategori: '', weightKg: 2, searchQuery: 'Knivblok', searchQueryDa: 'Knivblok' });
+});
+
+test('stray letters become a brand choice, never a brand', async t => {
+  const page = await session(t, { ident: { ...shelf, product_da: 'enje træhylde', search_da: 'enje træhylde' }, ocr: [asLabels('enje', 'Made in Denmark', 'Model: KB-204')] });
+  await page.locator('#file-camera').setInputFiles(await photo('noise'));
+  await page.locator('.shot').waitFor();
+  assert.equal(await run(page), true);
+  const prompt = await page.evaluate(() => flow.calls[0].prompt);
+  assert.match(prompt, /KB-204/);
+  assert.doesNotMatch(prompt, /enje/);
+  assert.equal(await page.inputValue('#c-brand'), '');
+  assert.doesNotMatch(await page.inputValue('#c-name') + await page.inputValue('#c-query-da'), /enje/);
+  await page.click('.choice-chip:text-is("enje")');
+  assert.equal(await page.inputValue('#c-brand'), 'enje');
+  assert.equal(await page.evaluate(() => state.pendingIdent.fieldSource.brand), 'user');
+});
+
 for (const stage of ['load', 'generate']) test('bounded ' + stage + ' keeps the draft and allows manual continuation', async t => {
   const page = await session(t, { ident: words.chair });
   await page.locator('#file-camera').setInputFiles(await photo('slow'));

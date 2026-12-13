@@ -113,6 +113,8 @@
     `${NOT_AFTER_WORD}(?:[0-9a-f]{2}[:-]){5}[0-9a-f]{2}(?![0-9a-z])`,
     '(?<!\\d)\\d{15}(?!\\d)',
   ].join('|'), 'i');
+  // Få løse småbogstaver på en linje er oftest fejllæst mønster eller skygge og beviser ikke et mærke.
+  const isNoise = (line) => /^[a-zæøå]{1,5}$/.test(lineText(line));
   function publicText(line) {
     const text = lineText(line);
     const suffix = text.search(PRIVATE_LABEL);
@@ -296,7 +298,7 @@
   }
 
   /** Kort tekst til AI-prompten: mærkatfakta og modelkoder først, derefter øvrige koder, uden dubletter. */
-  function evidence(lines, maxChars) {
+  function evidence(lines, maxChars, skipNoise) {
     maxChars = maxChars || 1200;
     const seen = new Set();
     let s = '';
@@ -322,6 +324,7 @@
     const rank = (l, i) => (priority.has(i) ? 2 : /\d/.test(l.text) && /[A-Za-z]/.test(l.text) ? 1 : 0);
     const sorted = rows
       .map((line, i) => ({ ...line, text: publicText(line), _rank: rank({ text: publicText(line) }, i) }))
+      .filter((line) => !skipNoise || line._rank === 2 || !isNoise(line))
       .sort((a, b) => b._rank - a._rank);
     for (const l of sorted) {
       const k = norm(l.text);
@@ -449,14 +452,14 @@
     }
     if (ident.maerke) ident.fieldSource.brand = lines.some(line => {
       const text = publicText(line).trim();
-      if (/^[a-zæøå]{1,5}$/.test(text) || (line.conf > 0 && line.conf < 0.7)) return false;
+      if (isNoise(text) || (line.conf > 0 && line.conf < 0.7)) return false;
       return exactBounded(ident.maerke, text, true);
     }) ? 'label' : 'ai';
     else ident.fieldSource.brand = 'none';
     return ident;
   }
 
-  const api = { norm, canon, lev, exactBounded, findCode, modelFromLabels, flatten, evidence, labelFacts, labelFactChoices, labelScore, labelRegion, verify, isPrivate };
+  const api = { norm, canon, lev, exactBounded, findCode, modelFromLabels, flatten, evidence, labelFacts, labelFactChoices, labelScore, labelRegion, verify, isPrivate, isNoise };
   if (typeof module !== 'undefined' && module.exports) module.exports = api;
   root.Ocr = api;
 })(typeof window !== 'undefined' ? window : globalThis);

@@ -332,7 +332,7 @@
           sources[key] = { ok: false, url, error: 'Siden bad om login eller robot-tjek. Åbn søgelinket selv, og tilføj en pris manuelt.' };
           return;
         }
-        if (/webpage (?:is )?not available|websiden er ikke tilgængelig|^about:blank$/i.test(res.title) ||
+        if (/^error page\b|webpage (?:is )?not available|websiden er ikke tilgængelig|^about:blank$/i.test(res.title) ||
             String(res.finalUrl || '').startsWith('chrome-error:')) {
           sources[key] = { ok: false, url, error: 'Søgesiden kunne ikke åbnes' };
           return;

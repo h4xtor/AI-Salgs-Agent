@@ -63,3 +63,10 @@ test('price parser handles actual amounts and rejects installments and ambiguous
   assert.equal(market.parsePrice('DKK 600 - DKK 900'), null);
   assert.equal(market.parsePrice('EUR 100–EUR 200'), null);
 });
+
+test('a market error page is reported as unreachable, never as zero matches', async () => {
+  const { sources } = await market.research({ searchQuery: 'knife block', searchQueryDa: 'knivblok' },
+    async (url) => ({ html: '<p>SORRY Something went wrong on our end</p>', finalUrl: url, title: 'Error Page | eBay' }));
+  assert.equal(sources.ebay.ok, false);
+  assert.equal(sources.ebay.error, 'Søgesiden kunne ikke åbnes');
+});
