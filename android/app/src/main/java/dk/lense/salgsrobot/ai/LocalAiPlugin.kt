@@ -344,13 +344,17 @@ class LocalAiPlugin : Plugin() {
     private var publisherWeb: WebView? = null
     private var publisherCookies: CookieManager? = null
     private var publisherCall: PluginCall? = null
+    private var cancelFill: (() -> Unit)? = null
+    private var loginRequired = false
     private var backCallback: androidx.activity.OnBackPressedCallback? = null
 
     @SuppressLint("SetJavaScriptEnabled")
     @PluginMethod
     fun openPublisher(call: PluginCall) {
         val url = call.getString("url") ?: return call.reject("Mangler adresse")
-        val script = call.getString("script") ?: ""
+        val setup = call.getBoolean("setup") == true
+        val hasNext = !setup && call.getBoolean("hasNext") == true
+        val script = if (setup) "" else call.getString("script") ?: ""
         val title = call.getString("title") ?: "Salgsside"
         val account = call.getString("account")?.takeIf { it.matches(Regex("a:[a-f0-9]{64}")) }
             ?: return call.reject("Log ind i appen først")
@@ -364,7 +368,8 @@ class LocalAiPlugin : Plugin() {
         call.setKeepAlive(true)
         main.post {
             val act = activity as? androidx.appcompat.app.AppCompatActivity ?: return@post call.reject("Appen er ikke åben")
-            closePublisher(false)
+            if (publisherView != null) return@post call.reject("Luk først den åbne salgsside.")
+            loginRequired = false
             val multiProfile = WebViewFeature.isFeatureSupported(WebViewFeature.MULTI_PROFILE)
             if (!multiProfile) {
                 val prefs = context.getSharedPreferences("marketplace_session", Context.MODE_PRIVATE)
@@ -390,9 +395,9 @@ class LocalAiPlugin : Plugin() {
                 setPadding(dp(8), dp(6), dp(8), dp(6))
             }
             fun barButton(text: String) = android.widget.Button(act).apply {
-                this.text = text; isAllCaps = false; textSize = 16f
+                this.text = text; isAllCaps = false; textSize = 14f
                 setTextColor(Color.parseColor("#16213A")); setBackgroundColor(Color.parseColor("#FFC72C"))
-                minHeight = dp(44); setPadding(dp(14), 0, dp(14), 0)
+                minWidth = 0; minimumWidth = 0; minHeight = dp(44); setPadding(dp(10), 0, dp(10), 0)
             }
             val close = barButton("Luk")
             val label = android.widget.TextView(act).apply {
@@ -400,8 +405,26 @@ class LocalAiPlugin : Plugin() {
                 setPadding(dp(12), 0, dp(12), 0)
                 layoutParams = android.widget.LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f)
             }
-            val refill = barButton("Udfyld igen")
-            bar.addView(close); bar.addView(label); bar.addView(refill)
+            val refill = barButton("Udfyld igen").apply { visibility = if (setup) View.GONE else View.VISIBLE }
+            val confirm = barButton("Jeg er logget ind").apply { isEnabled = false }
+            bar.addView(close); bar.addView(label)
+            if (setup) bar.addView(confirm)
+            else if (hasNext) bar.addView(barButton("Gå til næste markedsplads").apply {
+                maxWidth = dp(160)
+                setOnClickListener { closePublisher(true, next = true) }
+            })
+            if (!hasNext && !setup) bar.addView(refill)
+            val origin = android.widget.TextView(act).apply {
+                textSize = 13f; setTextColor(Color.WHITE)
+                setPadding(dp(12), dp(4), dp(8), dp(6))
+                layoutParams = android.widget.LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f)
+            }
+            val info = android.widget.LinearLayout(act).apply {
+                setBackgroundColor(Color.parseColor("#16213A"))
+                gravity = android.view.Gravity.CENTER_VERTICAL
+                addView(origin)
+                if (hasNext) addView(refill)
+            }
             val web = WebView(act)
             publisherCookies = if (multiProfile) {
                 WebViewCompat.setProfile(web, "market-" + account.substring(2))
@@ -413,26 +436,58 @@ class LocalAiPlugin : Plugin() {
             web.settings.domStorageEnabled = true
             web.settings.setSupportMultipleWindows(false)
             web.settings.javaScriptCanOpenWindowsAutomatically = false
-            // Vis siden som almindelig mobil-Chrome (nogle sider afviser app-browsere)
-            web.settings.userAgentString = web.settings.userAgentString.replace("; wv", "").replace(Regex("Version/\\d+\\.\\d+ "), "")
-            // Udfyld aldrig formularer på eksterne login-, redirect- eller betalingsdomæner.
-            val runFill = Runnable { if (script.isNotEmpty() && isSellerPage(web.url)) web.evaluateJavascript(script, null) }
+            val authPath = Regex("/(auth|login|log-in|signin|sign-in|challenge|captcha|checkout|payment)(/|$)", RegexOption.IGNORE_CASE)
+            var failed = false
+            fun needsLogin(target: String?) = failed || !isSellerPage(target) ||
+                authPath.containsMatchIn(android.net.Uri.parse(target).path.orEmpty())
+            fun canFill() = publisherWeb === web && script.isNotEmpty() && !needsLogin(web.url)
+            val runFill = Runnable { if (canFill()) web.evaluateJavascript(script, null) }
+            cancelFill = { main.removeCallbacks(runFill) }
             web.webViewClient = object : WebViewClient() {
                 override fun shouldOverrideUrlLoading(view: WebView, request: WebResourceRequest): Boolean {
                     val u = request.url.toString()
                     return !u.startsWith("https://")
                 }
-                override fun onPageFinished(view: WebView, finishedUrl: String) {
+                override fun onPageStarted(view: WebView, url: String, favicon: android.graphics.Bitmap?) {
+                    if (publisherWeb !== web) return
                     main.removeCallbacks(runFill)
-                    main.postDelayed(runFill, 1500)
+                    failed = false
+                    confirm.isEnabled = false
+                    refill.isEnabled = false
+                    origin.text = android.net.Uri.parse(url).host.orEmpty()
+                }
+                override fun onReceivedError(view: WebView, request: WebResourceRequest, error: android.webkit.WebResourceError) {
+                    if (request.isForMainFrame) failed = true
+                }
+                override fun onReceivedHttpError(view: WebView, request: WebResourceRequest, response: android.webkit.WebResourceResponse) {
+                    if (request.isForMainFrame) failed = true
+                }
+                override fun onPageFinished(view: WebView, finishedUrl: String) {
+                    if (publisherWeb !== web || web.url != finishedUrl) return
+                    loginRequired = needsLogin(finishedUrl)
+                    confirm.isEnabled = setup && !loginRequired
+                    refill.isEnabled = canFill()
+                    origin.text = android.net.Uri.parse(finishedUrl).host.orEmpty() +
+                        when {
+                            failed -> " · Siden kunne ikke åbnes. Luk og prøv igen."
+                            loginRequired -> " · Fortsæt på siden"
+                            setup -> " · Vælg Log ind på siden"
+                            else -> ""
+                        }
+                    main.removeCallbacks(runFill)
+                    if (canFill()) main.postDelayed(runFill, 1500)
                 }
             }
             web.webChromeClient = android.webkit.WebChromeClient()
             container.addView(bar, android.widget.LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT))
+            container.addView(info, android.widget.LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT))
             container.addView(web, android.widget.LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, 0, 1f))
             close.setOnClickListener { closePublisher(true) }
+            confirm.setOnClickListener {
+                if (setup && !needsLogin(web.url)) closePublisher(true, confirmed = true)
+            }
             refill.setOnClickListener {
-                if (isSellerPage(web.url)) {
+                if (canFill()) {
                     web.evaluateJavascript("window.__saState=null;window.__saRunning=false;", null)
                     runFill.run()
                 }
@@ -451,13 +506,19 @@ class LocalAiPlugin : Plugin() {
     @PluginMethod
     fun closePublisherWindow(call: PluginCall) { main.post { closePublisher(true); call.resolve() } }
 
-    private fun closePublisher(notify: Boolean) {
+    private fun closePublisher(notify: Boolean, next: Boolean = false, confirmed: Boolean = false) {
+        cancelFill?.invoke(); cancelFill = null
         backCallback?.remove(); backCallback = null
         publisherWeb?.let { try { publisherCookies?.flush(); it.stopLoading(); (it.parent as? ViewGroup)?.removeView(it); it.destroy() } catch (_: Throwable) {} }
         publisherView?.let { (it.parent as? ViewGroup)?.removeView(it) }
         publisherWeb = null; publisherView = null
         publisherCookies = null
-        publisherCall?.let { if (notify) it.resolve(JSObject().apply { put("closed", true) }); bridge.releaseCall(it) }
+        publisherCall?.let {
+            if (notify) it.resolve(JSObject().apply {
+                put("closed", true); put("next", next); put("confirmed", confirmed); put("loginRequired", loginRequired)
+            })
+            bridge.releaseCall(it)
+        }
         publisherCall = null
     }
 
@@ -470,6 +531,7 @@ class LocalAiPlugin : Plugin() {
     }
 
     override fun handleOnDestroy() {
+        main.post { closePublisher(false) }
         cancelDownload.set(true)
         aiThread.execute { core?.unload(); core = null }
         super.handleOnDestroy()

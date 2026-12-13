@@ -26,7 +26,7 @@ function mockScript({ ident, listing, ebay, dba, mode, downloaded, ocr }) {
     addListener: async (ev, fn) => { L[ev] = fn; return { remove() { delete L[ev]; } }; },
     download: async ({ expectedBytes, url, fileName }) => { window.__dl = { url, fileName, expectedBytes }; for (let i = 1; i <= 5; i++) { await sleep(60); L.downloadProgress && L.downloadProgress({ bytes: expectedBytes * i / 5, total: expectedBytes }); } st.downloaded = true; return { bytes: expectedBytes }; },
     cancelDownload: async () => {},
-    openPublisher: async (o) => { (window.__pub = window.__pub || []).push(o); await sleep(30); window.__pubDone = (window.__pubDone || 0) + 1; return { closed: true }; },
+    openPublisher: async (o) => { (window.__pub = window.__pub || []).push(o); await sleep(30); window.__pubDone = (window.__pubDone || 0) + 1; return { closed: true, next: !!o.hasNext }; },
     deleteModel: async () => { st.downloaded = false; st.loaded = false; },
     load: async () => { await sleep(50); st.loaded = true; return { backend: 'gpu', ms: 50 }; },
     generate: async ({ images, prompt, system }) => {
@@ -399,6 +399,7 @@ function mockScript({ ident, listing, ebay, dba, mode, downloaded, ocr }) {
   ok(await t.page.locator('text=Login er ikke færdigt').count() === 1, 'afviser at springe browserlogin over');
   await t.page.click('#btn-login-open');
   await t.page.click('#btn-login-finish');
+  await t.page.click('#markets-continue');
   await t.page.waitForSelector('#m-pick');
   ok(await t.page.locator('#m-pick option').count() === 2, 'intro viser begge lokale modeller');
   ok(await t.page.locator('#btn-camera').count() === 0, 'kameraet kræver gennemført intro');

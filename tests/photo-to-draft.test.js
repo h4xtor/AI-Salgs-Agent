@@ -60,6 +60,7 @@ async function session(t, options) {
   await page.route('**/v6/latest/DKK', route => route.fulfill({ json: markets.erapi })); // deterministiske kurser i tests
   await page.addInitScript(custom => {
     localStorage.setItem('sr.onboarded', 'true');
+    localStorage.setItem('sr.marketsSeen', 'true');
     if (!localStorage.getItem('sr.settings')) localStorage.setItem('sr.settings', JSON.stringify({
       provider: 'local', platforms: { ebay: false, dba: true, gul: false, tradera: false }, ...custom,
     }));
@@ -631,6 +632,101 @@ test('toilet photo flow uses only complete matching fixtures for a price suggest
   assert.ok(!links.some(link => /\/itm\/(333|444)/.test(link)), JSON.stringify(links));
 });
 
+test('DBA form checks two files and selected category, leaves ambiguous choices and login alone', async t => {
+  const page = await browser.newPage();
+  t.after(() => page.close());
+  const publisher = require('../www/publishers');
+  const data = { productType: 'Kontorstol', title: 'Min stol', description: 'Beskrivelse', price: 250,
+    images: ['data:image/jpeg;base64,QQ==', 'data:image/jpeg;base64,Qg=='] };
+  await page.route('**/recommerce/create', route => route.fulfill({ contentType: 'text/html; charset=utf-8', body:
+    '<input type="file" multiple><w-textfield name="title"></w-textfield><w-textarea></w-textarea>' +
+    '<w-textfield label="Pris"></w-textfield><w-radio name="predicted-category">Reservedele</w-radio>' +
+    '<w-radio name="predicted-category">Møbler › Kontorstole</w-radio><button>Udgiv</button>' }));
+  await page.goto(url() + '/recommerce/create');
+  await page.evaluate(() => {
+    const timer = window.setTimeout;
+    window.setTimeout = cb => timer(cb, 1);
+    window.published = false;
+    document.querySelector('button').onclick = () => { window.published = true; };
+    for (const field of document.querySelectorAll('w-textfield,w-textarea,w-radio')) {
+      field.attachShadow({ mode: 'open' }).innerHTML = field.matches('w-textarea') ? '<textarea></textarea>' :
+        field.matches('w-radio') ? '<input type="radio">' : '<input>';
+    }
+  });
+  const fill = async () => {
+    await page.evaluate(() => { window.__saState = null; });
+    await page.evaluate(publisher.script('dba', data));
+    await page.waitForFunction(() => window.__saRunning === false);
+  };
+  await fill();
+  assert.equal(await page.locator('input[type=file]').evaluate(el => el.files.length), 2);
+  assert.equal(await page.locator('w-radio input:checked').count(), 1, await page.innerText('#__sa_banner'));
+  assert.equal(await page.locator('w-radio').last().locator('input').isChecked(), true);
+  assert.equal(await page.locator('w-textfield[name=title] input').inputValue(), 'Min stol');
+  await page.evaluate(() => {
+    document.querySelector('w-radio').textContent = 'Andet › Kontorstole';
+    document.querySelectorAll('w-radio')[1].shadowRoot.querySelector('input').checked = false;
+  });
+  await fill();
+  assert.equal(await page.locator('w-radio input:checked').count(), 0);
+  assert.match(await page.innerText('#__sa_banner'), /Vælg hovedkategori/);
+  assert.doesNotMatch(await page.innerText('#__sa_banner'), /Alt er udfyldt/);
+  await page.evaluate(() => {
+    document.querySelector('input[type=file]').value = '';
+    document.body.appendChild(document.createElement('input')).type = 'password';
+  });
+  await fill();
+  assert.equal(await page.locator('input[type=file]').evaluate(el => el.files.length), 0);
+  assert.equal(await page.evaluate(() => window.published), false);
+});
+
+test('explicit OCR retry enlarges a barely readable label once and preserves the original', async t => {
+  const page = await session(t, { ident: words.laptop, minHeight: 1400, ocr: [laptopLines] });
+  await page.locator('#file-camera').setInputFiles(await photo('label', { width: 1250, height: 850 }));
+  await page.locator('.shot').waitFor();
+  await page.evaluate(() => {
+    const read = window.__LOCALAI_MOCK.ocr;
+    window.__LOCALAI_MOCK.ocr = async payload => {
+      const response = await read(payload);
+      if (!response.images[0].lines.length) response.images[0].lines = [{ text: 'Nort', conf: 0.8 }];
+      return response;
+    };
+  });
+  assert.equal(await run(page), true);
+  const original = await page.evaluate(() => state.photos[0].ocrUrl);
+  await page.locator('#btn-reanalyze').click();
+  await page.locator('#btn-confirm').waitFor();
+  await page.locator('#btn-reanalyze').click();
+  await page.locator('#btn-confirm').waitFor();
+  assert.deepEqual(await page.evaluate(() => window.flow.reads), [[{ w: 1250, h: 850 }], [{ w: 2500, h: 1700 }]]);
+  assert.ok(await page.evaluate(() => state.pendingIdent.ocr.lineCount > 1));
+  assert.ok(await page.evaluate(src => state.photos[0].ocrUrl === src, original));
+});
+
+test('OCR only retries failed or changed images and preserves the photo index', async t => {
+  const page = await session(t, { ident: words.laptop });
+  const result = await page.evaluate(async () => {
+    await draftReady;
+    const calls = [];
+    window.__LOCALAI_MOCK.ocr = async ({ images }) => {
+      calls.push(images);
+      return { images: images.map(src => src === 'label' && calls.length === 1 ?
+        { error: 'unreadable', lines: [] } : { lines: [{ text: src }] }) };
+    };
+    state.photos = [{ dataUrl: 'overview' }, { dataUrl: 'label' }];
+    const first = await runOcr();
+    const mustCheck = needsCheck({ model: 'test', fieldSource: { model: 'label' }, ocrIncomplete: first.incomplete });
+    const second = await runOcr();
+    state.photos.reverse();
+    state.photos[1].ocrUrl = 'new';
+    const third = await runOcr();
+    await runOcr();
+    return { calls, mustCheck, complete: !second.incomplete, lines: third.lines.map(l => [l.img, l.text]) };
+  });
+  assert.deepEqual(result, { calls: [['overview', 'label'], ['label'], ['new']], mustCheck: true,
+    complete: true, lines: [[0, 'label'], [1, 'new']] });
+});
+
 test('confirm: add photo and re-analyze preserves manual edits, stand and notes', async t => {
   if (baseline) return;
   const page = await session(t, { ident: { ...words.laptop, model: 'N14-80' }, ocr: [[], laptopLines] });
@@ -644,13 +740,20 @@ test('confirm: add photo and re-analyze preserves manual edits, stand and notes'
   await page.locator('#c-notes').fill('Original kasse medfølger.');
   await page.locator('#file-gallery').setInputFiles(await photo('label', { label: 'MODEL N14-82' }));
   await page.waitForFunction(() => document.querySelectorAll('.shot').length === 2);
-  await page.evaluate(() => {
+  await page.evaluate(lines => {
+    // The bridge receives only the new close-up, not the cached overview.
+    const read = window.__LOCALAI_MOCK.ocr;
+    window.__LOCALAI_MOCK.ocr = async payload => {
+      const response = await read(payload);
+      response.images.at(-1).lines = lines;
+      return response;
+    };
     const generate = window.__LOCALAI_MOCK.generate;
     window.__LOCALAI_MOCK.generate = (payload) => {
       window.__LOCALAI_MOCK.generate = generate;
       throw new Error('Temporary model error');
     };
-  });
+  }, laptopLines);
   await page.locator('#btn-reanalyze').click();
   await page.getByRole('button', { name: 'Prøv igen', exact: true }).click();
   await page.locator('#btn-confirm').waitFor({ timeout: 10000 });
@@ -662,6 +765,7 @@ test('confirm: add photo and re-analyze preserves manual edits, stand and notes'
   await page.locator('#btn-confirm').click();
   const draft = await listing(page);
   assert.match(draft.title, /Lenovo N14-82/);
+  assert.deepEqual(draft.reads.map(batch => batch.length), [1, 1]);
   assert.match(draft.desc, /Original kasse medfølger/);
   assert.match(draft.desc, /Farve på billederne: Antracit/);
   assert.match(draft.desc, /Stand: Som ny/);
