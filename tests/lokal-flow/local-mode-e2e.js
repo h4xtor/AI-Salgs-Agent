@@ -16,6 +16,7 @@ function phoneMock({ ident, listing, ebay, dba, downloaded, onboarded, legacy, c
   const st = { downloaded, loaded: false };
   const L = {};
   if (onboarded) localStorage.setItem('sr.onboarded', 'true');
+  if (onboarded && !legacy) localStorage.setItem('sr.marketsSeen', 'true');
   if (legacy) {
     // Data fra en ældre udgave uden login (2.5.1): skal stadig være der i lokal tilstand.
     localStorage.setItem('sr.history', JSON.stringify([{ id: 'r1', ts: 1, name: 'Gammel vare', thumb: '', thumbs: [], comps: [], listings: {}, ident: {} }]));
@@ -27,7 +28,10 @@ function phoneMock({ ident, listing, ebay, dba, downloaded, onboarded, legacy, c
     addListener: async (ev, fn) => { L[ev] = fn; return { remove() { delete L[ev]; } }; },
     download: async ({ expectedBytes, url, fileName }) => { window.__dl = { url, fileName, expectedBytes }; for (let i = 1; i <= 5; i++) { await sleep(40); L.downloadProgress && L.downloadProgress({ bytes: expectedBytes * i / 5, total: expectedBytes }); } st.downloaded = true; return { bytes: expectedBytes }; },
     cancelDownload: async () => {},
-    openPublisher: async (o) => { window.__pub.push(o); await sleep(30); window.__pubDone++; return { closed: true }; },
+    openPublisher: async (o) => {
+      window.__pub.push(o); await sleep(30); window.__pubDone++;
+      return { closed: true, next: !!o.hasNext && !window.__stop, confirmed: !!window.__confirmed };
+    },
     deleteModel: async () => { st.downloaded = false; st.loaded = false; },
     load: async () => { await sleep(30); st.loaded = true; return { backend: 'gpu', ms: 30 }; },
     ocr: async ({ images }) => ({ images: images.map((_, i) => (i === 0 ? ocr : { w: 100, h: 100, lines: [] })), ms: 30, engine: 'mock-mlkit' }),
@@ -66,6 +70,20 @@ function phoneMock({ ident, listing, ebay, dba, downloaded, onboarded, legacy, c
   try {
     console.log('\n[L1] Lokal tilstand åbner uden login');
     let t = await mk({ onboarded: false, downloaded: false });
+    await t.page.waitForSelector('#markets-continue', { timeout: 5000 });
+    ok(await t.page.locator('.market-row').count() === 4 && !await t.page.locator('#btn-camera').count(), 'fire salgssider vises før kameraet');
+    await t.page.click('#market-login-dba');
+    await t.page.waitForFunction(() => window.__pubDone === 1);
+    ok(await t.page.evaluate(() => {
+      const p = window.__pub[0];
+      return p.setup && !p.script && !p.images && new URL(p.url).hostname === 'www.dba.dk' && p.account === window.SalgsAccount.id;
+    }), 'login bruger samme profil uden annonce eller udfylder');
+    ok(!(await t.page.innerText('#market-dba')).includes('Bekræftet af dig'), 'Luk er ikke en loginbekræftelse');
+    await t.page.evaluate(() => { window.__confirmed = true; });
+    await t.page.click('#market-login-dba');
+    await t.page.waitForSelector('#market-dba :text("Bekræftet af dig")');
+    await t.page.uncheck('#market-ebay input');
+    await t.page.click('#markets-continue');
     await t.page.waitForSelector('#m-pick', { timeout: 10000 });
     ok(await t.page.locator('#btn-login').count() === 0, 'ingen login-skærm uden serveradresse');
     ok(await t.page.evaluate(() => window.SalgsAccount.mode === 'local' && !window.SalgsAccount.server), 'appen står i lokal tilstand');
@@ -80,6 +98,9 @@ function phoneMock({ ident, listing, ebay, dba, downloaded, onboarded, legacy, c
     await t.page.click('#btn-onboard');
     await t.page.waitForSelector('#btn-camera');
     ok(true, 'efter modelvalg er kameraet klar');
+    await t.page.reload();
+    await t.page.click('[aria-label="Indstillinger"]');
+    ok(!await t.page.isChecked('#market-ebay input') && (await t.page.innerText('#market-dba')).includes('Bekræftet af dig'), 'valg og egen bekræftelse huskes i Indstillinger');
     ok(t.errors.length === 0, 'ingen JS-fejl' + (t.errors.length ? ': ' + t.errors.join(' | ') : ''));
     await t.ctx.close();
 
@@ -107,6 +128,11 @@ function phoneMock({ ident, listing, ebay, dba, downloaded, onboarded, legacy, c
     ok(pub.length === 1 && pub[0].url === 'https://www.dba.dk/create-item/start', 'DBA-opslag åbner DBAs opret-side');
     ok(pub[0].account === LOCAL_ACCOUNT, 'salgssiden får den faste lokale konto (godkendes af Android-delen)');
     ok(pub[0].script.includes('"price":' + price), 'udfylderen får prisen');
+    await t.page.evaluate(() => { window.__stop = true; window.__pub = []; window.__pubDone = 0; });
+    await t.page.click('#btn-publish-all');
+    await t.page.waitForFunction(() => window.__pubDone > 0 && !publishing);
+    ok(await t.page.evaluate(() => window.__pub.length === 1 && window.__pub[0].hasNext), 'Luk stopper ved første side og bevarer kladden');
+    await t.page.evaluate(() => { window.__stop = false; });
     await t.page.evaluate(() => { window.__pub = []; window.__pubDone = 0; });
     await t.page.click('#btn-publish-all');
     await t.page.waitForFunction(() => window.__pubDone === 3, null, { timeout: 15000 });
@@ -127,6 +153,7 @@ function phoneMock({ ident, listing, ebay, dba, downloaded, onboarded, legacy, c
 
     console.log('\n[L5] Opgradering fra 2.5.1 beholder gemte varer');
     t = await mk({ legacy: true });
+    await t.page.click('#markets-continue');
     await t.page.waitForSelector('.hist-item', { timeout: 10000 }).catch(() => {});
     ok(await t.page.locator('.hist-item').count() === 1, 'gammel historik er stadig synlig');
     await t.ctx.close();

@@ -5,6 +5,8 @@
 ## Mission
 Ship a reliable premium photo-to-listing resale app with a secure owner-only admin portal. Follow the authoritative current P0 handoff at `docs/CODEX-CLAUDE-P0-HANDOFF-2026-11-17.md` and GitHub issue #1.
 
+Ved arbejde med login og udgivelse skal alle AI'er følge Lennarts [krav til markedspladser og autoudfyld](docs/MARKEDSPLADSER-OG-AUTOUDFYLD.md). Den centrale brugeropgave er at få billeder og vareoplysninger helt frem til en korrekt udfyldt annonce med så få manuelle trin som muligt.
+
 ## Start her: sådan arbejder alle AI'er sammen (Claude, ChatGPT/Codex, OpenCode, FreeBuff, Muse/Kurt, Qwen, Ollie, Antigravity, ZCode, Gemini m.fl.)
 
 Målet er én fælles app, som Lennart kan bygge som to apps side om side: **Salgsrobot** (Prod) og **aisalg test** (Test). Ingen server er påkrævet endnu; appen kører lokalt på telefonen.

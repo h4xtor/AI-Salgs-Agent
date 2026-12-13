@@ -60,6 +60,7 @@ async function session(t, options) {
   await page.route('**/v6/latest/DKK', route => route.fulfill({ json: markets.erapi })); // deterministiske kurser i tests
   await page.addInitScript(custom => {
     localStorage.setItem('sr.onboarded', 'true');
+    localStorage.setItem('sr.marketsSeen', 'true');
     if (!localStorage.getItem('sr.settings')) localStorage.setItem('sr.settings', JSON.stringify({
       provider: 'local', platforms: { ebay: false, dba: true, gul: false, tradera: false }, ...custom,
     }));
@@ -116,11 +117,32 @@ test('sharp label gives a copy-ready grounded draft and protects edits and price
   assert.equal(exports.length, 1);
   assert.match(exports[0].script, /Min egen titel/);
   assert.match(exports[0].script, /Min egen tekst med kvittering/);
+  const saved = await page.evaluate(async () => {
+    await draftWrites;
+    return (await DraftPictures.read(photoKey(state.result.id)))[0];
+  });
+  assert.ok(exports[0].script.includes(saved));
   await page.reload();
   await page.locator('.hist-item').first().click();
   assert.equal(await page.inputValue('#l-title'), 'Min egen titel');
   assert.equal(await page.inputValue('#l-desc'), 'Min egen tekst med kvittering.');
   assert.equal(await page.inputValue('#price-input'), selected);
+  await page.locator('#btn-publish').click();
+  await page.waitForFunction(() => window.flow.exports.length === 1);
+  assert.ok(await page.evaluate(image => window.flow.exports[0].script.includes(image), saved));
+  assert.deepEqual(await page.evaluate(() => {
+    state.result.priceDkk = 1056;
+    settings.rates = { USD: 6.5, SEK: 0.65 };
+    const data = publishData('dba');
+    return [data.priceForeign, platformPrice('ebay', 1056).main, data.priceSek, platformPrice('tradera', 1056).main];
+  }), [160, '160 USD', 1600, '1.600 SEK']);
+  page.once('dialog', dialog => dialog.accept());
+  assert.equal(await page.evaluate(async () => {
+    const id = state.result.id;
+    removeHistory(id);
+    await draftWrites;
+    return await DraftPictures.read(photoKey(id));
+  }), undefined);
 });
 
 test('EXIF rotation and saved draft preserve the large label image', async t => {
@@ -631,6 +653,189 @@ test('toilet photo flow uses only complete matching fixtures for a price suggest
   assert.ok(!links.some(link => /\/itm\/(333|444)/.test(link)), JSON.stringify(links));
 });
 
+test('DBA form checks two files and selected category, leaves ambiguous choices and login alone', async t => {
+  const page = await browser.newPage();
+  t.after(() => page.close());
+  const publisher = require('../www/publishers');
+  const data = { productType: 'Kontorstol', title: 'Min stol', description: 'Beskrivelse', price: 250,
+    images: ['data:image/jpeg;base64,QQ==', 'data:image/jpeg;base64,Qg=='] };
+  await page.route('**/recommerce/create', route => route.fulfill({ contentType: 'text/html; charset=utf-8', body:
+    '<input type="file" multiple><w-textfield name="title"></w-textfield><w-textarea></w-textarea>' +
+    '<w-textfield label="Pris"></w-textfield><w-radio name="predicted-category">Reservedele</w-radio>' +
+    '<w-radio name="predicted-category">Møbler › Kontorstole</w-radio><button>Udgiv</button>' }));
+  await page.goto(url() + '/recommerce/create');
+  await page.evaluate(() => {
+    const timer = window.setTimeout;
+    window.setTimeout = cb => timer(cb, 1);
+    window.published = false;
+    document.querySelector('button').onclick = () => { window.published = true; };
+    for (const field of document.querySelectorAll('w-textfield,w-textarea,w-radio')) {
+      field.attachShadow({ mode: 'open' }).innerHTML = field.matches('w-textarea') ? '<textarea></textarea>' :
+        field.matches('w-radio') ? '<input type="radio">' : '<input>';
+    }
+  });
+  const fill = async () => {
+    await page.evaluate(() => { window.__saState = null; });
+    await page.evaluate(publisher.script('dba', data));
+    await page.waitForFunction(() => window.__saRunning === false);
+  };
+  await fill();
+  assert.equal(await page.locator('input[type=file]').evaluate(el => el.files.length), 2);
+  assert.equal(await page.locator('w-radio input:checked').count(), 1, await page.innerText('#__sa_banner'));
+  assert.equal(await page.locator('w-radio').last().locator('input').isChecked(), true);
+  assert.equal(await page.locator('w-textfield[name=title] input').inputValue(), 'Min stol');
+  await page.evaluate(() => {
+    document.querySelector('w-radio').textContent = 'Andet › Kontorstole';
+    document.querySelectorAll('w-radio')[1].shadowRoot.querySelector('input').checked = false;
+  });
+  await fill();
+  assert.equal(await page.locator('w-radio input:checked').count(), 0);
+  assert.match(await page.innerText('#__sa_banner'), /Vælg hovedkategori/);
+  assert.doesNotMatch(await page.innerText('#__sa_banner'), /Alt er udfyldt/);
+  await page.evaluate(() => {
+    document.querySelector('input[type=file]').value = '';
+    document.body.appendChild(document.createElement('input')).type = 'password';
+  });
+  await fill();
+  assert.equal(await page.locator('input[type=file]').evaluate(el => el.files.length), 0);
+  assert.equal(await page.evaluate(() => window.published), false);
+});
+
+for (const [site, path, currency, amount] of [
+  ['gul', '/annonce/opret', 'DKK', 250], ['dba', '/recommerce/create', 'DKK', 250],
+  ['ebay', '/sl/list', 'USD', 35], ['tradera', '/selling/new', 'SEK', 370],
+]) test(site + ' selects details and two photos, advances to review only and respects edits', async t => {
+  const page = await browser.newPage();
+  t.after(() => page.close());
+  const data = { productType: 'Kontorstol', title: 'Min stol', description: 'En brugt stol', price: 250,
+    priceSek: 370, priceForeign: 35, brand: 'Møbel', model: 'K-42', size: 'L', condition: 'Brugt, god stand',
+    images: ['data:image/jpeg;base64,QQ==', 'data:image/jpeg;base64,Qg=='] };
+  const tradera = site === 'tradera';
+  await page.route('**/*', route => route.fulfill({ contentType: 'text/html; charset=utf-8', body:
+    (site === 'gul' ? '<dialog open id="cookies">Cookie-samtykke<button type=button>Accepter</button></dialog>' +
+      '<dialog open id="tip">Tips til din annonce<button type=button onclick="this.parentNode.remove()">Luk</button></dialog>' : '') +
+    '<form><input type=file multiple><div class="photo-preview"></div>' +
+    '<select required name="mainCategory"><option value="">Vælg</option><option>Møbler</option></select>' +
+    '<select required name="subCategory"><option value="">Vælg</option><option>Tilbehør</option><option>Kontorstole</option></select>' +
+    '<select name="condition"><option>Ny</option><option>Brugt</option></select><input name="brand"><input name="model">' +
+    '<select name="size"><option>M</option><option>L</option></select>' +
+    (tradera ? '<input id="shortDescription"><div contenteditable="true" id="tip-tap-editor"></div>' :
+      '<input name="title" id="title"><textarea id="description"></textarea>') +
+    '<label>' + currency + '<input type=number id="' + (tradera ? 'openingBid' : 'price') + '"></label>' +
+    '<input aria-label="Postnummer" required><button type="button" id="review">Forhåndsvis annonce</button>' +
+    '<button type="button" id="pay">Betal</button><button type="submit">Udgiv</button></form>' }));
+  await page.goto(url() + path);
+  await page.evaluate(() => {
+    const timer = window.setTimeout;
+    window.setTimeout = (cb, ms) => timer(cb, Math.min(ms, 20));
+    window.clicks = [];
+    window.uploads = 0;
+    document.addEventListener('click', e => {
+      if (e.target.matches('button')) window.clicks.push(e.target.innerText);
+    });
+    document.querySelector('form').onsubmit = e => e.preventDefault();
+    document.querySelector('input[type=file]').onchange = e => {
+      window.uploads++;
+      for (const file of e.target.files) {
+        const img = document.createElement('img');
+        img.src = 'data:image/gif;base64,R0lGODlhAQABAIAAAAAAAP///ywAAAAAAQABAAACAUwAOw==';
+        document.querySelector('.photo-preview').append(img);
+      }
+    };
+  });
+  const script = require('../www/publishers').script(site, data);
+  await page.evaluate(script);
+  if (site === 'gul') {
+    assert.deepEqual(await page.evaluate(() => [window.clicks, window.uploads]), [[], 0]);
+    await page.evaluate(() => document.getElementById('cookies').remove());
+  }
+  await page.waitForFunction(() => window.__saState?.done?.price && !window.__saRunning, null, { timeout: 5000 });
+  const tip = site === 'gul' ? ['Luk'] : [];
+  assert.deepEqual(await page.evaluate(() => window.clicks), tip);
+  assert.match(await page.innerText('#__sa_banner'), /Postnummer/);
+  assert.deepEqual(await page.locator('select').evaluateAll(els => els.map(el => el.value)), ['Møbler', 'Kontorstole', 'Brugt', 'L']);
+  assert.equal(await page.inputValue('[type=number]'), String(amount));
+  assert.equal(await page.inputValue('[name=brand]'), data.brand);
+  assert.equal(await page.inputValue('[name=model]'), data.model);
+  await page.evaluate(() => {
+    document.querySelector('[aria-label=Postnummer]').value = '6000';
+    document.querySelector('form').insertAdjacentHTML('beforeend', '<input name="colour">');
+  });
+  await page.waitForFunction(() => window.__saState.done.review, null, { timeout: 2000 })
+    .catch(async () => assert.fail(await page.innerText('#__sa_banner')));
+  const field = page.locator('#title,#shortDescription');
+  assert.equal(await field.inputValue(), data.title);
+  await field.fill('Mit eget valg');
+  await page.evaluate(script);
+  await page.waitForFunction(() => !window.__saRunning);
+  assert.equal(await field.inputValue(), 'Mit eget valg');
+  assert.deepEqual(await page.evaluate(() => [window.clicks, window.uploads]), [[...tip, 'Forhåndsvis annonce'], 1]);
+});
+
+test('low confidence OCR automatically checks a possible zero and preserves disagreement', async t => {
+  const page = await session(t, { ident: { ...words.laptop, model: 'AOB128' }, ocr: [asLabels('Model: AOB128')] });
+  await page.locator('#file-camera').setInputFiles(await photo('label', { width: 1024, height: 768 }));
+  await page.locator('.shot').waitFor();
+  await page.evaluate(() => {
+    const read = window.__LOCALAI_MOCK.ocr;
+    window.__LOCALAI_MOCK.ocr = async payload => {
+      const result = await read(payload);
+      result.images[0].lines = [{ text: window.flow.reads.length === 1 ? 'Model: AOB128' : 'Model: A0B128', conf: 0.84 }];
+      return result;
+    };
+  });
+  assert.equal(await run(page), true);
+  assert.deepEqual(await page.evaluate(() => window.flow.reads.map(r => r[0].w)), [1024, 2048]);
+  assert.match(await page.innerText('body'), /AOB128.*A0B128/);
+});
+
+test('explicit OCR retry enlarges a barely readable label once and preserves the original', async t => {
+  const page = await session(t, { ident: words.laptop, minHeight: 1400, ocr: [laptopLines] });
+  await page.locator('#file-camera').setInputFiles(await photo('label', { width: 1250, height: 850 }));
+  await page.locator('.shot').waitFor();
+  await page.evaluate(() => {
+    const read = window.__LOCALAI_MOCK.ocr;
+    window.__LOCALAI_MOCK.ocr = async payload => {
+      const response = await read(payload);
+      if (!response.images[0].lines.length) response.images[0].lines = [{ text: 'Nort', conf: 0.8 }];
+      return response;
+    };
+  });
+  assert.equal(await run(page), true);
+  const original = await page.evaluate(() => state.photos[0].ocrUrl);
+  await page.locator('#btn-reanalyze').click();
+  await page.locator('#btn-confirm').waitFor();
+  await page.locator('#btn-reanalyze').click();
+  await page.locator('#btn-confirm').waitFor();
+  assert.deepEqual(await page.evaluate(() => window.flow.reads), [[{ w: 1250, h: 850 }], [{ w: 2500, h: 1700 }]]);
+  assert.ok(await page.evaluate(() => state.pendingIdent.ocr.lineCount > 1));
+  assert.ok(await page.evaluate(src => state.photos[0].ocrUrl === src, original));
+});
+
+test('OCR only retries failed or changed images and preserves the photo index', async t => {
+  const page = await session(t, { ident: words.laptop });
+  const result = await page.evaluate(async () => {
+    await draftReady;
+    const calls = [];
+    window.__LOCALAI_MOCK.ocr = async ({ images }) => {
+      calls.push(images);
+      return { images: images.map(src => src === 'label' && calls.length === 1 ?
+        { error: 'unreadable', lines: [] } : { lines: [{ text: src }] }) };
+    };
+    state.photos = [{ dataUrl: 'overview' }, { dataUrl: 'label' }];
+    const first = await runOcr();
+    const mustCheck = needsCheck({ model: 'test', fieldSource: { model: 'label' }, ocrIncomplete: first.incomplete });
+    const second = await runOcr();
+    state.photos.reverse();
+    state.photos[1].ocrUrl = 'new';
+    const third = await runOcr();
+    await runOcr();
+    return { calls, mustCheck, complete: !second.incomplete, lines: third.lines.map(l => [l.img, l.text]) };
+  });
+  assert.deepEqual(result, { calls: [['overview', 'label'], ['label'], ['new']], mustCheck: true,
+    complete: true, lines: [[0, 'label'], [1, 'new']] });
+});
+
 test('confirm: add photo and re-analyze preserves manual edits, stand and notes', async t => {
   if (baseline) return;
   const page = await session(t, { ident: { ...words.laptop, model: 'N14-80' }, ocr: [[], laptopLines] });
@@ -644,13 +849,20 @@ test('confirm: add photo and re-analyze preserves manual edits, stand and notes'
   await page.locator('#c-notes').fill('Original kasse medfølger.');
   await page.locator('#file-gallery').setInputFiles(await photo('label', { label: 'MODEL N14-82' }));
   await page.waitForFunction(() => document.querySelectorAll('.shot').length === 2);
-  await page.evaluate(() => {
+  await page.evaluate(lines => {
+    // The bridge receives only the new close-up, not the cached overview.
+    const read = window.__LOCALAI_MOCK.ocr;
+    window.__LOCALAI_MOCK.ocr = async payload => {
+      const response = await read(payload);
+      response.images.at(-1).lines = lines;
+      return response;
+    };
     const generate = window.__LOCALAI_MOCK.generate;
     window.__LOCALAI_MOCK.generate = (payload) => {
       window.__LOCALAI_MOCK.generate = generate;
       throw new Error('Temporary model error');
     };
-  });
+  }, laptopLines);
   await page.locator('#btn-reanalyze').click();
   await page.getByRole('button', { name: 'Prøv igen', exact: true }).click();
   await page.locator('#btn-confirm').waitFor({ timeout: 10000 });
@@ -662,6 +874,7 @@ test('confirm: add photo and re-analyze preserves manual edits, stand and notes'
   await page.locator('#btn-confirm').click();
   const draft = await listing(page);
   assert.match(draft.title, /Lenovo N14-82/);
+  assert.deepEqual(draft.reads.map(batch => batch.length), [1, 1]);
   assert.match(draft.desc, /Original kasse medfølger/);
   assert.match(draft.desc, /Farve på billederne: Antracit/);
   assert.match(draft.desc, /Stand: Som ny/);

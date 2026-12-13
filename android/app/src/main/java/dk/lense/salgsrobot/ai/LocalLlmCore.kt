@@ -50,6 +50,7 @@ class LocalLlmCore(private val modelPath: String, private val cacheDir: String) 
     }
 
     fun isLoaded(): Boolean = engine != null
+    fun isLoadedFor(path: String): Boolean = modelPath == path && isLoaded()
 
     @Synchronized
     fun unload() {

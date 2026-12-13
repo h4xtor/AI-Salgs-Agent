@@ -162,7 +162,6 @@ const state = {
   tab: 'ebay',
   pendingIdent: null,
   photosFor: null,     // id på det resultat, som kladdens fotos hører til
-  resultPhotos: null,  // { id, images } fotos i fuld størrelse til det seneste resultat
   confirmOverrides: null,
   forceConfirm: false,
   photosDirty: false,
@@ -189,9 +188,9 @@ async function loadBitmap(file) {
   } finally { setTimeout(() => URL.revokeObjectURL(url), 5000); }
 }
 
-function drawScaled(src, max, quality) {
+function drawScaled(src, max, quality, maxScale = 1) {
   const w = src.width, ht = src.height;
-  const scale = Math.min(1, max / Math.max(w, ht));
+  const scale = Math.min(maxScale, max / Math.max(w, ht));
   const c = document.createElement('canvas');
   c.width = Math.max(1, Math.round(w * scale));
   c.height = Math.max(1, Math.round(ht * scale));
@@ -244,6 +243,7 @@ async function addFiles(fileList, { camera = false, rerun = false } = {}) {
   render();
 }
 function saveDraft() {
+  state.photosFor = null;
   const photos = [...state.photos];
   const low = photos.map(({ dataUrl, thumb }) => ({ dataUrl, thumb }));
   const revision = draftRevision = Math.max(Date.now(), draftRevision + 1);
@@ -665,32 +665,27 @@ function niceDkk(v) {
 }
 const fmt = (n) => Math.round(n).toLocaleString('da-DK');
 
-// Prisen i platformens valuta. Bruges både til visning og til udfyldning af
-// salgssiden, så sælgeren altid får den pris, appen viser.
-const usdStep = (usd) => (usd < 100 ? 1 : 5);
-function foreignPrice(pf, dkk) {
-  if (!(dkk > 0)) return 0;
-  if (pf === 'ebay') {
-    const usd = dkk / settings.rates.USD;
-    return Math.max(1, Math.round(usd / usdStep(usd)) * usdStep(usd));
-  }
-  if (pf === 'tradera') {
-    const sek = dkk / settings.rates.SEK;
-    const step = sek < 1000 ? 10 : 50;
-    return Math.max(10, Math.round(sek / step) * step);
-  }
-  return Math.round(dkk);
+function convertedPrice(pf, dkk) {
+  if (!(dkk > 0) || !['ebay', 'tradera'].includes(pf)) return dkk || 0;
+  const rate = settings.rates[pf === 'ebay' ? 'USD' : 'SEK'];
+  if (!Number.isFinite(rate) || rate <= 0) return 0;
+  const value = dkk / rate;
+  const step = pf === 'ebay' ? (value < 100 ? 1 : 5) : (value < 1000 ? 10 : 50);
+  return Math.max(1, Math.round(value / step) * step);
 }
 
 function platformPrice(pf, dkk) {
   if (!(dkk > 0)) return { main: 'Ikke valgt' };
+  const price = convertedPrice(pf, dkk);
+  if (!price) return { main: 'Tjek valutakursen' };
   if (pf === 'ebay') {
-    const price = foreignPrice('ebay', dkk);
-    const step = usdStep(price);
+    const step = dkk / settings.rates.USD < 100 ? 1 : 5;
     const offer = Math.max(1, Math.round((price * 0.9) / step) * step);
     return { main: `${fmt(price)} USD`, extra: `Accepter bud fra ca. ${fmt(offer)} USD` };
   }
-  if (pf === 'tradera') return { main: `${fmt(foreignPrice('tradera', dkk))} SEK`, extra: '' };
+  if (pf === 'tradera') {
+    return { main: `${fmt(price)} SEK`, extra: '' };
+  }
   return { main: `${fmt(dkk)} kr.`, extra: '' };
 }
 
@@ -700,6 +695,8 @@ function platformPrice(pf, dkk) {
 const app = $('#app');
 let screen = 'home';
 let onboarded = false;
+let showMarkets = false;
+let openingMarket = null;
 const login = { ready: false, busy: false, message: '' };
 
 function onLogin(id) {
@@ -712,7 +709,9 @@ function onLogin(id) {
     }
   } catch { /* local storage is unavailable */ }
   storagePrefix = legacyOwner === id ? '' : id + '.';
-  settings = mergeDeep(DEFAULTS, LS.get('sr.settings', {}));
+  const saved = LS.get('sr.settings', {});
+  settings = mergeDeep(DEFAULTS, saved);
+  settings.platforms = { ...DEFAULTS.platforms, ...saved?.platforms };
   history = LS.get('sr.history', []);
   if (Array.isArray(history) && history.map((item) => item && checkSavedPrice(item)).some(Boolean)) saveHistory();
   const savedDraft = LS.get('sr.draft', []) || [];
@@ -723,9 +722,74 @@ function onLogin(id) {
   state.notes = typeof savedForm.notes === 'string' ? savedForm.notes : '';
   draftReady = restoreDraft(state.photos);
   onboarded = LS.get('sr.onboarded', false);
+  showMarkets = !!localAi()?.openPublisher && LS.get('sr.marketsSeen', false) !== true;
   screen = 'home';
   if (localAi()) refreshLocalStatus().then(render);
   refreshFx(); // dagens valutakurser i baggrunden; fejler det, beholdes ca.-kurserne
+}
+
+// Brug sælgerens normale browserprofil, men send ingen kladde under opsætningen.
+async function setupMarket(key) {
+  if (openingMarket || publishing || !account.active) return;
+  const owner = account.id;
+  const site = window.Publishers.SITES[key];
+  openingMarket = key;
+  render();
+  try {
+    await account.check();
+    if (account.id !== owner) return;
+    const result = await localAi().openPublisher({ account: owner, url: site.login, title: site.name, setup: true });
+    if (account.id !== owner) return;
+    // Det er en personlig huskeseddel. Den giver aldrig adgang til en konto.
+    LS.set('sr.market.' + key, result?.confirmed === true);
+  } catch {
+    if (account.id === owner) toast('Kunne ikke åbne ' + site.name + '. Prøv igen senere.');
+  } finally {
+    openingMarket = null;
+    render();
+  }
+}
+
+function marketChoices() {
+  const canOpen = !!localAi()?.openPublisher;
+  return h('div', { class: 'market-list' }, PUB_ORDER.map(key => {
+    const name = PLATFORMS[key].name;
+    const selected = settings.platforms[key];
+    const confirmed = LS.get('sr.market.' + key, false) === true;
+    return h('div', { class: 'market-row', id: 'market-' + key },
+      h('label', {},
+        h('input', { type: 'checkbox', 'aria-label': name, checked: selected, disabled: !!openingMarket, onchange: e => {
+          if (!e.target.checked && !PUB_ORDER.some(k => k !== key && settings.platforms[k])) {
+            e.target.checked = true;
+            toast('Vælg mindst én salgsside til dine kladder.');
+            return;
+          }
+          settings.platforms[key] = e.target.checked;
+          saveSettings();
+          render();
+          $('#market-' + key + ' input')?.focus({ preventScroll: true });
+        } }),
+        h('span', {}, h('strong', {}, name),
+          canOpen ? h('small', {}, !selected ? 'Ikke valgt' : confirmed ? 'Bekræftet af dig' : 'Login ikke bekræftet') : null)),
+      canOpen && selected ? h('button', { class: 'btn small quiet', id: 'market-login-' + key,
+        'aria-label': (confirmed ? 'Tjek login på ' : 'Log ind på ') + name, disabled: !!openingMarket,
+        onclick: () => setupMarket(key) }, openingMarket === key ? 'Åbner…' : confirmed ? 'Tjek login' : 'Log ind', icon('out')) : null);
+  }));
+}
+
+function viewMarkets() {
+  return [topBar({ title: 'Salgsassistent' }),
+    h('div', { class: 'stack' },
+      h('div', { class: 'market-intro' }, h('h1', {}, 'Hvor vil du sælge?'),
+        h('p', {}, 'Vælg, hvor du vil have lavet kladder. Log ind på hver salgsside nu eller ved dit første opslag.')),
+      marketChoices(),
+      h('p', { class: 'hint' }, 'Salgssiden håndterer din adgangskode og kan huske dig. Bekræft selv, når du er logget ind. Du kan altid ændre dit valg i Indstillinger.'),
+      h('button', { class: 'btn go', id: 'markets-continue', disabled: !!openingMarket || !PUB_ORDER.some(k => settings.platforms[k]),
+        onclick: () => {
+          LS.set('sr.marketsSeen', true);
+          showMarkets = false;
+          go('home');
+        } }, onboarded ? 'Fortsæt til kamera' : 'Fortsæt til valg af AI'))];
 }
 
 async function loginAction(action) {
@@ -769,7 +833,7 @@ window.addEventListener('salgs:locked', () => {
   storagePrefix = null;
   settings = mergeDeep(DEFAULTS, {});
   history = [];
-  Object.assign(state, { photos: [], stand: '', notes: '', result: null, pendingIdent: null, photosFor: null, resultPhotos: null, error: null, steps: {} });
+  Object.assign(state, { photos: [], stand: '', notes: '', result: null, pendingIdent: null, photosFor: null, error: null, steps: {} });
   state.visualRequested = false;
   onboarded = false;
   screen = 'home';
@@ -844,7 +908,8 @@ function render() {
   const views = { home: viewHome, working: viewWorking, result: viewResult, settings: viewSettings, error: viewError, confirm: viewConfirm, model: viewModel, overview: viewOverview };
   let view;
   try {
-    view = account.mode === 'pending' ? [topBar({ title: 'Salgsassistent' })] : !account.active ? viewLogin() : !onboarded ? viewModel(true) : views[screen]();
+    view = account.mode === 'pending' ? [topBar({ title: 'Salgsassistent' })] : !account.active ? viewLogin() :
+      showMarkets ? viewMarkets() : !onboarded ? viewModel(true) : views[screen]();
   } catch (e) {
     // En uventet fejl i en visning (fx en korrupt gemt vare) må ikke give hvid
     // skærm. Log fejlen og vis en sikker skærm, så brugeren kan komme videre.
@@ -940,6 +1005,7 @@ function removeHistory(id) {
   const it = history.find((x) => x.id === id);
   if (!it) return;
   if (!confirm(`Fjern "${it.name}" fra historikken? Det kan ikke fortrydes.`)) return;
+  forgetListingPhotos([it]);
   history = history.filter((x) => x.id !== id);
   saveHistory();
   if (state.result && state.result.id === id) state.result = null;
@@ -1048,12 +1114,24 @@ function buildResult(ident, rs, ls, extra) {
   };
 }
 
+// Gem annoncefotos i samme kvalitet som ved første opslag, uden for localStorage.
+// Behold kun de samme 30 varer som i historikken, adskilt pr. konto.
+const photoKey = id => 'listing-' + account.id + '-' + id;
+function forgetListingPhotos(items) {
+  const keys = items.map(it => photoKey(it.id));
+  if (keys.length) draftWrites = draftWrites.then(() => window.DraftPictures.remove(keys))
+    .catch(() => toast('Kunne ikke fjerne alle lokale annoncefotos.'));
+}
+async function savedListingPhotos(id) {
+  const key = photoKey(id);
+  await draftWrites;
+  const saved = await window.DraftPictures.read(key).catch(() => null);
+  return Array.isArray(saved) && saved.length && saved.every(src => typeof src === 'string' && src.startsWith('data:image/')) ? saved : null;
+}
+
 function showResult(result) {
   state.result = result;
   state.photosFor = result.id;
-  // Fotos i fuld størrelse til netop dette resultat. Kladden kan ændres bagefter
-  // (ny vare), men et opslag for dette resultat skal altid have dets egne fotos.
-  state.resultPhotos = { id: result.id, images: state.photos.map((p) => p.dataUrl) };
   // Tjek-skærmen hører til den kørsel, der er færdig nu. Den må ikke kunne
   // åbnes igen med tilbage-knappen sammen med en ny vares fotos.
   state.pendingIdent = null;
@@ -1062,6 +1140,11 @@ function showResult(result) {
   state.photosDirty = false;
   state.tab = Object.keys(result.listings)[0] || 'ebay';
   history.unshift(result);
+  const key = photoKey(result.id);
+  const photos = state.photos.map(p => p.dataUrl);
+  draftWrites = draftWrites.then(() => window.DraftPictures.write(photos, key))
+    .catch(() => toast('Kun miniaturebilleder blev gemt i historikken.'));
+  forgetListingPhotos(history.slice(30));
   history = history.slice(0, 30);
   saveHistory();
   running = false;
@@ -1232,8 +1315,8 @@ async function runCloudContinue(ident, id, allowVisual = false) {
    Lokal AI på telefonen (Gemma 4 via LiteRT-LM)
    ===================================================================== */
 const MODELS = {
-  e4b: { label: 'Bedst: Gemma 4 E4B', size: 3659530240, fileName: 'gemma-4-E4B-it.litertlm', url: 'https://huggingface.co/litert-community/gemma-4-E4B-it-litert-lm/resolve/main/gemma-4-E4B-it.litertlm', hint: 'Læser typeskilte bedst. Kræver ca. 5 GB fri RAM.' },
-  e2b: { label: 'Hurtig: Gemma 4 E2B', size: 2588147712, fileName: 'gemma-4-E2B-it.litertlm', url: 'https://huggingface.co/litert-community/gemma-4-E2B-it-litert-lm/resolve/main/gemma-4-E2B-it.litertlm', hint: 'Hurtigere og mindre, men laver flere fejl i modelnumre.' },
+  e4b: { label: 'Gemma 4 E4B · Standard', size: 3659530240, fileName: 'gemma-4-E4B-it.litertlm', url: 'https://huggingface.co/litert-community/gemma-4-E4B-it-litert-lm/resolve/main/gemma-4-E4B-it.litertlm', hint: 'Den større model. Begge modeller bruger samme tekstlæser til mærkater.' },
+  e2b: { label: 'Gemma 4 E2B · Kompakt', size: 2588147712, fileName: 'gemma-4-E2B-it.litertlm', url: 'https://huggingface.co/litert-community/gemma-4-E2B-it-litert-lm/resolve/main/gemma-4-E2B-it.litertlm', hint: 'Mindre download og lavere pladsforbrug. Brug den, hvis telefonen har svært ved at starte E4B.' },
 };
 const gb = (b) => (b / 1e9).toLocaleString('da-DK', { maximumFractionDigits: 1, minimumFractionDigits: 1 }) + ' GB';
 const isLocal = () => settings.provider === 'local';
@@ -1254,11 +1337,14 @@ const local = { status: null, loaded: false, backend: '', downloading: false, pr
 async function refreshLocalStatus() {
   const ai = localAi();
   if (!ai) { local.status = null; return null; }
+  const model = currentModel();
   try {
-    local.status = await ai.status({ fileName: currentModel().fileName });
+    const status = await ai.status({ fileName: model.fileName });
+    if (model !== currentModel()) return null;
+    local.status = status;
     local.loaded = !!local.status.loaded;
     local.backend = local.status.backend;
-  } catch (e) { local.status = null; }
+  } catch (e) { if (model === currentModel()) local.status = null; }
   return local.status;
 }
 
@@ -1351,20 +1437,99 @@ function salvageJson(text) {
 
 /* ---------- tekstlæser (OCR) ---------- */
 // Kører Googles tekstlæser på telefonen. Fejler den, fortsætter appen uden (og er så mere forsigtig med modelnumre).
+// Genbrug kun en vellykket aflæsning af præcis samme foto i den åbne kladde.
+// Svage referencer slipper teksten, når billedet fjernes. Fejl forsøges igen.
+const photoReads = new WeakMap();
+// Genlæs højst ét usikkert modelnummer pr. kørsel. Uenighed bliver til
+// to synlige muligheder, også hvis vision gentager den første OCR-tekst.
+async function checkAmbiguousCode(ai, photos, hi, images) {
+  const i = images.findIndex((image, index) => {
+    if (image.error || photoReads.get(photos[index])?.checked || !(Math.max(image.w, image.h) <= 1700)) return false;
+    const code = Ocr.modelFromLabels(image.lines);
+    return /[0O1IL5S8B]/i.test(code) && image.lines.some(l => l.conf > 0 && l.conf < 0.9 && l.text.includes(code));
+  });
+  if (i < 0) return 0;
+  const entry = photoReads.get(photos[i]);
+  const first = Ocr.modelFromLabels(images[i].lines);
+  let timer;
+  try {
+    const img = new Image();
+    img.src = hi[i];
+    await img.decode();
+    const enlarged = drawScaled(img, 2560, 0.94, 2);
+    const second = await Promise.race([ai.ocr({ images: [enlarged] }),
+      new Promise(resolve => { timer = setTimeout(() => resolve(null), 12000); })]);
+    const reading = second?.images?.[0];
+    if (!reading || reading.error || !Array.isArray(reading.lines)) return 0;
+    const alternative = Ocr.modelFromLabels(reading.lines);
+    if (alternative && first !== alternative && !Ocr.isPrivate(alternative)) {
+      const merged = { ...images[i], lines: [...images[i].lines, { text: 'Model: ' + alternative }] };
+      images[i] = merged;
+      entry.image = merged;
+    }
+    entry.checked = true;
+    return second.ms || 0;
+  } catch { return 0; }
+  finally { clearTimeout(timer); }
+}
+function canEnlarge(read) {
+  const size = Math.max(read?.image.w, read?.image.h);
+  if (!(size > 0 && size <= 1700) || read.zoomed) return false;
+  const lines = read.image.lines;
+  return !lines.length || (lines.length === 1 && !Ocr.isPrivate(lines[0].text) && Ocr.labelScore(lines) < 12);
+}
+
 async function runOcr() {
   await draftReady;
   const ai = localAi();
   if (!ai || typeof ai.ocr !== 'function') return null;
-  const hi = state.photos.map((p) => p.ocrUrl || p.dataUrl);
+  const photos = state.photos.slice();
+  const hi = photos.map((p) => p.ocrUrl || p.dataUrl);
+  const cached = photos.map((photo, i) => {
+    const read = photoReads.get(photo);
+    return read?.source === hi[i] ? read : null;
+  });
+  let timer;
   try {
-    const res = await Promise.race([ai.ocr({ images: hi }), new Promise((_, rej) => setTimeout(() => rej(new Error('Tekstlæseren svarede ikke inden 60 sekunder')), 60000))]);
+    // Ved eksplicit genlæsning uden nye fotos prøves små, næsten tomme mærkater
+    // én gang i større format. Behold originalen til vision, kladde og opslag.
+    const zoom = new Set();
+    const pending = [];
+    const retry = state.forceConfirm && cached.every(Boolean);
+    for (const [i, read] of cached.entries()) {
+      if (!read) { pending.push(hi[i]); continue; }
+      if (!retry || !canEnlarge(read)) continue;
+      try {
+        const img = new Image();
+        img.src = hi[i];
+        await img.decode();
+        pending.push(drawScaled(img, 2560, 0.94, 2));
+        zoom.add(i);
+      } catch { /* Bevar det første resultat. */ }
+    }
+    const fresh = pending.length ? await Promise.race([ai.ocr({ images: pending }), new Promise((_, rej) => {
+      timer = setTimeout(() => rej(new Error('Tekstlæseren svarede ikke inden 60 sekunder')), 60000);
+    })]) : null;
+    let next = 0;
+    const images = photos.map((photo, i) => {
+      if (cached[i] && !zoom.has(i)) return cached[i].image;
+      let image = fresh?.images?.[next++];
+      if (!image || image.error || !Array.isArray(image.lines)) return { lines: [], error: true };
+      if (zoom.has(i) && Ocr.labelScore(image.lines) <= Ocr.labelScore(cached[i].image.lines)) image = cached[i].image;
+      photoReads.set(photo, { source: hi[i], image, engine: fresh.engine, zoomed: zoom.has(i) });
+      return image;
+    });
+    if (images.every(image => image.error)) return null;
+    const extraMs = await checkAmbiguousCode(ai, photos, hi, images);
+    const res = { images, engine: fresh?.engine || cached.find(Boolean)?.engine, ms: (fresh?.ms || 0) + extraMs };
     const lines = Ocr.flatten(res);
     const pack = { lines, engine: res.engine || '', ms: res.ms || 0, crop: null, imageCount: hi.length,
-      fullSize: state.photos.map(photo => Boolean(photo.ocrUrl)) };
-    const region = Ocr.labelRegion(res);
+      incomplete: images.some(image => image.error), fullSize: photos.map(photo => Boolean(photo.ocrUrl)) };
+    const region = !isLocal() && Ocr.labelRegion(res);
     if (region) { try { pack.crop = await cropImage(hi[region.img], region); } catch (e) { logError('ocr-crop', e); } }
     return pack;
   } catch (e) { logError('ocr', e); return null; }
+  finally { clearTimeout(timer); }
 }
 
 function cropImage(dataUrl, r) {
@@ -1522,6 +1687,7 @@ function applyLabelEvidence(ident, ocr) {
   const choices = Ocr.labelFactChoices ? Ocr.labelFactChoices(ocr?.lines || []) : {};
   const seller = Ocr.labelFacts(String(state.notes || '').split(/\r?\n/).map(text => ({ text })));
   ident.ocrUnavailable = !ocr;
+  ident.ocrIncomplete = !!ocr?.incomplete;
   ident.typeDa = withoutIdentity(ident.typeDa || ident.vare, ident.model, ident.modelCorrectedFrom, ident.modelRejected, ident.maerke) ||
     DANISH_TYPES[ident.itemType] || 'Vare';
   if (ident.modelRejected) {
@@ -1559,6 +1725,7 @@ function applyLabelEvidence(ident, ocr) {
 
 function clarificationText(ident) {
   const hints = [];
+  if (ident.ocrIncomplete) hints.push('Tekstlæseren kunne ikke gennemgå alle billeder. Tjek mærkaten, eller prøv igen.');
   if (ident.ocrUnavailable && ident.model) {
     hints.push('Tekstlæseren kunne ikke læse billedet. Tjek modelnummeret mod typeskiltet eller tag et skarpere nærfoto.');
   } else if (ident.modelUnverified) {
@@ -1776,7 +1943,7 @@ function reviewIdentification(ident) {
 
 // Skal brugeren se varen, før appen går videre? Aldrig et modelnummer, der ikke står på mærkaten, uden at spørge.
 function needsCheck(ident) {
-  if (settings.confirmFirst) return true;
+  if (settings.confirmFirst || ident.ocrIncomplete) return true;
   if (!ident.model) return true;
   if (ident.maerke && !['label', 'user'].includes(ident.fieldSource?.brand)) return true;
   if (ident.brandConflict || ident.modelUnverified || ident.lowResolutionLabel || ident.detailConflicts?.length || (ident.suggestedSize && !ident.details?.size)) return true;
@@ -1792,7 +1959,7 @@ function modelWarnText(ident) {
   if (ident.lowResolutionLabel) return 'Kladden har et lille billede af mærkaten. Bekræft modelnummeret, eller tag et nærbillede.';
   if (fs === 'label-conflict') {
     const opts = ident.labelModelOptions?.length > 1 ? ` (${ident.labelModelOptions.join(' / ')})` : '';
-    return `Billederne viser forskellige modelnumre${opts}. Vælg eller ret nummeret på varen, eller tag et nærbillede af typeskiltet.`;
+    return `Aflæsningerne viser forskellige modelnumre${opts}. Vælg eller ret nummeret på varen, eller tag et nærbillede af typeskiltet.`;
   }
   if (fs === 'label-approx') return `På mærkaten står der ${ident.labelModelText}, men AI'en læste ${ident.modelCorrectedFrom || ident.model}. De ligner hinanden, men kan være to forskellige varianter. Tjek nummeret på varen, eller tag et nærbillede.`;
   if (fs === 'label-only') return `Tekstlæseren fandt ${ident.labelModelText} på mærkaten, men AI'en så ikke noget modelnummer. Tjek at det er rigtigt, eller tag et nærbillede.`;
@@ -1916,7 +2083,9 @@ function viewConfirm() {
       h('div', { class: 'row' },
         state.photos.length < 4 ? h('button', { class: 'btn quiet small', id: 'btn-confirm-gallery', onclick: () => $('#file-gallery').click() }, icon('image'), 'Vælg fra galleri') : null,
         h('button', { class: state.photosDirty ? 'btn small' : 'btn quiet small', id: 'btn-reanalyze', onclick: reanalyzeFromConfirm }, 'Læs billeder igen')),
-      state.photosDirty ? h('p', { class: 'hint' }, 'Du har ændret billederne. Tryk "Læs billeder igen" for at opdatere med de nye fotos (dine rettelser bevares).') : null,
+      state.photosDirty ? h('p', { class: 'hint' }, 'Du har ændret billederne. Tryk "Læs billeder igen" for at opdatere med de nye fotos (dine rettelser bevares).') :
+        state.photos.some(p => canEnlarge(photoReads.get(p))) ?
+          h('p', { class: 'hint' }, 'Prøv “Læs billeder igen” for at forstørre små fotos med svært læsbar tekst.') : null,
       ident.itemType === 'vehicle' ? h('div', { class: 'notice warn' }, h('strong', {}, 'Køretøjer'), 'Prisen afhænger især af årgang og kilometer. Skriv dem herunder. Appen udfylder ikke DBA Motor og Bilbasen endnu, men du får tekst og prisforslag.') : null,
       field('c-name', 'Varen', ident.vare, 'vare'),
       field('c-brand', 'Mærke', ident.maerke, 'maerke',
@@ -2138,15 +2307,15 @@ function viewResult() {
     h('p', { class: 'item-sub' }, [r.ident.kategori, r.stand].filter(Boolean).join(' · ')));
 
   if (!isLocal() || localAi()) {
-    out.push(h('button', { class: 'btn quiet small', id: 'btn-fix', style: 'margin-top:10px', onclick: () => {
-      state.pendingIdent = structuredClone(r.ident);
+    out.push(h('button', { class: 'btn quiet small', id: 'btn-fix', style: 'margin-top:10px', onclick: async () => {
       if (state.photosFor !== r.id || !state.photos.length) {
-        const snap = state.resultPhotos;
+        const owner = account.id;
+        const saved = await savedListingPhotos(r.id);
+        if (owner !== account.id || state.result !== r || !document.getElementById('btn-fix')) return;
         const thumbs = listingThumbs(r);
-        state.photos = snap && snap.id === r.id && snap.images.length
-          ? snap.images.map((dataUrl, i) => ({ dataUrl, thumb: thumbs[i] || dataUrl }))
-          : thumbs.map((t) => ({ dataUrl: t, thumb: t }));
+        state.photos = (saved || thumbs).map((dataUrl, i) => ({ dataUrl, thumb: thumbs[i] || dataUrl }));
       }
+      state.pendingIdent = structuredClone(r.ident);
       state.photosFor = null;
       state.stand = r.stand || '';
       state.notes = r.notes || '';
@@ -2316,18 +2485,25 @@ const listingThumbs = (r) => r.thumbs?.length ? r.thumbs : r.thumb ? [r.thumb] :
 function publishData(pf) {
   const r = state.result;
   const l = r.listings[pf];
-  const snap = state.resultPhotos;
-  const images = snap && snap.id === r.id && snap.images.length ? snap.images : listingThumbs(r);
+  const images = state.photos.length && state.photosFor === r.id ? state.photos.map((p) => p.dataUrl) : listingThumbs(r);
   return {
     title: l.titel,
     description: l.beskrivelse,
     price: r.priceDkk || 0,
-    priceSek: foreignPrice('tradera', r.priceDkk),
-    priceForeign: foreignPrice('ebay', r.priceDkk),
+    priceSek: convertedPrice('tradera', r.priceDkk),
+    priceForeign: convertedPrice('ebay', r.priceDkk),
+    brand: r.ident.maerke || '',
+    model: r.ident.modelUnverified ? '' : r.ident.model || '',
+    size: r.ident.details?.size || '',
+    colour: r.ident.observedColour || '',
+    itemType: r.ident.itemType || '',
+    storage: r.ident.details?.storage || '',
+    ram: r.ident.details?.ram || '',
     condition: r.stand || '',
     weightKg: r.packageWeightKg || r.ident.weightKg || 0,
     weightEstimated: !r.packageWeightKg,
     categoryHint: [r.ident.kategori, r.ident.typeDa || r.ident.product, r.ident.vare].filter(Boolean).join(' '),
+    productType: r.ident.typeDa || '',
     searchQuery: r.ident.searchQuery || r.ident.model || r.name,
     images,
   };
@@ -2335,14 +2511,14 @@ function publishData(pf) {
 
 let publishing = false;
 
-async function openPublisher(pf, site, d) {
+async function openPublisher(pf, site, d, hasNext) {
   const ai = localAi();
   if (!ai || !ai.openPublisher) {
     try { await navigator.clipboard.writeText(`${d.title}\n\n${d.description}`); } catch (e) { /* ignorer */ }
     window.open(site.start, '_blank', 'noopener');
-    return;
+    return { next: hasNext && window.confirm('Gå til næste markedsplads?') };
   }
-  await ai.openPublisher({ url: site.start, title: site.name, script: window.Publishers.script(pf, d), account: account.id });
+  return ai.openPublisher({ url: site.start, title: site.name, script: window.Publishers.script(pf, d), account: account.id, hasNext });
 }
 
 async function publish(sites) {
@@ -2372,24 +2548,35 @@ async function publish(sites) {
     return;
   }
   if (!r.priceDkk) { toast('Skriv en pris på prisskiltet først.'); return; }
-  const images = data[0].d.images;
-  if (!images.length) { toast('Tag et nyt varefoto for at åbne salgssiden.'); return; }
-  if (account.server && !window.confirm('Inden salgssiden åbnes, sender Salgsassistent varefotos til Google til sikkerhedskontrol. Fortsæt?')) return;
   publishing = true;
   const owner = account.id;
   try {
+    let images = data[0].d.images;
+    if (state.photosFor !== r.id || !state.photos.length) {
+      const saved = await savedListingPhotos(r.id);
+      if (account.id !== owner || state.result !== r) return;
+      if (saved) {
+        images = saved;
+      } else if (images.length && !window.confirm('Kun små billeder er gemt til denne vare. Fortsæt med dem?')) return;
+      for (const entry of data) entry.d.images = images;
+    }
+    if (!images.length) { toast('Tag et nyt varefoto for at åbne salgssiden.'); return; }
+    if (account.server && !window.confirm('Inden salgssiden åbnes, sender Salgsassistent varefotos til Google til sikkerhedskontrol. Fortsæt?')) return;
     toast('Tjekker varebilleder…');
     await checkImages(images);
-    for (const { pf, site, d } of data) {
+    for (const [index, { pf, site, d }] of data.entries()) {
       if (account.id !== owner || state.result !== r) return;
       await account.check();
       if (account.id !== owner || state.result !== r) return;
-      await openPublisher(pf, site, d);
+      const result = await openPublisher(pf, site, d, index < data.length - 1);
+      if (account.id !== owner || state.result !== r) return;
+      if (result?.loginRequired) LS.set('sr.market.' + pf, false);
       // Faktisk status: salgssiden blev åbnet med kladden. Om brugeren selv udgiver,
       // ved appen ikke - overblikket viser derfor "åbnet", aldrig "udgivet".
       r.listingOpened ||= {};
       r.listingOpened[pf] = Date.now();
       persistResult(r);
+      if (result?.next !== true) break;
     }
   } catch (e) {
     toast((e && e.message) || 'Salgssiden kunne ikke åbnes');
@@ -2456,7 +2643,7 @@ function listingPanel(pf) {
     h('button', { class: 'btn quiet', onclick: () => copy(l.titel + '\n\n' + l.beskrivelse, 'Opslaget') }, icon('copy'), 'Kopiér opslag'),
     r.ident.itemType !== 'vehicle' ? h('p', { class: 'hint', id: 'panel-price-warn', hidden: r.priceDkk > 0 }, 'Skriv en pris på prisskiltet ovenfor, før du åbner salgssiden.') : null,
     h('button', { class: 'btn go', id: 'btn-publish', onclick: () => publish([pf]) }, icon('out'), `Lav opslaget på ${def.name}`),
-    h('p', { class: 'hint' }, 'Første gang logger du selv ind på salgssiden. Appen gemmer ikke dine brugernavne eller adgangskoder; siden kan huske login med cookies. Du kontrollerer og udgiver selv annoncen.'));
+    h('p', { class: 'hint' }, 'Hvis salgssiden beder om login, kan du fortsætte her med samme kladde. Tjek billeder, kategori og pris, før du selv udgiver.'));
 }
 
 let refreshingPrices = false;
@@ -2658,9 +2845,8 @@ function viewSettings() {
         'Hurtigt salg lægger prisen under prislejet, God tid lægger den over.'),
       field('Fragt', h('select', { id: 's-shipping', onchange: bind(settings, 'shipping') },
         Object.entries(SHIPPING).map(([k, s]) => h('option', { value: k, selected: settings.shipping === k }, s)))),
-      h('div', { class: 'field' }, h('span', { class: 'field-label' }, 'Lav annoncer til'),
-        Object.entries(PLATFORMS).map(([k, d]) => h('label', { class: 'check' },
-          h('input', { type: 'checkbox', checked: settings.platforms[k], onchange: bind(settings.platforms, k) }), d.name))),
+      h('div', { class: 'field' }, h('span', { class: 'field-label' }, 'Lav annoncer til'), marketChoices(),
+        h('span', { class: 'hint' }, 'Valget gælder nye kladder. Salgssiden kan bede dig logge ind igen.')),
       h('details', {}, h('summary', { class: 'field-label', style: 'min-height:44px;display:flex;align-items:center' }, 'Kurser til omregning'),
         h('p', { class: 'hint' }, 'Ca.-kurser til kroner. Ret dem, hvis de er forkerte.'),
         h('div', { class: 'rates' }, ['USD', 'EUR', 'GBP', 'SEK', 'NOK'].map((cur) => h('div', { class: 'field' }, h('label', {}, `1 ${cur} i kr.`),
@@ -2671,7 +2857,7 @@ function viewSettings() {
       localAi() && localAi().resetEngine ? h('button', { class: 'btn quiet', onclick: async () => { await localAi().resetEngine(); local.loaded = false; toast('AI-motoren er nulstillet'); } }, 'Nulstil AI-motoren') : null,
       updateInfo.enabled ? h('button', { class: 'btn quiet', id: 'btn-update', onclick: (e) => runUpdate(e.currentTarget) }, 'Søg efter opdatering') : null,
       updateInfo.version ? h('p', { class: 'hint' }, `Version ${updateInfo.version}`) : null,
-      h('button', { class: 'btn quiet', id: 'btn-clear', onclick: () => { if (confirm('Slette alle gemte varer på telefonen?')) { history = []; saveHistory(); toast('Historikken er ryddet'); } } }, 'Ryd historik'),
+      h('button', { class: 'btn quiet', id: 'btn-clear', onclick: () => { if (confirm('Slette alle gemte varer og annoncefotos på telefonen?')) { forgetListingPhotos(history); history = []; saveHistory(); toast('Historikken er ryddet'); } } }, 'Ryd historik'),
       account.server ? h('button', { class: 'btn quiet', id: 'btn-logout', onclick: () => account.logout().catch(() => toast('Appen er låst. Serverens session udløber automatisk.')) }, 'Log ud af Salgsassistent') : null),
   ];
 }

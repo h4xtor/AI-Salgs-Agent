@@ -13,6 +13,7 @@ const LABEL = { w: 1659, h: 2212, lines: [{ text: 'Brand: Allied Telesis', conf:
 function phoneMock({ ident, listing, ebay, dba, ocr, confirmFirst }) {
   const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
   localStorage.setItem('sr.onboarded', 'true');
+  localStorage.setItem('sr.marketsSeen', 'true');
   if (confirmFirst) localStorage.setItem('sr.settings', JSON.stringify({ confirmFirst: true }));
   window.__pub = []; window.__fetched = []; window.__hold = false;
   window.__LOCALAI_MOCK = {
@@ -158,12 +159,12 @@ function phoneMock({ ident, listing, ebay, dba, ocr, confirmFirst }) {
 
     console.log('\n[S5] Den viste udenlandske pris er den, der udfyldes');
     const priceMatch = await t.page.evaluate(() => [149, 1000, 3333, 25000].every((d) => {
-      const usd = foreignPrice('ebay', d), sek = foreignPrice('tradera', d);
+      const usd = convertedPrice('ebay', d), sek = convertedPrice('tradera', d);
       return platformPrice('ebay', d).main === `${fmt(usd)} USD` && platformPrice('tradera', d).main === `${fmt(sek)} SEK`;
     }));
     ok(priceMatch, 'visning og udfyldning bruger samme afrunding for USD og SEK');
     await t.page.evaluate(() => setPrice(1000));
-    const filled = await t.page.evaluate(() => { const d = publishData('dba'); return [d.priceForeign, d.priceSek, foreignPrice('ebay', 1000), foreignPrice('tradera', 1000)]; });
+    const filled = await t.page.evaluate(() => { const d = publishData('dba'); return [d.priceForeign, d.priceSek, convertedPrice('ebay', 1000), convertedPrice('tradera', 1000)]; });
     ok(filled[0] === filled[2] && filled[1] === filled[3], 'formularen får de viste priser: ' + JSON.stringify(filled));
 
     console.log('\n[S6] Dyb søgning beholder manuelle priser, der tilføjes undervejs');
