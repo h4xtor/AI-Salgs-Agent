@@ -135,9 +135,9 @@ function mockScript({ ident, listing, ebay, dba, mode, downloaded, ocr }) {
   ok((await t.page.locator('a:has-text("Søg selv på Tradera")').getAttribute('href')).startsWith('https://www.tradera.com/search?q='), 'Tradera-link er manuel bruger-handoff');
   ok((await t.page.locator('a:has-text("Søg selv på GulogGratis")').getAttribute('href')).startsWith('https://www.guloggratis.dk/kategori/q-'), 'GulogGratis-link bruger den verificerede søgesti');
   const c2 = await t.page.evaluate(() => window.__calls[1]);
-  ok(c2.n === 0 && c2.prompt.includes('"en"') && !c2.prompt.includes('"da"') && !c2.prompt.includes('"sv"') && !/A04272|Serial/i.test(c2.prompt), 'annonce-opgave: engelsk uden serienummer');
+  ok(c2.n === 0 && c2.prompt.includes('"en"') && !c2.prompt.includes('"da"') && c2.prompt.includes('"sv"') && !/A04272|Serial/i.test(c2.prompt), 'engelsk og svensk uden serienummer');
   const tabs = await t.page.locator('.tabs button').allTextContents();
-  ok(JSON.stringify(tabs) === '["eBay","DBA","GulogGratis"]', 'faner: ' + JSON.stringify(tabs));
+  ok(JSON.stringify(tabs) === '["eBay","DBA","GulogGratis","Tradera"]', 'faner: ' + JSON.stringify(tabs));
   await t.page.click('.tabs button:has-text("eBay")');
   const enTitle = await t.page.inputValue('#l-title'), enDesc = await t.page.inputValue('#l-desc');
   ok(enTitle === 'Allied Telesis AT-FS750/48 Switch - New', 'eBay-titel: ' + enTitle);
@@ -219,9 +219,9 @@ function mockScript({ ident, listing, ebay, dba, mode, downloaded, ocr }) {
   await t.page.waitForFunction(() => window.__pubDone >= 1, null, { timeout: 10000 });
   await t.page.evaluate(() => { window.__pub = []; });
   await t.page.click('#btn-publish-all');
-  await t.page.waitForFunction(() => (window.__pub || []).length === 3, null, { timeout: 15000 });
+  await t.page.waitForFunction(() => (window.__pub || []).length === 4, null, { timeout: 15000 });
   pub = await t.page.evaluate(() => window.__pub.map((p) => p.title));
-  ok(JSON.stringify(pub) === '["DBA","GulogGratis","eBay"]', 'Lav opslag på alle: én side ad gangen i rækkefølge ' + JSON.stringify(pub));
+  ok(JSON.stringify(pub) === '["DBA","GulogGratis","Tradera","eBay"]', 'Lav opslag på alle: én side ad gangen i rækkefølge ' + JSON.stringify(pub));
   ok(t.errors.length === 0, 'ingen JS-fejl' + (t.errors.length ? ': ' + t.errors.join(' | ') : ''));
   await t.ctx.close();
 
@@ -260,7 +260,9 @@ function mockScript({ ident, listing, ebay, dba, mode, downloaded, ocr }) {
   ok(await t.page.inputValue('#c-name') === 'kontorstol', 'varen genkendt som kontorstol');
   ok(await t.page.inputValue('#c-model') === '' && await t.page.inputValue('#c-brand') === '', 'intet opdigtet mærke eller model');
   ok(await t.page.locator('text=Robotten mangler').count() === 1 && await t.page.locator('#c-q0').count() === 1, 'viser robottens spørgsmål');
-  await t.page.fill('#c-q0', 'højde og vippefunktion');
+  await t.page.fill('#quick-answer', 'højde og vippefunktion');
+  await t.page.click('.quick-question button[type=submit]');
+  ok(await t.page.inputValue('#c-q0') === 'højde og vippefunktion', 'hurtigt svar føres videre til varen');
   await t.page.click('#btn-confirm');
   await t.page.waitForSelector('#price-input', { timeout: 10000 });
   await t.page.screenshot({ path: path.join(__dirname, 'shots/05f-result-chair.png'), fullPage: true });
@@ -434,6 +436,7 @@ function mockScript({ ident, listing, ebay, dba, mode, downloaded, ocr }) {
   await t.page.click('#btn-run');
   await t.page.waitForSelector('#c-visual');
   ok(!(await t.page.isChecked('#c-visual')) && await t.page.evaluate(() => !window.__accountCalls.some((r) => r.path === '/v1/listings/visual')), 'intet foto sendes før samtykke');
+  await t.page.click('.quick-question button[type=button]');
   await t.page.check('#c-visual');
   await t.page.locator('#btn-reanalyze').click();
   await t.page.waitForSelector('#c-visual');

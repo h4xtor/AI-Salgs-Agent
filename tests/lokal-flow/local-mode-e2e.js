@@ -72,6 +72,7 @@ function phoneMock({ ident, listing, ebay, dba, downloaded, onboarded, legacy, c
     let t = await mk({ onboarded: false, downloaded: false });
     await t.page.waitForSelector('#markets-continue', { timeout: 5000 });
     ok(await t.page.locator('.market-row').count() === 4 && !await t.page.locator('#btn-camera').count(), 'fire salgssider vises før kameraet');
+    ok(await t.page.locator('.market-row input:checked').count() === 4, 'alle fire salgssider er tilvalgt fra start');
     await t.page.click('#market-login-dba');
     await t.page.waitForFunction(() => window.__pubDone === 1);
     ok(await t.page.evaluate(() => {
@@ -82,6 +83,7 @@ function phoneMock({ ident, listing, ebay, dba, downloaded, onboarded, legacy, c
     await t.page.evaluate(() => { window.__confirmed = true; });
     await t.page.click('#market-login-dba');
     await t.page.waitForSelector('#market-dba :text("Bekræftet af dig")');
+    ok((await t.page.innerText('#markets-next')).includes('GulogGratis'), 'næste valgte salgsside efter DBA er GulogGratis');
     await t.page.uncheck('#market-ebay input');
     await t.page.click('#markets-continue');
     await t.page.waitForSelector('#m-pick', { timeout: 10000 });
@@ -135,9 +137,14 @@ function phoneMock({ ident, listing, ebay, dba, downloaded, onboarded, legacy, c
     await t.page.evaluate(() => { window.__stop = false; });
     await t.page.evaluate(() => { window.__pub = []; window.__pubDone = 0; });
     await t.page.click('#btn-publish-all');
-    await t.page.waitForFunction(() => window.__pubDone === 3, null, { timeout: 15000 });
+    await t.page.waitForFunction(() => window.__pubDone === 4, null, { timeout: 15000 });
     pub = await t.page.evaluate(() => window.__pub.map((p) => p.title));
-    ok(JSON.stringify(pub) === '["DBA","GulogGratis","eBay"]', 'Lav opslag på alle: én side ad gangen ' + JSON.stringify(pub));
+    ok(JSON.stringify(pub) === '["DBA","GulogGratis","Tradera","eBay"]', 'Lav opslag på alle: én side ad gangen ' + JSON.stringify(pub));
+    await t.page.uncheck('#upload-tradera');
+    await t.page.evaluate(() => { window.__pub = []; window.__pubDone = 0; });
+    await t.page.click('#btn-publish-all');
+    await t.page.waitForFunction(() => window.__pubDone === 3 && !publishing);
+    ok(await t.page.evaluate(() => settings.platforms.tradera && !window.__pub.some(p => p.title === 'Tradera')), 'fravalg på enkelt vare ændrer ikke indstillinger');
     ok(t.dialogs.length === 0, 'ingen Google-billedkontrol før salgssiden i lokal tilstand');
 
     console.log('\n[L4] Indstillinger og genstart');
@@ -153,6 +160,12 @@ function phoneMock({ ident, listing, ebay, dba, downloaded, onboarded, legacy, c
 
     console.log('\n[L5] Opgradering fra 2.5.1 beholder gemte varer');
     t = await mk({ legacy: true });
+    await t.page.evaluate(() => {
+      localStorage.setItem('sr.marketsSeen', 'true');
+      localStorage.setItem('sr.settings', JSON.stringify({ platforms: { dba: true, gul: true, ebay: true, tradera: false } }));
+    });
+    await t.page.reload();
+    ok(!await t.page.isChecked('#market-tradera input'), 'fravalg bevares i login-guiden ved opdatering');
     await t.page.click('#markets-continue');
     await t.page.waitForSelector('.hist-item', { timeout: 10000 }).catch(() => {});
     ok(await t.page.locator('.hist-item').count() === 1, 'gammel historik er stadig synlig');

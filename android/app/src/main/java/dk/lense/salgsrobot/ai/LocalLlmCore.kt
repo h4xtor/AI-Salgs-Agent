@@ -2,6 +2,9 @@ package dk.lense.salgsrobot.ai
 
 import com.google.ai.edge.litertlm.Backend
 import com.google.ai.edge.litertlm.Content
+import com.google.ai.edge.litertlm.Conversation
+import java.util.concurrent.CancellationException
+import java.util.concurrent.atomic.AtomicBoolean
 import com.google.ai.edge.litertlm.Contents
 import com.google.ai.edge.litertlm.ConversationConfig
 import com.google.ai.edge.litertlm.Engine
@@ -12,7 +15,11 @@ import com.google.ai.edge.litertlm.SamplerConfig
  * Den lokale AI-motor. Samme kode bruges i appen og i testen på computeren.
  * Én motor indlæses ad gangen; hver forespørgsel får sin egen samtale, så de ikke blander sig.
  */
-class LocalLlmCore(private val modelPath: String, private val cacheDir: String) {
+class LocalLlmCore(private val modelPath: String, private val cacheDir: String, private val compact: Boolean = false) {
+    private val conversationLock = Any()
+    private var active: Conversation? = null
+    // sendMessage holds the engine monitor. Cancellation must not wait on it.
+    fun cancel() = synchronized(conversationLock) { active?.cancelProcess() }
     @Volatile private var engine: Engine? = null
     var backendName: String = "ingen"
         private set
@@ -33,8 +40,8 @@ class LocalLlmCore(private val modelPath: String, private val cacheDir: String) 
                         backend = backend,
                         visionBackend = Backend.CPU(),
                         audioBackend = null,
-                        maxNumTokens = 4096,
-                        maxNumImages = 4,
+                        maxNumTokens = if (compact) 3072 else 4096,
+                        maxNumImages = if (compact) 1 else 4,
                         cacheDir = cacheDir,
                     )
                 )
@@ -64,20 +71,21 @@ class LocalLlmCore(private val modelPath: String, private val cacheDir: String) 
 
     /** Kører opgaven. Fejler grafikchippen, genstartes modellen på processoren, og opgaven prøves igen. */
     @Synchronized
-    fun generate(system: String, images: List<ByteArray>, prompt: String, maxTokens: Int, temperature: Double): String {
+    fun generate(system: String, images: List<ByteArray>, prompt: String, maxTokens: Int, temperature: Double, cancelled: AtomicBoolean = AtomicBoolean()): String {
         lastFallback = ""
         try {
-            return generateOnce(system, images, prompt, maxTokens, temperature)
+            return generateOnce(system, images, prompt, maxTokens, temperature, cancelled)
         } catch (first: Throwable) {
-            if (backendName != "gpu") throw first
+            if (cancelled.get() || backendName != "gpu" || first is OutOfMemoryError) throw first
             lastFallback = "Grafikchippen fejlede (${first.message}). Skiftede til processoren."
             unload()
             load(preferGpu = false)
-            return generateOnce(system, images, prompt, maxTokens, temperature)
+            return generateOnce(system, images, prompt, maxTokens, temperature, cancelled)
         }
     }
 
-    private fun generateOnce(system: String, images: List<ByteArray>, prompt: String, maxTokens: Int, temperature: Double): String {
+    private fun generateOnce(system: String, images: List<ByteArray>, prompt: String, maxTokens: Int, temperature: Double, cancelled: AtomicBoolean): String {
+        if (cancelled.get()) throw CancellationException()
         val e = engine ?: throw IllegalStateException("Modellen er ikke indlæst")
         val config = ConversationConfig(
             systemInstruction = Contents.of(system),
@@ -88,7 +96,13 @@ class LocalLlmCore(private val modelPath: String, private val cacheDir: String) 
             val parts = ArrayList<Content>()
             images.forEach { parts.add(Content.ImageBytes(it)) }
             parts.add(Content.Text(prompt))
-            val reply = conv.sendMessage(Contents.of(parts))
+            synchronized(conversationLock) {
+                if (cancelled.get()) throw CancellationException()
+                active = conv
+            }
+            val reply = try { conv.sendMessage(Contents.of(parts)) }
+                finally { synchronized(conversationLock) { active = null } }
+            if (cancelled.get()) throw CancellationException()
             return reply.contents.contents
                 .filterIsInstance<Content.Text>()
                 .joinToString("") { it.text }

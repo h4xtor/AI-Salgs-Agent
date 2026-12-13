@@ -44,6 +44,30 @@ class LocalAiPlugin : Plugin() {
     private val main = Handler(Looper.getMainLooper())
     private val cancelDownload = AtomicBoolean(false)
     @Volatile private var core: LocalLlmCore? = null
+    private class Work(val id: String, val cancelled: AtomicBoolean = AtomicBoolean())
+    private val pending = java.util.concurrent.atomic.AtomicReference<Work?>()
+
+    private fun startWork(call: PluginCall, block: (Work) -> Unit) {
+        val work = Work(call.getString("requestId") ?: "")
+        if (!pending.compareAndSet(null, work)) return call.reject("Forrige analyse er stadig ved at stoppe.", "BUSY")
+        keepScreenOn(true)
+        aiThread.execute {
+            try { block(work) } finally {
+                if (pending.compareAndSet(work, null)) keepScreenOn(false)
+            }
+        }
+    }
+
+    @PluginMethod
+    fun cancelAnalysis(call: PluginCall) {
+        val work = pending.get()
+        if (work != null && work.id == call.getString("requestId")) {
+            work.cancelled.set(true)
+            keepScreenOn(false)
+            runCatching { core?.cancel() }
+        }
+        call.resolve()
+    }
 
     private fun dropCore() { core?.unload(); core = null }
 
@@ -225,14 +249,15 @@ class LocalAiPlugin : Plugin() {
     fun load(call: PluginCall) {
         val name = safeName(call) ?: return call.reject("Ugyldigt filnavn")
         val preferGpu = call.getBoolean("preferGpu", true) ?: true
-        aiThread.execute {
+        startWork(call) { work ->
             try {
                 val f = modelFile(name)
                 if (!f.exists()) throw IllegalStateException("AI-modellen er ikke hentet endnu")
                 if (core?.isLoadedFor(f.path) != true) {
                     dropCore()
                 }
-                val c = core ?: LocalLlmCore(f.path, File(context.cacheDir, "litertlm").apply { mkdirs() }.path).also { core = it }
+                val compact = call.getBoolean("compact", false) == true
+                val c = core ?: LocalLlmCore(f.path, File(context.cacheDir, "litertlm").apply { mkdirs() }.path, compact).also { core = it }
                 // Nødbremse: døde appen to gange i træk, mens grafikchippen var i brug, bruges processoren fremover.
                 // Én gang er ikke nok: brugeren kan selv have lukket appen, eller Android kan have lukket den i baggrunden.
                 val prefs = context.getSharedPreferences("localai", Context.MODE_PRIVATE)
@@ -245,7 +270,11 @@ class LocalAiPlugin : Plugin() {
                 if (useGpu && !c.isLoaded()) prefs.edit().putBoolean("gpu_trying", true).commit()
                 val t = System.currentTimeMillis()
                 val backend = try { c.load(useGpu) } catch (e: Throwable) { prefs.edit().putBoolean("gpu_trying", false).commit(); throw e }
-                if (backend != "gpu") prefs.edit().putBoolean("gpu_trying", false).commit()
+                if (backend != "gpu" || work.cancelled.get()) prefs.edit().putBoolean("gpu_trying", false).commit()
+                if (work.cancelled.get()) {
+                    core?.unload(); core = null
+                    return@startWork call.reject("Stoppet")
+                }
                 call.resolve(JSObject().apply { put("backend", backend); put("ms", System.currentTimeMillis() - t) })
             } catch (e: Throwable) {
                 dropCore()
@@ -262,7 +291,7 @@ class LocalAiPlugin : Plugin() {
         val maxTokens = call.getInt("maxTokens", 800) ?: 800
         val temperature = call.getDouble("temperature", 0.2) ?: 0.2
         val imgs = call.getArray("images") ?: JSArrayEmpty()
-        aiThread.execute {
+        startWork(call) { work ->
             try {
                 val c = core ?: throw IllegalStateException("AI-modellen er ikke startet")
                 val bytes = ArrayList<ByteArray>()
@@ -271,12 +300,16 @@ class LocalAiPlugin : Plugin() {
                     bytes.add(Base64.decode(s.substringAfter(","), Base64.DEFAULT))
                 }
                 val t = System.currentTimeMillis()
-                val text = c.generate(system, bytes, prompt, maxTokens, temperature)
+                val text = c.generate(system, bytes, prompt, maxTokens, temperature, work.cancelled)
                 val prefs = context.getSharedPreferences("localai", Context.MODE_PRIVATE)
                 prefs.edit().putBoolean("gpu_trying", false).putInt("gpu_strikes", 0).apply()
                 if (c.lastFallback.isNotEmpty()) prefs.edit().putBoolean("gpu_bad", true).apply()
                 call.resolve(JSObject().apply { put("text", text); put("ms", System.currentTimeMillis() - t); put("backend", c.backendName); put("fallback", c.lastFallback) })
             } catch (e: Throwable) {
+                if (work.cancelled.get()) {
+                    context.getSharedPreferences("localai", Context.MODE_PRIVATE).edit().putBoolean("gpu_trying", false).apply()
+                    return@startWork call.reject("Stoppet")
+                }
                 android.util.Log.e("Salgsrobot", "generate fejlede", e)
                 call.reject((e.javaClass.simpleName + ": " + (e.message ?: "ukendt")).take(400), "GENERATE_FAILED")
             }
@@ -569,7 +602,7 @@ class LocalAiPlugin : Plugin() {
             }
             refill.setOnClickListener {
                 if (canFill()) {
-                    web.evaluateJavascript("if(!window.__saRunning && window.__saState){window.__saState.done={};window.__saState.log=[];}", null)
+                    web.evaluateJavascript("if(!window.__saRunning && window.__saState){window.__saState.manualRetry=true;window.__saState.done={};window.__saState.log=[];}", null)
                     runFill.run()
                 }
             }
@@ -612,6 +645,8 @@ class LocalAiPlugin : Plugin() {
     }
 
     override fun handleOnDestroy() {
+        pending.get()?.cancelled?.set(true)
+        runCatching { core?.cancel() }
         main.post { closePublisher(false) }
         cancelDownload.set(true)
         aiThread.execute { dropCore() }

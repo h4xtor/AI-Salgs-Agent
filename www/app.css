@@ -41,6 +41,13 @@
 * { box-sizing: border-box; }
 html, body { margin: 0; min-height: 100%; background: var(--paper); -webkit-tap-highlight-color: transparent; }
 body { padding: env(safe-area-inset-top) env(safe-area-inset-right) env(safe-area-inset-bottom) env(safe-area-inset-left); }
+.quick-question, .upload-choices { color: #16213a; background: white; border: 1px solid #c9d3e2; border-radius: 18px; padding: 18px; }
+.quick-question { width: min(90vw, 420px); margin: auto; }
+.quick-question::backdrop { background: #10193380; }
+.job-status { display: grid; gap: 10px; padding: 16px; background: var(--card); border: 1px solid var(--line); border-radius: 18px; margin-bottom: 12px; }
+.job-status .hint { margin: 0; font-variant-numeric: tabular-nums; }
+.upload-choices { display: grid; grid-template-columns: repeat(auto-fit, minmax(138px, 1fr)); gap: 8px; margin: 22px 0 12px; }
+.upload-choices legend { font-weight: 700; padding: 0 5px; }
 button, input, select, textarea { font: inherit; color: inherit; }
 [hidden] { display: none !important; }
 
