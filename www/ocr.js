@@ -447,7 +447,11 @@
         ident.fieldSource.model = 'none'; ident.modelUnverified = false;
       }
     }
-    if (ident.maerke) ident.fieldSource.brand = lines.some(line => exactBounded(ident.maerke, publicText(line), true)) ? 'label' : 'ai';
+    if (ident.maerke) ident.fieldSource.brand = lines.some(line => {
+      const text = publicText(line).trim();
+      if (/^[a-zæøå]{1,5}$/.test(text) || (line.conf > 0 && line.conf < 0.7)) return false;
+      return exactBounded(ident.maerke, text, true);
+    }) ? 'label' : 'ai';
     else ident.fieldSource.brand = 'none';
     return ident;
   }
