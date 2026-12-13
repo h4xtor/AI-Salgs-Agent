@@ -683,7 +683,7 @@ const formFields = page => page.evaluate(() => {
 
 test('a corrected item type replaces the old type in search, texts and categories', async t => {
   const page = await session(t, { ident: shelf, ocr: [asLabels('enje')], settings: { platforms: { ebay: true, dba: true, gul: true, tradera: true } },
-    listing: { search_en: 'knife block', en: { title: 'Knife block', description: 'For knives' }, sv: { title: 'Knivblock', description: 'För knivar' } } });
+    listing: { en: { title: 'Knife block', description: 'For knives' }, sv: { title: 'Knivblock', description: 'För knivar' } } });
   await page.locator('#file-camera').setInputFiles(await photo('type'));
   await page.locator('.shot').waitFor();
   assert.equal(await run(page), true);
@@ -701,10 +701,9 @@ test('a corrected item type replaces the old type in search, texts and categorie
   await page.locator('#l-title').waitFor();
   assert.doesNotMatch(await page.innerText('#app'), /Robotten er usikker/, 'sælgerens egen rettelse er ikke et usikkert gæt');
   const { calls, fetches } = await page.evaluate(() => flow);
-  assert.ok(fetches.some(u => u.includes('ebay') && u.includes('knife%20block')), fetches.join('\n'));
-  assert.ok(fetches.some(u => u.includes('dba') && u.includes('Knivblok')), fetches.join('\n'));
+  for (const site of ['ebay', 'dba', 'guloggratis']) assert.ok(fetches.some(u => u.includes(site) && u.includes('Knivblok')), fetches.join('\n'));
   const writing = calls.filter(c => !c.dims.length).at(-1).prompt;
-  assert.match(writing, /"type":"kitchen","product":"Knivblok"/);
+  assert.match(writing, /"type":"kitchen","product_da":"Knivblok"/);
   assert.doesNotMatch(writing, /Træhylde|Hylder|enje/);
   const data = await page.evaluate(() => publishData('dba'));
   assert.deepEqual([data.productType, data.itemType, data.title, data.brand], ['Knivblok', 'kitchen', 'Knivblok', '']);
@@ -724,6 +723,16 @@ test('a corrected type also wins over a wrong model and survives reading the pho
   await page.click('#btn-reanalyze');
   await page.waitForFunction(() => flow.calls.length === 2 && document.querySelector('#btn-confirm'));
   assert.deepEqual(await formFields(page), { typeDa: 'Knivblok', itemType: 'kitchen', kategori: '', weightKg: 2, searchQuery: 'Knivblok', searchQueryDa: 'Knivblok' });
+});
+
+test('a concrete product name wins over a vague type', async t => {
+  const page = await session(t, { ident: { product: 'stol', product_da: 'stol', product_type_da: 'møbel', item_type: 'furniture', brand: '', model: '' } });
+  await page.locator('#file-camera').setInputFiles(await photo('vague'));
+  await page.locator('.shot').waitFor();
+  await run(page);
+  await page.click('#btn-confirm');
+  await page.locator('#l-title').waitFor();
+  assert.equal(await page.inputValue('#l-title'), 'Stol');
 });
 
 test('stray letters become a brand choice, never a brand', async t => {
@@ -774,7 +783,13 @@ test('Stop cancels active native work and discards late results', async t => {
   });
   await page.click('#btn-run');
   await page.waitForFunction(() => window.job);
-  assert.match(await page.innerText('#job-count'), /2 af 3 trin afsluttet · 67 %/);
+  // Bjælken tæller under billedanalysen, går aldrig tilbage og venter ved 99 %, til svaret er klar.
+  const percent = seconds => page.evaluate(s => { stepStart.get('see').start = Date.now() - s * 1000; updateProgress(); return Number(document.querySelector('#job-progress').getAttribute('aria-valuenow')); }, seconds);
+  const counted = [];
+  for (const seconds of [0, 10, 20, 30, 60, 110, 5]) counted.push(await percent(seconds));
+  assert.ok(counted.slice(1, 4).every((value, i) => value > counted[i]), counted.join());
+  assert.deepEqual(counted.slice(-2), [99, 99], counted.join());
+  assert.match(await page.innerText('#job-count'), /^99 % · 2 af 3 trin færdige/);
   assert.match(await page.innerText('#analysis-time'), /120 sek/);
   await page.click('#btn-stop');
   await page.evaluate(() => finish({ text: '{"product":"late"}' }));

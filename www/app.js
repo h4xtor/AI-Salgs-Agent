@@ -1082,6 +1082,10 @@ const STEP_DEFS = {
   ],
 };
 
+// Sekunder målt på Galaxy A36 med Gemma E2B. Telefonens egne tider overtager efter første kørsel.
+const STEP_SECONDS = { ocr: 2, load: 20, see: 35, price: 5, write: 10 };
+const durationKey = (step) => ['sr.duration', isLocal() ? settings.localModel : 'cloud', step, state.photos.length, local.backend].join('.');
+let shown = {};
 let progressClock;
 const stepStart = new Map();
 function updateProgress() {
@@ -1090,10 +1094,22 @@ function updateProgress() {
   const steps = [...document.querySelectorAll('.steps [data-step]')];
   if (!steps.length) return;
   const finished = steps.filter(s => ['done', 'skipped', 'failed'].includes(s.dataset.state)).length;
-  const percent = Math.round(finished * 100 / steps.length);
+  // Trinnene vægtes efter forventet tid. Et aktivt trin tæller jævnt og bremser op mod slutningen,
+  // så bjælken venter ved højst 99 %, til svaret er klar.
+  let total = 0, passed = 0;
+  for (const { dataset: { step, state: status } } of steps) {
+    const info = stepStart.get(step);
+    const expected = info?.typical || Number(LS.get(durationKey(step), 0)) || STEP_SECONDS[step] || 5;
+    const part = info ? (Date.now() - info.start) / 1000 / expected : 0;
+    total += expected;
+    passed += expected * (status === 'active' ? (part < 0.9 ? part : 1 - 0.1 * Math.exp(9 - part * 10)) : status === 'wait' ? 0 : 1);
+  }
+  const reached = finished === steps.length ? 100 : Math.min(99, Math.round(passed * 100 / total));
+  if (shown.steps !== state.steps || shown.set !== state.stepSet) shown = { steps: state.steps, set: state.stepSet, percent: 0 };
+  const percent = shown.percent = Math.max(shown.percent, reached);
   bar.setAttribute('aria-valuenow', String(percent));
   bar.firstChild.style.width = percent + '%';
-  $('#job-count').textContent = finished + ' af ' + steps.length + ' trin afsluttet · ' + percent + ' %';
+  $('#job-count').textContent = percent + ' % · ' + finished + ' af ' + steps.length + ' trin færdige';
   const active = steps.find(s => s.dataset.state === 'active');
   const info = stepStart.get(active?.dataset.step);
   if (!info) { $('#analysis-time').textContent = ''; return; }
@@ -1114,7 +1130,7 @@ function viewWorking() {
   return [
     topBar({ title: 'Arbejder' }),
     h('div', { class: 'job-status' }, h('strong', { id: 'job-count' }),
-      h('div', { class: 'progress', id: 'job-progress', role: 'progressbar', 'aria-label': 'Afsluttede trin', 'aria-valuemin': '0', 'aria-valuemax': '100' },
+      h('div', { class: 'progress', id: 'job-progress', role: 'progressbar', 'aria-label': 'Fremdrift', 'aria-valuemin': '0', 'aria-valuemax': '100' },
         h('div', { class: 'progress-bar' })),
       h('span', { class: 'hint', id: 'analysis-time' })),
     h('p', { class: 'hint' }, isLocal() ? 'AI’en arbejder på telefonen. Du kan stoppe uden at miste billederne.' : 'Det kan tage op til et minut. Lad appen stå åben.'),
@@ -1131,7 +1147,7 @@ function viewWorking() {
 
 function setStep(key, value) {
   if (value === 'active') {
-    const bucket = ['sr.duration', isLocal() ? settings.localModel : 'cloud', key, state.photos.length, local.backend].join('.');
+    const bucket = durationKey(key);
     stepStart.set(key, { start: Date.now(), bucket, typical: Number(LS.get(bucket, 0)) });
   } else {
     const info = stepStart.get(key);
@@ -1267,7 +1283,6 @@ function applyTypeEdit(ident) {
   if (ident.model) return;
   const query = [ident.maerke, type].filter(Boolean).join(' ');
   for (const key of ['searchQuery', 'searchQueryDa']) if (!ident.customSearch?.[key]) ident[key] = query;
-  ident.translateQuery = !ident.customSearch?.searchQuery;
 }
 
 function setItemType(ident, itemType) {
@@ -1521,9 +1536,9 @@ async function ensureLocalLoaded(id) {
   }
 }
 
-async function localAsk({ system, images, prompt, maxTokens, temperature, seconds }) {
+async function localAsk({ system, images, prompt, maxTokens, temperature }) {
   try {
-    const r = await localOperation('generate', { system, prompt, images: images || [], maxTokens: maxTokens || 800, temperature: temperature ?? 0.2 }, seconds || (images?.length ? 120 : 90));
+    const r = await localOperation('generate', { system, prompt, images: images || [], maxTokens: maxTokens || 800, temperature: temperature ?? 0.2 }, images?.length ? 120 : 90);
     if (r.fallback) { logError('gpu-fallback', new Error(r.fallback)); local.backend = r.backend || 'cpu'; }
     return r.text || '';
   } catch (e) {
@@ -1799,7 +1814,8 @@ function normalizeIdent(j, product) {
     itemType,
     listingAllowed: j.listing_allowed !== false,
     safetyCategory: String(j.safety_category || 'none'),
-    typeDa: cleanVal(j.product_type_da),
+    // Uden mærke og model er navnet selve varen. Små modeller skriver ofte kun "møbel" eller "keramik" som type.
+    typeDa: !j.brand && !model && j.product_da && !vare.toLowerCase().includes(cleanVal(j.product_type_da).toLowerCase()) ? j.product_da : cleanVal(j.product_type_da),
     observedColour: colourDa,
     observedWear: j.condition_notes || '',
     suggestedSize: attrs.size || '',
@@ -2025,7 +2041,7 @@ async function writeListingsLocal(ident, draft = state, seen = []) {
   const langs = platformLangs();
   if (!langs.length) return drafts;
   try {
-    const item = { type: ident.itemType, product: ident.typeDa || ident.vare, brand: ident.maerke, model: ident.model, category: ident.kategori, facts: window.SaleGuard.cleanFacts(groundedFacts(ident), ident.itemType) };
+    const item = { type: ident.itemType, product_da: ident.typeDa || ident.vare, brand: ident.maerke, model: ident.model, category: ident.kategori, facts: window.SaleGuard.cleanFacts(groundedFacts(ident), ident.itemType) };
     const text = await localAsk({
       system: P.LISTING_SYSTEM,
       prompt: P.listingPrompt({ item, notes: listingNotes(ident, draft), langs, seen }),
@@ -2085,22 +2101,6 @@ async function runLocalIdentify() {
   } catch (e) { if (id === runId) fail(e); }
 }
 
-// eBay søger på engelsk. Oversæt sælgerens egen varetype, men lad aldrig oversættelsen stoppe prissøgningen.
-async function translateQuery(ident) {
-  if (!ident.translateQuery || ident.model || ident.manual || ident.customSearch?.searchQuery) return;
-  try {
-    const text = await localAsk({
-      system: 'You translate Danish product names for an eBay search. Answer with one JSON object and nothing else.',
-      prompt: `Danish item: ${JSON.stringify(ident.typeDa)}\nGive the 1-4 English words sellers use for this item. Add nothing that is not in the Danish name.\n{"search_en":""}`,
-      maxTokens: 40, temperature: 0.1, seconds: 20,
-    });
-    const english = cleanVal(extractJson(text).search_en);
-    if (!/^[\p{L}\p{N}][\p{L}\p{N} '&/.-]{1,59}$/u.test(english)) return;
-    ident.searchQuery = [ident.maerke, replaceQueryTerm(english, ident.maerke, '')].filter(Boolean).join(' ');
-    ident.translateQuery = false;
-  } catch (e) { logError('translate-query', e); }
-}
-
 async function runLocalPriceAndWrite(allowVisual = false, id) {
   if ((id == null && running) || !state.pendingIdent || !account.active) return;
   running = true;
@@ -2115,8 +2115,6 @@ async function runLocalPriceAndWrite(allowVisual = false, id) {
   go('working');
   try {
     setStep('price', 'active');
-    await translateQuery(ident);
-    if (id !== runId) return;
     const rs = (await Promise.allSettled([research(ident, allowVisual)]))[0];
     if (id !== runId) return;
     if (rs.status === 'rejected' && rs.reason.kind === 'restricted') throw rs.reason;

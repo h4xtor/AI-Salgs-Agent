@@ -60,6 +60,7 @@
       (seen && seen.length) ? `Titles other sellers use for similar items (use wording and product-category vocabulary only, not their specifications, condition, size, accessories or claims; never copy their wording verbatim): ${JSON.stringify(seen)}` : '',
       'Write it so it suits the kind of item: for clothing mention type, brand, size, colour and material; for furniture style, material, colour and measurements; for tools brand, type, power source and what is included; for electronics brand, model and key specifications; for vehicles make, model, year and mileage.',
       'Only state a size, measurement, year or mileage if it is in the item facts or seller notes. Do not add any facts merely because they appeared in other sellers\' listings. Exclude irrelevant category questions and accessories.',
+      'product_da is the Danish name of the item, not a brand. Translate it into each language. Leave no Danish words. Never mention missing or unknown information.',
       'Do not write about condition, shipping or price. Those lines are added automatically.',
       ...langs.map((l) => `- "${l}": in ${LANG[l].name} for ${LANG[l].for}. Title at most ${LANG[l].maxTitle - 8} characters: brand and model (if known) or product type first, then the most important feature. Description 3-6 short lines with facts.`),
       `Return only this JSON with exactly these keys: ${JSON.stringify(example)}`,
