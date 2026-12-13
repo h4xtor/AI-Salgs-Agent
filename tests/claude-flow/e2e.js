@@ -40,7 +40,9 @@ const getLog = async (page) => (await (await fetch(API + '/__log')).json());
     });
     if (scanLabel) await page.addInitScript(() => {
       window.__LOCALAI_MOCK = {
-        ocr: async () => ({ images: [{ lines: [{ text: 'Allied Telesis', conf: 0.99 }, { text: 'Model: AT-FS750/48', conf: 0.99 }] }] }),
+        ocr: async ({ images }) => ({ images: images.map((_, i) => ({
+          lines: i === 0 ? [{ text: 'Allied Telesis', conf: 0.99 }, { text: 'Model: AT-FS750/48', conf: 0.99 }] : [],
+        })) }),
       };
     });
     await page.goto(web.url);

@@ -1,4 +1,5 @@
 function installAccountFixture({ onboarded = true } = {}) {
+  if (onboarded) localStorage.setItem('sr.marketsSeen', 'true');
   if (onboarded) localStorage.setItem('sr.onboarded', 'true');
   const id = 'A'.repeat(43);
   const token = 'mob_' + 'B'.repeat(43);
