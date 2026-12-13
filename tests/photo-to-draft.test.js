@@ -21,7 +21,7 @@ const marketHTML = markets.ebay.replaceAll('AT-FS750/48', 'N14-82').replaceAll('
 before(async () => { http = await serveApp(); browser = await chromium.launch(); });
 after(async () => { await browser?.close(); await new Promise(resolve => http ? http.server.close(resolve) : resolve()); });
 
-function installMock({ ident, ocr, minHeight, listing, ebay }) {
+function installMock({ ident, answer, ocr, minHeight, listing, ebay }) {
   window.flow = { calls: [], reads: [], exports: [], fetches: [] };
   const measure = async (data) => Promise.all(data.map(async (src) => {
     const img = new Image();
@@ -38,7 +38,7 @@ function installMock({ ident, ocr, minHeight, listing, ebay }) {
     },
     generate: async ({ images, prompt }) => {
       window.flow.calls.push({ dims: await measure(images), prompt });
-      return { text: JSON.stringify(images.length ? ident : listing), ms: 0 };
+      return { text: images.length && answer || JSON.stringify(images.length ? ident : listing), ms: 0 };
     },
     fetchPage: async ({ url }) => { window.flow.fetches.push(url); return { html: url.includes('ebay') ? ebay : '<html></html>', finalUrl: url }; },
     openLens: async (payload) => { (window.flow.lens ||= []).push(payload); return { opened: window.flow.lens.length < 2 }; },
@@ -695,16 +695,16 @@ test('a corrected item type replaces the old type in search, texts and categorie
   await page.fill('#c-name', 'Hylde');
   assert.equal((await formFields(page)).itemType, 'furniture', 'en kortere form af samme type beholder gruppen');
   await page.fill('#c-name', 'Knivblok');
-  assert.deepEqual(await formFields(page), { typeDa: 'Knivblok', itemType: 'other', kategori: '', weightKg: 2, searchQuery: 'Knivblok', searchQueryDa: 'Knivblok' });
-  assert.equal(await page.inputValue('#c-type'), 'other');
-  await page.selectOption('#c-type', 'kitchen');
+  assert.deepEqual(await formFields(page), { typeDa: 'Knivblok', itemType: 'kitchen', kategori: '', weightKg: 2, searchQuery: 'knife block', searchQueryDa: 'Knivblok' });
+  assert.equal(await page.inputValue('#c-type'), 'kitchen');
   await page.click('#btn-confirm');
   await page.locator('#l-title').waitFor();
   assert.doesNotMatch(await page.innerText('#app'), /Robotten er usikker/, 'sælgerens egen rettelse er ikke et usikkert gæt');
   const { calls, fetches } = await page.evaluate(() => flow);
-  for (const site of ['ebay', 'dba', 'guloggratis']) assert.ok(fetches.some(u => u.includes(site) && u.includes('Knivblok')), fetches.join('\n'));
+  assert.ok(fetches.some(u => u.includes('ebay') && /knife(%20|\+)block/.test(u)), fetches.join('\n'));
+  for (const site of ['dba', 'guloggratis']) assert.ok(fetches.some(u => u.includes(site) && u.includes('Knivblok')), fetches.join('\n'));
   const writing = calls.filter(c => !c.dims.length).at(-1).prompt;
-  assert.match(writing, /"type":"kitchen","product_da":"Knivblok"/);
+  assert.match(writing, /"type":"kitchen","name_en":"knife block","name_sv":"knivblock"/);
   assert.doesNotMatch(writing, /Træhylde|Hylder|enje/);
   const data = await page.evaluate(() => publishData('dba'));
   assert.deepEqual([data.productType, data.itemType, data.title, data.brand], ['Knivblok', 'kitchen', 'Knivblok', '']);
@@ -719,11 +719,52 @@ test('a corrected type also wins over a wrong model and survives reading the pho
   await page.fill('#c-name', 'Knivblok');
   assert.equal((await formFields(page)).typeDa, 'Knivblok');
   await page.fill('#c-model', '');
-  assert.equal(await page.inputValue('#c-query'), 'Knivblok');
+  assert.equal(await page.inputValue('#c-query'), 'knife block');
   await page.selectOption('#c-type', 'kitchen');
   await page.click('#btn-reanalyze');
   await page.waitForFunction(() => flow.calls.length === 2 && document.querySelector('#btn-confirm'));
-  assert.deepEqual(await formFields(page), { typeDa: 'Knivblok', itemType: 'kitchen', kategori: '', weightKg: 2, searchQuery: 'Knivblok', searchQueryDa: 'Knivblok' });
+  assert.deepEqual(await formFields(page), { typeDa: 'Knivblok', itemType: 'kitchen', kategori: '', weightKg: 2, searchQuery: 'knife block', searchQueryDa: 'Knivblok' });
+});
+
+test('short English answers become Danish item, group and search words without translation by the AI', async t => {
+  const page = await session(t, { answer: '**Item:** Wooden knife block.\nBrand: none\nModel: none\nColour: Brown\nMaterial: Wood\nAllowed: yes. Write no only for a real firearm' });
+  await page.locator('#file-camera').setInputFiles(await photo('short'));
+  await page.locator('.shot').waitFor();
+  assert.equal(await run(page), true);
+  assert.deepEqual(await formFields(page), { typeDa: 'knivblok', itemType: 'kitchen', kategori: '', weightKg: 2, searchQuery: 'knife block', searchQueryDa: 'knivblok' });
+  assert.deepEqual(await page.evaluate(() => [state.pendingIdent.maerke, state.pendingIdent.model, state.pendingIdent.observedColour, state.pendingIdent.data]), ['', '', 'brun', ['Farve: brun', 'Materiale: træ']]);
+  const read = await page.evaluate(() => ['Item: Flux capacitor\nModel: none\nAllowed: yes', 'Item: none\nAllowed: no', 'Item: gun', 'Item: handgun\nAllowed: yes', 'Item: glue gun', '{"product":"x"}']
+    .map(text => readShortAnswer(text)).map(r => r && [r.listing_allowed, r.product_da, r.name_unknown]));
+  assert.deepEqual(read, [[true, 'flux capacitor', true], [false, '', true], [false, 'gun', true], [false, 'handgun', true], [true, 'glue gun', true], null]);
+});
+
+test('short answers keep brand and model from the label, also when the item has no name', async t => {
+  for (const [item, title] of [['cordless drill', /Makita.*DHP482Z/], ['none', /Makita.*DHP482Z/]]) {
+    const page = await session(t, { answer: `Item: ${item}\nBrand: Makita\nModel: DHP482Z\nColour: teal\nMaterial: plastic\nAllowed: yes`, ocr: [asLabels('Makita', 'MODEL: DHP482Z')] });
+    await page.locator('#file-camera').setInputFiles(await photo('brand-' + item.slice(0, 4)));
+    await page.locator('.shot').waitFor();
+    if (await run(page)) await page.click('#btn-confirm');
+    await page.locator('#l-title').waitFor();
+    assert.match(await page.inputValue('#l-title'), title);
+    const ident = await page.evaluate(() => state.result.ident);
+    assert.deepEqual([ident.maerke, ident.model, ident.searchQuery], ['Makita', 'DHP482Z', 'Makita DHP482Z']);
+  }
+});
+
+test('on a small phone known items get English and Swedish texts without the AI', async t => {
+  const page = await session(t, { answer: 'Item: kick scooter\nBrand: none\nModel: none\nColour: dark blue\nMaterial: metal\nAllowed: yes', settings: { platforms: { ebay: true, dba: true, gul: true, tradera: true } } });
+  await page.evaluate(() => { window.__LOCALAI_MOCK.status = async () => ({ downloaded: true, loaded: true, backend: 'cpu', totalRam: 5600000000 }); local.status = { downloaded: true, totalRam: 5600000000 }; });
+  await page.locator('#file-camera').setInputFiles(await photo('fixed'));
+  await page.locator('.shot').waitFor();
+  await run(page);
+  await page.click('#btn-confirm');
+  await page.locator('#l-title').waitFor();
+  const read = await page.evaluate(() => ({ asked: flow.calls.length, ebay: state.result.listings.ebay, tradera: state.result.listings.tradera,
+    other: [['defekt løbehjul'], ['løbehjul', 'mangler hjul'], ['løbehjul', '', 'blå med ridser']].map(([typeDa, notes = '', observedColour = '']) => fixedListing({ typeDa, vare: typeDa, data: [], observedColour }, { notes }, 'en')) }));
+  assert.equal(read.asked, 1, 'kun billedet spørger AI');
+  assert.deepEqual([read.ebay.titel, read.tradera.titel], ['Kick scooter, dark blue', 'Sparkcykel, mörkblå']);
+  assert.match(read.tradera.beskrivelse, /^Sparkcykel\.\nFärg: mörkblå\n/);
+  assert.deepEqual(read.other, [null, null, null], 'fejl og noter må ikke forsvinde');
 });
 
 test('a concrete product name wins over a vague type', async t => {

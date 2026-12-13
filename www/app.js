@@ -1274,17 +1274,20 @@ function applyTypeEdit(ident) {
   // Sidste led bestemmer varen på dansk: "sort kontorstol" er stadig en stol, "bordlampe" er ikke et bord.
   const words = (s) => s.toLocaleLowerCase('da-DK').match(/[\p{L}\p{N}]{3,}/gu) || [];
   const head = words(guess.typeDa || '').at(-1);
+  const known = window.ItemNames.find(type);
   const same = !!head && words(type).some((w) => w.endsWith(head) || head.endsWith(w));
   ident.typeDa = same && ident.model ? guess.typeDa : type;
   if (!same || !ident.model) ident.product = type;
   ident.kategori = same && !ident.itemTypeEdited ? guess.kategori : '';
   if (!ident.itemTypeEdited) {
-    ident.itemType = same ? guess.itemType : Market.isChair({ vare: type }) ? 'furniture' : 'other';
+    ident.itemType = same ? guess.itemType : known?.type || (Market.isChair({ vare: type }) ? 'furniture' : 'other');
     ident.weightKg = same ? guess.weightKg : TYPE_WEIGHT[ident.itemType];
   }
   if (ident.model) return;
-  const query = [ident.maerke, type].filter(Boolean).join(' ');
-  for (const key of ['searchQuery', 'searchQueryDa']) if (!ident.customSearch?.[key]) ident[key] = query;
+  // eBay søger på engelsk, når varen står i navnelisten. Ellers bruges sælgerens eget ord.
+  for (const [key, name] of [['searchQuery', known?.en || type], ['searchQueryDa', type]]) {
+    if (!ident.customSearch?.[key]) ident[key] = [ident.maerke, name].filter(Boolean).join(' ');
+  }
 }
 
 function setItemType(ident, itemType) {
@@ -1732,6 +1735,30 @@ async function overviewPair(images) {
   } catch { return images.slice(0, 1); }
 }
 
+const MATERIAL_DA = {
+  wood: 'træ', wooden: 'træ', metal: 'metal', steel: 'stål', 'stainless steel': 'rustfrit stål', aluminium: 'aluminium', aluminum: 'aluminium',
+  plastic: 'plast', ceramic: 'keramik', porcelain: 'porcelæn', glass: 'glas', leather: 'læder', fabric: 'stof', textile: 'stof', cotton: 'bomuld',
+  wool: 'uld', denim: 'denim', rubber: 'gummi', paper: 'papir', cardboard: 'pap', stone: 'sten', marble: 'marmor',
+};
+// Læser svaret på den korte opgave ("Item: knife block"). Navnet slås op, så modellen ikke selv skal oversætte.
+function readShortAnswer(text) {
+  const line = (key) => cleanVal((String(text).match(new RegExp('^[\\s*-]*' + key + '[\\s*]*:[\\s*]*(.*)$', 'im'))?.[1] || '').replace(/[\s*.]+$/, ''));
+  const name = line('Item').toLowerCase();
+  const blocked = /^no\b/i.test(line('Allowed'));
+  const known = window.ItemNames.find(name);
+  const brand = line('Brand');
+  const model = line('Model');
+  if (!name && !model && !blocked) return null;
+  return {
+    listing_allowed: !blocked && window.SaleGuard.check({ item_type: name, product: name }).allowed,
+    safety_category: 'none', item_type: known?.type || 'other', brand, model,
+    product: known?.en || name, product_da: known?.da || name, product_type_da: known?.da || name,
+    search_en: [brand, model || known?.en || name].filter(Boolean).join(' '),
+    attributes: { colour: line('Colou?r'), material: MATERIAL_DA[line('Material').toLowerCase()] || '' },
+    name_unknown: !known,
+  };
+}
+
 async function identifyLocal(images, ocr, id) {
   const P = window.LocalPrompts;
   // Den lokale model bliver meget langsom med mange billeder (målt: 1 billede ≈ 1–5 min på en svag CPU, 2+ billeder > 10 min).
@@ -1742,18 +1769,16 @@ async function identifyLocal(images, ocr, id) {
   images = compact ? await overviewPair(views) : views;
   if (id !== runId) return;
   extra.paired = compact && views.length > 1 && images[0] !== views[0];
-  const ask1 = () => localAsk({ system: P.IDENTIFY_SYSTEM, images, prompt: P.identifyPrompt({ stand: state.stand, notes: state.notes, ...extra, short: compact }), maxTokens: compact ? 360 : 900, temperature: 0.1 });
+  const parse = (answer) => { const short = readShortAnswer(answer); if (short) return short; try { return extractJson(answer); } catch (e) { return salvageJson(answer); } };
+  const ask1 = () => localAsk({ system: compact ? P.SHORT_SYSTEM : P.IDENTIFY_SYSTEM, images, prompt: P.identifyPrompt({ stand: state.stand, notes: state.notes, ...extra, short: compact }), maxTokens: compact ? 100 : 900, temperature: 0.1 });
   const started = Date.now();
   const hasItem = j => [j?.product, j?.product_da, j?.product_type_da, j?.model].some(v => typeof v === 'string' && cleanVal(v));
-  let text = await ask1();
-  let j;
-  try { j = extractJson(text); } catch (e) { j = salvageJson(text); }
+  let j = parse(await ask1());
   let safety = window.SaleGuard.check(j);
   if (!safety.allowed) throw new ApiError('restricted', safety.message);
   if (!hasItem(j) && !compact && id === runId && Date.now() - started < 15000) {
     logError('identify-retry', new Error('Ingen genkendelig vare i første svar.'));
-    text = await localAsk({ system: P.IDENTIFY_SYSTEM, images: images.slice(0, 1), prompt: P.identifyPrompt({ stand: state.stand, notes: state.notes, short: true, ocrText: extra.ocrText.slice(0, 500) }), maxTokens: 360, temperature: 0.1 });
-    try { j = extractJson(text); } catch (e) { j = salvageJson(text); }
+    j = parse(await localAsk({ system: P.SHORT_SYSTEM, images: images.slice(0, 1), prompt: P.identifyPrompt({ stand: state.stand, notes: state.notes, short: true, ocrText: extra.ocrText.slice(0, 500) }), maxTokens: 100, temperature: 0.1 }));
   }
   safety = window.SaleGuard.check(j);
   if (!safety.allowed) throw new ApiError('restricted', safety.message);
@@ -1814,6 +1839,7 @@ function normalizeIdent(j, product) {
     vare,
     product: product || model,
     itemType,
+    nameUnknown: !!j.name_unknown,
     listingAllowed: j.listing_allowed !== false,
     safetyCategory: String(j.safety_category || 'none'),
     // Uden mærke og model er navnet selve varen. Små modeller skriver ofte kun "møbel" eller "keramik" som type.
@@ -1914,6 +1940,7 @@ function applyLabelEvidence(ident, ocr) {
 
 function clarificationText(ident) {
   const hints = [];
+  if (ident.nameUnknown && !ident.titleEdited) hints.push('Jeg kender ikke det danske navn på varen. Skriv det i feltet Varen.');
   if (ident.ocrIncomplete) hints.push('Tekstlæseren kunne ikke gennemgå alle billeder. Tjek mærkaten, eller prøv igen.');
   if (ident.ocrUnavailable && ident.model) {
     hints.push('Tekstlæseren kunne ikke læse billedet. Tjek modelnummeret mod typeskiltet eller tag et skarpere nærfoto.');
@@ -2037,19 +2064,50 @@ function finishListing(raw, lang, stand, shipping) {
   return { titel, beskrivelse: lines.join('\n') };
 }
 
+const COLOUR_SV = { sort: 'svart', hvid: 'vit', rød: 'röd', grøn: 'grön', lyserød: 'rosa', lilla: 'lila', sølv: 'silver', marineblå: 'marinblå', grå: 'grå', blå: 'blå', gul: 'gul', brun: 'brun', beige: 'beige', orange: 'orange', guld: 'guld' };
+function colourIn(lang, danish) {
+  const parts = danish.split(' og ').map((c) => {
+    if (lang === 'en') return Object.keys(COLOUR_DA).find((k) => COLOUR_DA[k] === c);
+    const [, shade, base] = c.match(/^(mørke|lyse)?(.+)$/) || [];
+    return c in COLOUR_SV ? COLOUR_SV[c] : COLOUR_SV[base] && { mørke: 'mörk', lyse: 'ljus' }[shade] + COLOUR_SV[base];
+  });
+  return parts.every(Boolean) ? parts.join(lang === 'en' ? ' and ' : ' och ') : '';
+}
+// Navnet skal passe helt. Ellers kunne "defekt boremaskine" miste ordet defekt.
+function fixedName(ident) {
+  const known = window.ItemNames.find(ident.typeDa || ident.vare);
+  return known && known.da.toLowerCase() === String(ident.typeDa || ident.vare).trim().toLowerCase() ? known : null;
+}
+// Den lille model blander dansk ind i engelske og svenske tekster. Kendes navnet, og er der kun mærke,
+// model og farve at fortælle, skrives teksten direkte. Alt andet skal stadig oversættes af modellen.
+function fixedListing(ident, draft, lang) {
+  const known = fixedName(ident);
+  if (!lightPhone() || !known || listingNotes(ident, draft) || groundedFacts(ident).some((f) => !f.startsWith('Farve på billederne: '))) return null;
+  const name = known[lang].charAt(0).toUpperCase() + known[lang].slice(1);
+  const colour = ident.observedColour ? colourIn(lang, ident.observedColour) : '';
+  if (ident.observedColour && !colour) return null; // fx "blå med ridser" må ikke forsvinde
+  const word = lang === 'en' ? { brand: 'Brand', colour: 'Color' } : { brand: 'Märke', colour: 'Färg' };
+  const identity = [ident.maerke, ident.model].filter(Boolean).join(' ');
+  return {
+    title: [identity, identity ? known[lang] : name].filter(Boolean).join(' ') + (colour ? ', ' + colour : ''),
+    description: [name + '.', ident.maerke && `${word.brand}: ${ident.maerke}`, ident.model && `${lang === 'en' ? 'Model' : 'Modell'}: ${ident.model}`, colour && `${word.colour}: ${colour}`].filter(Boolean).join('\n'),
+  };
+}
+
 async function writeListingsLocal(ident, draft = state, seen = []) {
   const P = window.LocalPrompts;
   const drafts = danishDrafts(ident, draft);
   const langs = platformLangs();
   if (!langs.length) return drafts;
   try {
-    const item = { type: ident.itemType, product_da: ident.typeDa || ident.vare, brand: ident.maerke, model: ident.model, category: ident.kategori, facts: window.SaleGuard.cleanFacts(groundedFacts(ident), ident.itemType) };
-    const text = await localAsk({
+    const known = fixedName(ident);
+    const item = { type: ident.itemType, ...(known ? { name_en: known.en, name_sv: known.sv } : { product_da: ident.typeDa || ident.vare }), brand: ident.maerke, model: ident.model, category: ident.kategori, facts: window.SaleGuard.cleanFacts(groundedFacts(ident), ident.itemType) };
+    const fixed = Object.fromEntries(langs.map((l) => [l, fixedListing(ident, draft, l)]));
+    const j = langs.every((l) => fixed[l]) ? fixed : extractJson(await localAsk({
       system: P.LISTING_SYSTEM,
       prompt: P.listingPrompt({ item, notes: listingNotes(ident, draft), langs, seen }),
       maxTokens: 1200, temperature: 0.3,
-    });
-    const j = extractJson(text);
+    }));
     const stand = draft.stand || ({ ny: 'Ny', 'som ny': 'Som ny', brugt: 'Brugt, god stand', slidt: 'Brugt, slidt', defekt: 'Defekt eller til reservedele' })[ident.stand_gaet] || '';
     const out = {};
     const map = { ebay: 'en', tradera: 'sv' };
@@ -2159,7 +2217,7 @@ function reviewIdentification(ident) {
 // Skal brugeren se varen, før appen går videre? Aldrig et modelnummer, der ikke står på mærkaten, uden at spørge.
 function needsCheck(ident) {
   if (settings.confirmFirst || ident.ocrIncomplete) return true;
-  if (!ident.model || ident.brandSuggestion) return true;
+  if (!ident.model || ident.brandSuggestion || ident.nameUnknown) return true;
   if (ident.maerke && !['label', 'user'].includes(ident.fieldSource?.brand)) return true;
   if (ident.brandConflict || ident.modelUnverified || ident.lowResolutionLabel || ident.detailConflicts?.length || (ident.suggestedSize && !ident.details?.size)) return true;
   if (ident.itemType === 'vehicle') return true;
