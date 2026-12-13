@@ -1250,6 +1250,8 @@ function applyTypeEdit(ident) {
   if (!ident.titleEdited) return;
   const type = replaceQueryTerm(replaceQueryTerm(ident.vare, ident.model, ''), ident.maerke, '').replace(/^[\s,;:/-]+|[\s,;:/-]+$/g, '');
   if (!type) return;
+  ident.sikkerhed = 0; // gjaldt AI'ens gæt, ikke sælgerens eget svar
+  ident.usikkerhed = clarificationText(ident);
   const guess = ident.typeGuess ||= { typeDa: ident.typeDa, itemType: ident.itemType, kategori: ident.kategori, weightKg: ident.weightKg };
   // Sidste led bestemmer varen på dansk: "sort kontorstol" er stadig en stol, "bordlampe" er ikke et bord.
   const words = (s) => s.toLocaleLowerCase('da-DK').match(/[\p{L}\p{N}]{3,}/gu) || [];

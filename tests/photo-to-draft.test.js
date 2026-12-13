@@ -699,6 +699,7 @@ test('a corrected item type replaces the old type in search, texts and categorie
   await page.selectOption('#c-type', 'kitchen');
   await page.click('#btn-confirm');
   await page.locator('#l-title').waitFor();
+  assert.doesNotMatch(await page.innerText('#app'), /Robotten er usikker/, 'sælgerens egen rettelse er ikke et usikkert gæt');
   const { calls, fetches } = await page.evaluate(() => flow);
   assert.ok(fetches.some(u => u.includes('ebay') && u.includes('knife%20block')), fetches.join('\n'));
   assert.ok(fetches.some(u => u.includes('dba') && u.includes('Knivblok')), fetches.join('\n'));
