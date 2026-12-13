@@ -19,7 +19,7 @@
     window.__saRunning = true;
     const S = window.__saState = window.__saState || { done: {}, log: [] };
     const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
-    S.observer?.disconnect();
+    S.stopWatching?.();
     S.observer = null;
 
     async function waitFor(fn, ms) {
@@ -65,6 +65,13 @@
       return inputs.length === 1 ? inputs[0] : null;
     }
     async function addPhotos(input) {
+      if (S.manualRetry && S.photosSent && !input?.files?.length && !photoCount() &&
+          !deepAll(previewSelector).some(img => !img.complete) && !document.querySelector('[aria-busy=true],progress') &&
+          window.confirm('Siden viser ingen fotos endnu. Har du tjekket, at overførslen er stoppet, og vil du sende billederne igen?')) {
+        S.photosSent = false;
+        S.done.img = false;
+      }
+      S.manualRetry = false;
       if (S.done.img || S.photosSent || !canEdit()) return;
       if (!input || input !== imageField()) return;
       if (input?.files?.length || photoCount()) {
@@ -192,8 +199,9 @@
         }
       }
     }
+    const previewSelector = '[data-testid="image-preview"] img,[data-testid="photo-preview"] img,.image-preview img,.photo-preview img,[data-uploaded="true"] img';
     function photoCount() {
-      const previews = deepAll('[data-testid="image-preview"] img,[data-testid="photo-preview"] img,.image-preview img,.photo-preview img,[data-uploaded="true"] img');
+      const previews = deepAll(previewSelector);
       return previews.filter(img => visible(img) && img.complete && img.naturalWidth > 0).length;
     }
     function missingFields() {
@@ -220,7 +228,7 @@
       const missing = missingFields();
       const count = photoCount();
       if (count) mark('img', S.photosSent && count === d.images.length, count + ' af ' + d.images.length + ' fotos vises');
-      else if (!S.done.img) mark('img', false, 'Kontrollér billederne på siden');
+      else mark('img', false, S.photosSent ? 'Ingen fotos bekræftet endnu. Tjek siden, før du prøver igen.' : 'Kontrollér billederne på siden');
       if (missing.length) mark('required', false, missing.join(', '));
       else S.log = S.log.filter(item => item.key !== 'required');
       const step = stepButton(/^(?:gå til forhåndsvisning|forhåndsvis annonce|preview listing|förhandsgranska|fortsæt til gennemgang|review listing)$/);
@@ -270,6 +278,8 @@
       const stop = () => {
         clearTimeout(debounce);
         observer.disconnect();
+        for (const event of ['load', 'error', 'input', 'change']) document.removeEventListener(event, onField, true);
+        window.removeEventListener('pagehide', stop);
         if (S.observer === observer) S.observer = null;
       };
       const observer = new MutationObserver(records => {
@@ -277,6 +287,13 @@
         if (!canEdit()) { stop(); resumeAfterDialog(); return; }
         const selector = 'input,textarea,select,option,[contenteditable=true],w-textfield,w-textarea,w-radio,button[type=button],img';
         if (!records.some(r => [...r.addedNodes].some(n => n.nodeType === 1 && (n.matches(selector) || n.querySelector(selector))))) return;
+        schedule();
+      });
+      function onField(e) {
+        if (e.target?.matches?.(previewSelector) || (e.isTrusted && e.target?.matches?.('[required],[aria-required=true]'))) schedule();
+      }
+      function schedule() {
+        if (location.pathname !== route || passes >= 8) { stop(); return; }
         clearTimeout(debounce);
         debounce = setTimeout(() => {
           if (S.observer !== observer || !canEdit() || location.pathname !== route || window.__saRunning) return;
@@ -284,7 +301,9 @@
           if (!S.photosSent && imageField()) addPhotos(imageField()).then(review);
           else review();
         }, 400);
-      });
+      }
+      S.stopWatching = stop;
+      for (const event of ['load', 'error', 'input', 'change']) document.addEventListener(event, onField, true);
       S.observer = observer;
       observer.observe(document.body, { childList: true, subtree: true });
       window.addEventListener('pagehide', stop, { once: true });
@@ -516,7 +535,11 @@
       if (!S.done.img) { await addPhotos(file); if (file) await sleep(2500); }
       // Tradera viser "Bliv ved" efter billederne. Det er ikke udgiv – bare næste trin.
       const more = await waitFor(() => document.getElementById('shortDescription') || stepButton(/^(?:bliv ved|fortsätt|continue to details)$/), 30000);
-      if (more && more.tagName === 'BUTTON' && S.photosSent && canEdit()) { more.click(); }
+      if (more && more.tagName === 'BUTTON') {
+        const ready = await waitFor(() => S.photosSent && photoCount() === d.images.length && d.images.length > 0, 10000);
+        if (!ready || !canEdit() || !visible(more) || stepButton(/^(?:bliv ved|fortsätt|continue to details)$/) !== more) return;
+        more.click();
+      }
       const title = await waitFor(() => document.getElementById('shortDescription'), 45000);
       if (!title) return banner('Formularen blev ikke fundet. Udfyld resten selv.');
       await sleep(1500); // lad Traderas egen AI udfylde først, så vi overskriver bagefter

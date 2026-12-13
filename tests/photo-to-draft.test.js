@@ -61,6 +61,7 @@ async function session(t, options) {
   await page.addInitScript(custom => {
     localStorage.setItem('sr.onboarded', 'true');
     localStorage.setItem('sr.marketsSeen', 'true');
+    localStorage.setItem('sr.marketsGuide', 'true');
     if (!localStorage.getItem('sr.settings')) localStorage.setItem('sr.settings', JSON.stringify({
       provider: 'local', platforms: { ebay: false, dba: true, gul: false, tradera: false }, ...custom,
     }));
@@ -653,6 +654,68 @@ test('toilet photo flow uses only complete matching fixtures for a price suggest
   assert.ok(!links.some(link => /\/itm\/(333|444)/.test(link)), JSON.stringify(links));
 });
 
+test('6 GB or less uses a single image, keeps OCR on both and accepts a Danish-only product', async t => {
+  const page = await session(t, { ident: { product_type_da: 'Køkkenholder', item_type: 'kitchen' }, ocr: [asLabels('enje')] });
+  await page.locator('#file-gallery').setInputFiles([await photo('first'), await photo('second')]);
+  await page.waitForFunction(() => state.photos.length === 2);
+  await page.evaluate(() => {
+    const mock = window.__LOCALAI_MOCK;
+    mock.status = async () => ({ downloaded: true, loaded: false, totalRam: 5600000000 });
+    mock.load = async args => { window.loadArgs = args; return { backend: 'cpu' }; };
+  });
+  assert.equal(await run(page), true);
+  assert.equal(await page.inputValue('#c-name'), 'Køkkenholder');
+  assert.equal(await page.evaluate(() => flow.calls[0].prompt.includes('enje')), false);
+  assert.equal(await page.evaluate(() => flow.calls[0].dims[0].h), 768);
+  assert.equal(await page.evaluate(() => Ocr.verify({ maerke: 'enje' }, { lines: [{ text: 'enje' }] }).fieldSource.brand), 'ai');
+  await page.fill('#c-name', 'Knivblok');
+  assert.equal(await page.inputValue('#c-query-da'), 'Knivblok');
+  assert.deepEqual(await page.evaluate(() => [loadArgs.compact, flow.reads[0].length, flow.calls.length,
+    flow.calls[0].dims.length, flow.calls[0].prompt.length < 1900, lightPhone({ totalRam: 6 * 1024 ** 3 }),
+    lightPhone({ totalRam: 7.5e9 })]), [true, 2, 1, 1, true, true, false]);
+});
+
+for (const stage of ['load', 'generate']) test('bounded ' + stage + ' keeps the draft and allows manual continuation', async t => {
+  const page = await session(t, { ident: words.chair });
+  await page.locator('#file-camera').setInputFiles(await photo('slow'));
+  await page.locator('.shot').waitFor();
+  await page.evaluate(stage => {
+    const mock = window.__LOCALAI_MOCK;
+    mock.status = async () => ({ downloaded: true, loaded: stage !== 'load' });
+    mock[stage] = args => { window.job = args.requestId; return new Promise(() => {}); };
+    mock.cancelAnalysis = async args => { window.stopped = args.requestId; };
+    const timer = window.setTimeout;
+    window.setTimeout = (cb, ms, ...args) => timer(cb, [90000, 120000].includes(ms) ? 80 : ms, ...args);
+  }, stage);
+  await page.click('#btn-run');
+  await page.waitForSelector('#manual-item', { timeout: 5000 });
+  assert.ok(await page.evaluate(() => job && stopped === job && !running && state.photos.length === 1));
+  await page.fill('#manual-item', 'Køkkenholder');
+  await page.click('#btn-manual-item');
+  await page.click('#btn-confirm');
+  await page.waitForSelector('#l-title', { timeout: 7000 });
+  assert.equal(await page.inputValue('#l-title'), 'Køkkenholder');
+  assert.equal(await page.evaluate(() => state.result.thumbs.length), 1);
+});
+
+test('Stop cancels active native work and discards late results', async t => {
+  const page = await session(t, { ident: words.laptop });
+  await page.locator('#file-camera').setInputFiles(await photo('stop'));
+  await page.locator('.shot').waitFor();
+  await page.evaluate(() => {
+    window.__LOCALAI_MOCK.generate = args => new Promise(resolve => { window.finish = resolve; window.job = args.requestId; });
+    window.__LOCALAI_MOCK.cancelAnalysis = async args => { window.stopped = args.requestId; };
+  });
+  await page.click('#btn-run');
+  await page.waitForFunction(() => window.job);
+  assert.match(await page.innerText('#job-count'), /2 af 3 trin afsluttet · 67 %/);
+  assert.match(await page.innerText('#analysis-time'), /120 sek/);
+  await page.click('#btn-stop');
+  await page.evaluate(() => finish({ text: '{"product":"late"}' }));
+  assert.ok(await page.evaluate(() => stopped === job && !running && state.photos.length === 1 && !state.pendingIdent));
+  assert.equal(await page.locator('#btn-run').count(), 1);
+});
+
 test('DBA form checks two files and selected category, leaves ambiguous choices and login alone', async t => {
   const page = await browser.newPage();
   t.after(() => page.close());
@@ -757,10 +820,7 @@ for (const [site, path, currency, amount] of [
   assert.equal(await page.inputValue('[type=number]'), String(amount));
   assert.equal(await page.inputValue('[name=brand]'), data.brand);
   assert.equal(await page.inputValue('[name=model]'), data.model);
-  await page.evaluate(() => {
-    document.querySelector('[aria-label=Postnummer]').value = '6000';
-    document.querySelector('form').insertAdjacentHTML('beforeend', '<input name="colour">');
-  });
+  await page.fill('[aria-label=Postnummer]', '6000');
   await page.waitForFunction(() => window.__saState.done.review, null, { timeout: 2000 })
     .catch(async () => assert.fail(await page.innerText('#__sa_banner')));
   const field = page.locator('#title,#shortDescription');
