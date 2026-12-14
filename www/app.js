@@ -15,6 +15,7 @@ function h(tag, attrs, ...kids) {
     else if (k === 'svg') el.innerHTML = v; // kun statiske ikoner
     else if (k.startsWith('on')) el.addEventListener(k.slice(2), v);
     else if (k === 'value') el.value = v;
+    else if (k === 'href' && !/^https?:\/\//i.test(String(v).trim())) continue; // aldrig javascript:- eller andre links
     else if (v === true) el.setAttribute(k, '');
     else el.setAttribute(k, v);
   }
@@ -161,11 +162,16 @@ const state = {
   result: null,
   tab: 'ebay',
   pendingIdent: null,
+  photosFor: null,     // id på det resultat, som kladdens fotos hører til
   confirmOverrides: null,
   forceConfirm: false,
   photosDirty: false,
   steps: {},
 };
+// Kladdens fotos er ændret: de hører ikke længere til et tidligere resultat eller
+// en tidligere "Er det rigtigt?"-skærm (som ellers kunne komme tilbage med tilbage-knappen).
+// På tjek-skærmen bevares opslaget (photosDirty + "Læs billeder igen"); andre steder er det forældet.
+const draftPhotosChanged = () => { state.photosFor = null; if (screen !== 'confirm') state.pendingIdent = null; };
 
 /* =====================================================================
    Billeder
@@ -219,6 +225,7 @@ async function addFiles(fileList, { camera = false, rerun = false } = {}) {
         if (photos.length >= 4) { toast('Højst 4 billeder pr. vare.'); break; }
         photos.push({ dataUrl: drawScaled(bmp, 1024, 0.85),
           ocrUrl: drawScaled(bmp, 2560, 0.92), thumb: drawScaled(bmp, 160, 0.6) });
+        draftPhotosChanged();
         added = true;
       } finally {
         bmp.close?.();
@@ -256,7 +263,7 @@ async function restoreDraft(photos) {
     const stored = await window.DraftPictures?.read(draftKey);
     if (!stored || !Number.isSafeInteger(stored.revision) || !Array.isArray(stored.photos) || state.photos !== photos || stored.revision < draftRevision) return;
     draftRevision = stored.revision;
-    state.photos = stored.photos;
+    state.photos = stored.photos; // samme kladde i fuld opløsning - ikke en ny vare
     if (screen === 'home') render();
   } catch { /* Behold lavopløsningskopien, hvis IndexedDB ikke er klar. */ }
 }
@@ -611,6 +618,11 @@ function computeStats(comps, target) {
     const q1 = quantile(vals, 0.25), q3 = quantile(vals, 0.75), iqr = q3 - q1;
     const kept = vals.filter((v) => v >= q1 - 1.5 * iqr && v <= q3 + 1.5 * iqr);
     if (kept.length >= 3) vals = kept;
+  } else if (vals.length === 4) {
+    // For få priser til kvartiler: fjern kun det, der er mere end 3 gange fra midten.
+    const mid = quantile(vals, 0.5);
+    const kept = vals.filter((v) => v <= mid * 3 && v >= mid / 3);
+    if (kept.length >= 3) vals = kept;
   }
   const median = quantile(vals, 0.5);
   const mean = vals.reduce((s, v) => s + v, 0) / vals.length;
@@ -868,7 +880,8 @@ window.addEventListener('popstate', (e) => {
   let s = (e.state && e.state.s) || 'home';
   const wasWorking = screen === 'working';
   if (s === 'working' || (s === 'error' && !state.error) || (s === 'result' && !state.result) || (s === 'confirm' && !state.pendingIdent)) s = 'home';
-  // Tilbage under en kørsel afbryder den (ellers fortsætter den i baggrunden).
+  // Tilbage under en kørsel afbryder den, uanset hvor man lander (ellers fortsætter
+  // den i baggrunden med de gamle oplysninger, og "Find pris" virker ikke).
   if (wasWorking) {
     cancelLocalRequest();
     runId++;
@@ -982,7 +995,7 @@ function viewHome() {
     const shots = h('div', { class: 'shots' },
       state.photos.map((p, i) => h('div', { class: 'shot' },
         h('img', { src: p.thumb, alt: `Billede ${i + 1}` }),
-        h('button', { 'aria-label': `Fjern billede ${i + 1}`, onclick: () => { state.photos.splice(i, 1); saveDraft(); render(); } }, '×'))),
+        h('button', { 'aria-label': `Fjern billede ${i + 1}`, onclick: () => { state.photos.splice(i, 1); draftPhotosChanged(); saveDraft(); render(); } }, '×'))),
       state.photos.length < 4 ? h('button', { class: 'shot-add', onclick: () => $('#file-camera').click() }, h('span', {}, icon('plus'), h('br'), 'Tag flere')) : null);
     body.append(shots,
       h('div', { class: 'row' },
@@ -1213,6 +1226,9 @@ async function savedListingPhotos(id) {
 function showResult(result) {
   state.result = result;
   state.photosFor = result.id;
+  // Tjek-skærmen hører til den kørsel, der er færdig nu. Den må ikke kunne
+  // åbnes igen med tilbage-knappen sammen med en ny vares fotos.
+  state.pendingIdent = null;
   state.confirmOverrides = null;
   state.forceConfirm = false;
   state.photosDirty = false;
@@ -2597,7 +2613,7 @@ function viewError() {
           h('input', { id: 'manual-item', type: 'text', maxlength: 80, placeholder: 'Skriv et par ord om varen' }),
           h('button', { class: 'btn go', id: 'btn-manual-item', onclick: manualItem }, 'Fortsæt med mine billeder'),
           needsModel ? h('button', { class: 'btn quiet', onclick: () => runPipeline() }, 'Prøv AI igen') : null) : null,
-      restricted ? h('button', { class: 'btn go', onclick: () => { state.photos = []; saveDraft(); go('home'); } }, 'Tag billede af en anden vare') : needsModel
+      restricted ? h('button', { class: 'btn go', onclick: () => { state.photos = []; draftPhotosChanged(); saveDraft(); go('home'); } }, 'Tag billede af en anden vare') : needsModel
         ? h('button', { class: 'btn go', onclick: () => openModelScreen('home') }, 'Åbn AI-model')
         : needsSettings
           ? h('button', { class: 'btn go', onclick: () => go('settings') }, 'Åbn indstillinger')
@@ -2666,7 +2682,7 @@ function viewResult() {
   const r = state.result;
   const out = [
     topBar({
-      left: h('button', { class: 'icon-btn', id: 'btn-home', 'aria-label': 'Tilbage til forsiden', onclick: () => { state.photos = []; state.stand = ''; state.notes = ''; saveDraftForm(); saveDraft(); go('home'); } }, icon('back'), 'Ny vare'),
+      left: h('button', { class: 'icon-btn', id: 'btn-home', 'aria-label': 'Tilbage til forsiden', onclick: () => { state.photos = []; draftPhotosChanged(); state.stand = ''; state.notes = ''; saveDraftForm(); saveDraft(); go('home'); } }, icon('back'), 'Ny vare'),
       right: h('button', { class: 'icon-btn', 'aria-label': 'Indstillinger', onclick: () => go('settings') }, icon('gear')),
     }),
   ];
@@ -2917,7 +2933,9 @@ async function publish(sites) {
   if (!account.active || !r || publishing || !sites.length) return;
   const data = sites.map((pf) => ({ pf, site: window.Publishers.SITES[pf], d: publishData(pf) }));
   for (const { d } of data) {
-    const safety = window.SaleGuard.check({ ...r.ident, product: [r.name, d.title, d.description].join(' ') });
+    // Kun varens navn og overskrift: beskrivelser nævner ofte tilbehør ("medfølger pistol og lanse").
+    // AI'ens egen sikkerhedskategori (i r.ident) tjekkes stadig.
+    const safety = window.SaleGuard.check({ ...r.ident, product: [r.name, d.title].join(' ') });
     if (!safety.allowed) { toast(safety.message); return; }
   }
   // Feltvalidering før salgssiden åbnes: platformens egne krav til overskrift,
@@ -3048,13 +3066,16 @@ function mergePriceComparisons(result, manual, fetched) {
 // sammenligninger vises, og strategiknapperne kan anvende det nye prisleje.
 async function refreshPrices() {
   const r = state.result;
+  // Ikke samtidig med dyb søgning: den, der blev færdig sidst, ville ellers overskrive den anden.
+  if (r && deepSearching) { toast('Vent til den dybe søgning er færdig.'); return; }
   if (!r || refreshingPrices || running || !account.active) return;
   refreshingPrices = true;
   toast('Opdaterer priser…');
   try {
     const rs = await research(r.ident, false);
     if (state.result !== r) return;
-    // Manuelt tilføjede sammenligninger må ikke forsvinde ved opdatering.
+    // Manuelt tilføjede sammenligninger må ikke forsvinde ved opdatering (læses først nu,
+    // så også dem, brugeren tilføjede, mens der blev søgt, kommer med).
     const manual = (r.comps || []).filter((c) => c.manual);
     r.comps = mergePriceComparisons(r, manual, rs.comps);
     r.sources = rs.sources || null;
@@ -3079,8 +3100,10 @@ function addManualComp() {
   const r = state.result;
   if (!r) return;
   const title = String($('#mc-title')?.value || '').trim();
-  const price = Number(String($('#mc-price')?.value || '').replace(/\s/g, '').replace(',', '.'));
   const currency = $('#mc-currency')?.value || 'DKK';
+  // Danske tal: "1.299" er tusind tohundrede..., "1.299,50" har decimaler. USD/GBP skrives "12.50".
+  const raw = String($('#mc-price')?.value || '').replace(/\s|kr\.?|dkk|sek|nok|eur|usd|gbp|[€$£]/gi, '').replace(/,-$/, '');
+  const price = /^\d[\d.,]*$/.test(raw) ? window.Market.parseAmount(raw, currency === 'USD' || currency === 'GBP' ? currency : 'DKK') : NaN;
   const source = String($('#mc-source')?.value || '').trim() || 'Manuel';
   const url = String($('#mc-url')?.value || '').trim();
   if (!title) { toast('Skriv en titel på sammenligningen.'); return; }
@@ -3112,7 +3135,6 @@ async function deepSearch() {
   deepSearching = true;
   const btn = $('#btn-deep-search');
   if (btn) { btn.disabled = true; btn.textContent = 'Søger dybt…'; }
-  const manual = (r.comps || []).filter((c) => c.manual);
   const all = [];
   const sources = {};
   try {
@@ -3141,6 +3163,8 @@ async function deepSearch() {
       throw new ApiError('scrape', 'Ingen søgesider kunne læses. De seneste priser vises stadig.');
     }
     // Manuelt tilføjede sammenligninger bevares og går med gennem dubletfilteret.
+    // De læses først nu, så også dem, der blev tilføjet under søgningen, kommer med.
+    const manual = (r.comps || []).filter((c) => c.manual);
     r.comps = mergePriceComparisons(r, manual, all);
     r.sources = Object.keys(sources).length ? sources : null;
     r.deepQueries = queries;

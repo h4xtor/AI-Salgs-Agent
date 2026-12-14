@@ -120,6 +120,15 @@ function mockScript({ ident, listing, ebay, dba, mode, downloaded, ocr }) {
   ok(/af \d+ annoncer/.test(statsTxt), 'viser hvor mange annoncer prisen bygger på');
   ok(statsTxt.includes('Udbudspriser'), 'forklarer at priserne er fra aktive annoncer');
   ok(await t.page.locator('details.comps li').count() === 4, '4 sammenligninger i listen');
+  const linkGuard = await t.page.evaluate(() => [h('a', { href: 'javascript:alert(1)' }).hasAttribute('href'), h('a', { href: ' JavaScript:alert(1)' }).hasAttribute('href'), h('a', { href: 'https://www.dba.dk/x' }).getAttribute('href')]);
+  ok(JSON.stringify(linkGuard) === '[false,false,"https://www.dba.dk/x"]', 'links i appen kan kun pege på http(s)-sider: ' + JSON.stringify(linkGuard));
+  const fewStats = await t.page.evaluate(() => {
+    const c = (p) => ({ pris: p, valuta: 'DKK', stand: 'brugt' });
+    return [computeStats([200, 250, 300, 6340].map(c), 'brugt'), computeStats([200, 250, 300].map(c), 'brugt')];
+  });
+  ok(fewStats[0].max === 300 && fewStats[0].q3 <= 300 && fewStats[1].n === 3, 'med 4 priser trækker én ekstrem pris (6.340 kr.) ikke prislejet op: ' + JSON.stringify(fewStats[0]));
+  const factRules = await t.page.evaluate(() => ['Serienummer: ABC123', 'S/N A9988776', 'IMEI 356938035643809', 'Adgangskode på bagsiden', 'Lego Serie nr. 21', 'Passer til Mac mini', 'WD Black SN 850X'].map((f) => isPrivateFact(f)));
+  ok(JSON.stringify(factRules) === '[true,true,true,true,false,false,false]', 'annoncens fakta bruger samme regler for private numre som tekstlæseren: ' + JSON.stringify(factRules));
   ok(await t.page.locator('a:has-text("Søg selv på")').count() === 6, 'manuelle søge-links til alle seks sider (DBA, GulogGratis, eBay, Tradera, Vinted, Facebook)');
   ok((await t.page.getByRole('link', {name:'Søg selv på Vinted'}).getAttribute('href')).startsWith('https://www.vinted.dk/catalog?search_text='), 'Vinted åbnes kun via manuelt søgelink');
   ok((await t.page.getByRole('link', {name:'Søg selv på Facebook'}).getAttribute('href')).startsWith('https://www.facebook.com/marketplace/search/?query='), 'Facebook åbnes kun via manuelt søgelink');

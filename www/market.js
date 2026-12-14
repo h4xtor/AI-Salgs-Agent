@@ -30,7 +30,8 @@
       s = s.split(thou).join('').replace(dec, '.');
     } else if (lastComma >= 0) {
       const after = s.length - lastComma - 1;
-      s = after === 2 ? s.replace(',', '.') : s.split(',').join('');
+      // "12,50" og "1,5" er decimaler; "1,200" er tusinder
+      s = after === 1 || after === 2 ? s.replace(',', '.') : s.split(',').join('');
     } else if (lastDot >= 0) {
       const after = s.length - lastDot - 1;
       // "1.200 kr." er tusinder; "20.00" er decimaler
@@ -49,7 +50,7 @@
     const currency = detectCurrency(t);
     const value = parseNumber(m[0].trim());
     if (!(value > 0)) return null;
-    return { value, currency: currency || 'DKK' };
+    return { value, currency };
   }
 
   /* ---------- stand ---------- */
@@ -60,6 +61,21 @@
     return 'brugt';
   }
 
+  /* ---------- sikre links ---------- */
+  // Kun https-links til selve salgssiden. Alt andet (javascript:, fremmede værter)
+  // afvises, så et skrabet kort aldrig kan køre kode i appen. Søgeparametre fjernes.
+  function safeListingUrl(href, base, hostRe) {
+    try {
+      const u = new URL(String(href || '').trim(), base);
+      if (u.protocol !== 'https:' || !hostRe.test(u.hostname)) return '';
+      return u.origin + u.pathname;
+    } catch (e) {
+      return '';
+    }
+  }
+  const EBAY_HOST = /(^|\.)ebay\.(?:com|de|co\.uk|dk|fr|it|es|nl|at|ch|ie|ca|com\.au|se|pl|be)$/i;
+  const DBA_HOST = /(^|\.)dba\.dk$/i;
+  const GUL_HOST = /(^|\.)guloggratis\.dk$/i;
   function advertisedCondition(text) {
     const title = fold(text);
     if (/\b(?:som ny|like new|wie neu)\b/.test(title)) return 'som ny';
@@ -89,8 +105,8 @@
       const price = parsePrice(priceEl.textContent);
       if (!price || /\b(?:\d+\s+(?:bids?|gebote?)|place bid|auction)\b/i.test(c.textContent)) continue;
       const subEl = c.querySelector('.s-card__subtitle, .SECONDARY_INFO');
-      let url = href.replace(/\?.*$/, '');
-      if (url.startsWith('/')) url = (base || 'https://www.ebay.com') + url;
+      const url = safeListingUrl(href, base || 'https://www.ebay.com', EBAY_HOST);
+      if (!url) continue;
       out.push({ kilde: 'eBay', titel, pris: price.value, valuta: price.currency, url, stand: conditionFromText(subEl ? subEl.textContent : ''), listedCondition: subEl?.textContent.trim() ? advertisedCondition(subEl.textContent) : '', type: 'udbudt' });
     }
     return out;
@@ -108,10 +124,10 @@
       if (!priceLeaf) continue;
       const price = parsePrice(priceLeaf.textContent);
       if (!price) continue;
-      let url = a.getAttribute('href') || '';
-      if (url.startsWith('/')) url = 'https://www.dba.dk' + url;
+      const url = safeListingUrl(a.getAttribute('href'), 'https://www.dba.dk', DBA_HOST);
+      if (!url) continue;
       const titel = h.textContent.replace(/\s+/g, ' ').trim();
-      out.push({ kilde: 'DBA', titel, pris: price.value, valuta: 'DKK', url: url.replace(/\?.*$/, ''), stand: conditionFromText(titel), listedCondition: advertisedCondition(titel), type: 'udbudt' });
+      out.push({ kilde: 'DBA', titel, pris: price.value, valuta: 'DKK', url, stand: conditionFromText(titel), listedCondition: advertisedCondition(titel), type: 'udbudt' });
     }
     return out;
   }
@@ -197,6 +213,18 @@
   }
   const modelVariants = (model) => modelPatterns(model).map(String);
 
+  // "Skuffer til Pax garderobe", "Ear pads for WH-1000XM4": tilbehør TIL varen, ikke varen selv.
+  // Kun de sidste ord lige før varen tæller. Salgstekst ("til salg", "for sale", "klar til brug",
+  // "til god pris", "for 2024", "perfect for travel") er ikke tilbehør. "Perfect for Sony …" er stadig
+  // tilbehør, fordi ordet efter "for" står lige foran varen.
+  const SALES_TALK = / (?:til salg|for sale|til brug|til afhentning|til (?:god|fast|billig|rimelig|halv) pris|for (?:19|20)\d\d|(?:perfect|perfekt|great|ideal|ideel|good|super) (?:for|til) [a-zæøå0-9]+(?= [a-zæøå0-9]))(?= )/g;
+  const ACCESSORY_WORDS = new Set(['til', 'for', 'fits', 'passer', 'compatible', 'kompatibel', 'kompatible']);
+  const flat = (s) => ' ' + String(s).toLowerCase().replace(/[^a-z0-9æøåäö]+/g, ' ') + ' ';
+  function accessoryBefore(prefix) {
+    const t = flat(prefix).replace(SALES_TALK, ' ');
+    return t.trim().split(' ').filter(Boolean).slice(-3).some((w) => ACCESSORY_WORDS.has(w));
+  }
+
   const FIXED_TOILET = /\b(?:toilet(?:tet)?|wc(?:-skål|skål)?)\b/i;
   const PORTABLE_TOILET = /camping|portable|kemisk|chemical|kompost|compost/i;
   const TOILET_PART = /\b(?:toiletsæde\w*|toiletbræt\w*|toiletlåg\w*|sæde\w*|cisterne\w*|skylleknap\w*|trykplade\w*|ventil\w*|pakning\w*|reservedel\w*|seat\w*|lid\w*|cistern\w*|tank\w*|valve\w*|flush button\w*|spare parts?)\b/i;
@@ -237,6 +265,7 @@
       return pats.some((re) => {
         const match = re.exec(t);
         if (!match) return false;
+        if (accessoryBefore(t.slice(0, match.index))) return false;
         const suffix = t.slice(match.index + match[0].length);
         return !differentVariant.test(suffix) && !(chair && chairVariant.test(suffix));
       });
@@ -268,7 +297,7 @@
       const hits = words.filter((w) => t.includes(w)).length;
       // "Skuffer til Pax garderobe", "cover for iPhone": tilbehør TIL varen, ikke varen selv.
       const first = Math.min(...words.map((w) => t.indexOf(w)).filter((i) => i >= 0));
-      if (isFinite(first) && / (til|for|fits|passer|compatible|kompatibel) /.test(t.slice(0, first + 1)) && !words.some((w) => / (til|for) /.test(' ' + w + ' '))) return false;
+      if (isFinite(first) && accessoryBefore(t.slice(0, first)) && !words.some((w) => / (til|for) /.test(' ' + w + ' '))) return false;
       // Søgesiden har allerede sorteret efter relevans; her fjernes kun det, der tydeligt er noget andet.
       return words.length <= 2 ? hits >= 1 : hits / words.length >= 0.5;
     };
@@ -317,6 +346,7 @@
     const matchers = { ebay: makeMatcher(ident, 'en'), dba: makeMatcher(ident, 'da'), gul: makeMatcher(ident, 'da') };
     const sources = {};
     const all = [];
+    const queries = { ebay: query, dba: queryDa, gul: queryDa };
     const jobs = [
       ['ebay', urls.ebay, (h) => parseEbay(h)],
       ['dba', urls.dba, (h) => parseDba(h)],
@@ -364,7 +394,8 @@
     const cross = new Map();
     return all.filter((c) => {
       const gulKey = c.kilde === 'GulogGratis' && !c.manual ? comparableKey(c.url) : '';
-      const k = gulKey || c.url || c.titel + c.pris;
+      // Manuelle rækker har eget id: to ens indtastninger er to observationer.
+      const k = gulKey || c.url || (c.manual && c.id) || c.titel + c.pris;
       if (seen.has(k)) return false;
       seen.add(k);
       const ck = norm(c.titel) + '|' + c.pris + '|' + c.valuta;
@@ -418,7 +449,7 @@
     return { pool: selected, reason: '', count: selected.length };
   }
 
-  const api = { isChair, chairQuery, pricePool, parsePrice, parseEbay, parseDba, parseGul, conditionFromText, makeMatcher, modelVariants, searchUrls, looksBlocked, research, dedupComps };
+  const api = { isChair, chairQuery, pricePool, parsePrice, parseAmount: parseNumber, parseEbay, parseDba, parseGul, conditionFromText, makeMatcher, modelVariants, searchUrls, looksBlocked, research, dedupComps };
   if (typeof module !== 'undefined' && module.exports) module.exports = api;
   else root.Market = api;
 })(typeof window !== 'undefined' ? window : globalThis);
