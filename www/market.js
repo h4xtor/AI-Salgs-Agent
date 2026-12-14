@@ -275,9 +275,10 @@
       .filter((w) => (w.length >= 3 || /\d/.test(w)) && !GENERIC.has(w) && !DESCRIPTOR.test(w));
     if (!words.length) return () => false;
     const digitWords = words.filter((w) => /\d/.test(w));
-    // Mærket tæller ikke som et træf: "IKEA kontorstol" må ikke passe på "IKEA Billy reol".
-    const content = words.filter((w) => !brand.includes(w));
-    const need = content.length ? content : words;
+    // Mærket alene er ikke nok: "SmartThings hub" må ikke prissættes efter en SmartThings-sensor.
+    const stem = (w) => (w.length >= 5 ? w.replace(/(?:er|s|e)$/, '') : w);
+    const typeWords = brandName ? [...new Set([base, ident.typeDa, ident.product].join(' ').toLowerCase().split(/[^a-z0-9æøåäö]+/)
+      .filter((w) => w.length >= 3 && !brandName.includes(fold(w)) && !GENERIC.has(w) && !DESCRIPTOR.test(w)).map(stem))] : [];
     const model = fold(ident.model).trim();
     const shortModel = /^[a-z0-9]$/.test(model) ? model : '';
     const productWords = shortModel ? (fold([base, ident.product, ident.vare, ident.typeDa].filter(Boolean).join(' ')).match(/[a-z]+/g) || [])
@@ -292,12 +293,13 @@
       }
       // Mærket skal med, hvis vi kender det; ellers skal de fleste ord passe.
       if (!matchesBrand(fold(title)) || (chair && !fullChair(fold(title), ident.details?.size || ident.size))) return false;
-      const hits = need.filter((w) => t.includes(w)).length;
+      if (typeWords.length && !typeWords.some((w) => t.includes(w))) return false;
+      const hits = words.filter((w) => t.includes(w)).length;
       // "Skuffer til Pax garderobe", "cover for iPhone": tilbehør TIL varen, ikke varen selv.
       const first = Math.min(...words.map((w) => t.indexOf(w)).filter((i) => i >= 0));
-      if (isFinite(first) && accessoryBefore(t.slice(0, first + 1)) && !words.some((w) => / (til|for) /.test(' ' + w + ' '))) return false;
+      if (isFinite(first) && accessoryBefore(t.slice(0, first)) && !words.some((w) => / (til|for) /.test(' ' + w + ' '))) return false;
       // Søgesiden har allerede sorteret efter relevans; her fjernes kun det, der tydeligt er noget andet.
-      return need.length <= 2 ? hits >= 1 : hits / need.length >= 0.5;
+      return words.length <= 2 ? hits >= 1 : hits / words.length >= 0.5;
     };
   }
 
@@ -365,7 +367,7 @@
           sources[key] = { ok: false, url, error: 'Siden bad om login eller robot-tjek. Åbn søgelinket selv, og tilføj en pris manuelt.' };
           return;
         }
-        if (/webpage (?:is )?not available|websiden er ikke tilgængelig|^about:blank$/i.test(res.title) ||
+        if (/^error page\b|webpage (?:is )?not available|websiden er ikke tilgængelig|^about:blank$/i.test(res.title) ||
             String(res.finalUrl || '').startsWith('chrome-error:')) {
           sources[key] = { ok: false, url, error: 'Søgesiden kunne ikke åbnes' };
           return;
