@@ -63,3 +63,22 @@ test('price parser handles actual amounts and rejects installments and ambiguous
   assert.equal(market.parsePrice('DKK 600 - DKK 900'), null);
   assert.equal(market.parsePrice('EUR 100–EUR 200'), null);
 });
+
+test('a market error page is reported as unreachable, never as zero matches', async () => {
+  const { sources } = await market.research({ searchQuery: 'knife block', searchQueryDa: 'knivblok' },
+    async (url) => ({ html: '<p>SORRY Something went wrong on our end</p>', finalUrl: url, title: 'Error Page | eBay' }));
+  assert.equal(sources.ebay.ok, false);
+  assert.equal(sources.ebay.error, 'Søgesiden kunne ikke åbnes');
+});
+
+test('a known brand alone does not make another product comparable', () => {
+  const hub = { maerke: 'SmartThings', model: '', typeDa: 'hub', product: 'hub', vare: 'hub', searchQuery: 'SmartThings hub', searchQueryDa: 'SmartThings hub' };
+  const matches = market.makeMatcher(hub, 'da');
+  assert.equal(matches('Samsung SmartThings Hub'), true);
+  for (const title of ['SmartThings Vision (kamera)', 'Samsung SmartThings Startpakke', 'Samsung SmartThings Motion Sensor',
+    'Holder til at sætte smartthings hub 3 op på væggen', 'IKEA smarthome hub']) assert.equal(matches(title), false, title);
+  const headphones = market.makeMatcher({ maerke: 'Sony', typeDa: 'høretelefoner', product: 'headphones', searchQuery: 'Sony headphones', searchQueryDa: 'Sony høretelefoner' }, 'da');
+  assert.equal(headphones('Sony trådløs høretelefon sort'), true);
+  assert.equal(headphones('Sony Headphone WH-CH520'), true);
+  assert.equal(headphones('Sony Bravia 55 TV'), false);
+});

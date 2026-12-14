@@ -71,6 +71,9 @@ class LocalAiPlugin : Plugin() {
 
     private fun modelDir(): File = File(context.filesDir, "models").apply { mkdirs() }
     private fun modelFile(name: String): File = File(modelDir(), name)
+    // Hver model husker selv, om grafikchippen fejlede. Ellers gør et nedbrud med den store model også den lille langsom.
+    private fun gpuPrefs(name: String) = context.getSharedPreferences("localai.$name", Context.MODE_PRIVATE)
+    @Volatile private var coreName = ""
     private fun safeName(call: PluginCall): String? {
         val n = call.getString("fileName") ?: return null
         return if (n.matches(Regex("^[A-Za-z0-9._-]+\\.litertlm$"))) n else null
@@ -91,7 +94,7 @@ class LocalAiPlugin : Plugin() {
             put("partialBytes", if (part.exists()) part.length() else 0L)
             put("loaded", core?.isLoadedFor(f.path) == true)
             put("backend", core?.backendName ?: "ingen")
-            put("gpuBad", context.getSharedPreferences("localai", Context.MODE_PRIVATE).getBoolean("gpu_bad", false))
+            put("gpuBad", gpuPrefs(name).getBoolean("gpu_bad", false))
             put("freeBytes", stat.availableBytes)
             put("totalRam", mem.totalMem)
             put("availRam", mem.availMem)
@@ -190,7 +193,7 @@ class LocalAiPlugin : Plugin() {
     fun resetEngine(call: PluginCall) {
         aiThread.execute {
             core?.unload(); core = null
-            context.getSharedPreferences("localai", Context.MODE_PRIVATE).edit().clear().apply()
+            modelDir().list()?.filter { it.endsWith(".litertlm") }?.forEach { gpuPrefs(it).edit().clear().apply() }
             call.resolve()
         }
     }
@@ -227,7 +230,8 @@ class LocalAiPlugin : Plugin() {
                 val compact = call.getBoolean("compact", false) == true
                 val c = core ?: LocalLlmCore(f.path, File(context.cacheDir, "litertlm").apply { mkdirs() }.path, compact).also { core = it }
                 // Nødbremse: hvis appen døde sidst, mens grafikchippen var i brug, bruges processoren fremover.
-                val prefs = context.getSharedPreferences("localai", Context.MODE_PRIVATE)
+                coreName = name
+                val prefs = gpuPrefs(name)
                 if (prefs.getBoolean("gpu_trying", false)) prefs.edit().putBoolean("gpu_bad", true).putBoolean("gpu_trying", false).commit()
                 val useGpu = preferGpu && !prefs.getBoolean("gpu_bad", false)
                 if (useGpu && !c.isLoaded()) prefs.edit().putBoolean("gpu_trying", true).commit()
@@ -264,13 +268,13 @@ class LocalAiPlugin : Plugin() {
                 }
                 val t = System.currentTimeMillis()
                 val text = c.generate(system, bytes, prompt, maxTokens, temperature, work.cancelled)
-                val prefs = context.getSharedPreferences("localai", Context.MODE_PRIVATE)
+                val prefs = gpuPrefs(coreName)
                 prefs.edit().putBoolean("gpu_trying", false).apply()
                 if (c.lastFallback.isNotEmpty()) prefs.edit().putBoolean("gpu_bad", true).apply()
                 call.resolve(JSObject().apply { put("text", text); put("ms", System.currentTimeMillis() - t); put("backend", c.backendName); put("fallback", c.lastFallback) })
             } catch (e: Throwable) {
                 if (work.cancelled.get()) {
-                    context.getSharedPreferences("localai", Context.MODE_PRIVATE).edit().putBoolean("gpu_trying", false).apply()
+                    gpuPrefs(coreName).edit().putBoolean("gpu_trying", false).apply()
                     return@startWork call.reject("Stoppet")
                 }
                 android.util.Log.e("Salgsrobot", "generate fejlede", e)
@@ -323,6 +327,38 @@ class LocalAiPlugin : Plugin() {
                 out.put(one)
             }
             call.resolve(JSObject().apply { put("images", out); put("ms", System.currentTimeMillis() - t); put("engine", "mlkit-latin-16.0.1") })
+        }
+    }
+
+    // ---------------- Google Lens ----------------
+    /** Deler ét varefoto med Google Lens, når sælgeren selv trykker. Lens giver ikke noget svar tilbage. */
+    @PluginMethod
+    fun openLens(call: PluginCall) {
+        val image = call.getString("image") ?: return call.reject("Mangler billede")
+        ioThread.execute {
+            try {
+                val file = File(File(context.cacheDir, "lens").apply { mkdirs() }, "vare.jpg")
+                file.writeBytes(Base64.decode(image.substringAfter(","), Base64.DEFAULT))
+                val uri = androidx.core.content.FileProvider.getUriForFile(context, context.packageName + ".fileprovider", file)
+                val google = "com.google.android.googlequicksearchbox"
+                val intent = android.content.Intent(android.content.Intent.ACTION_SEND).apply {
+                    type = "image/jpeg"
+                    putExtra(android.content.Intent.EXTRA_STREAM, uri)
+                    clipData = android.content.ClipData.newRawUri("vare", uri)
+                    addFlags(android.content.Intent.FLAG_GRANT_READ_URI_PERMISSION)
+                    setClassName(google, "com.google.android.apps.search.lens.LensShareEntryPointActivity")
+                }
+                main.post {
+                    try {
+                        try { activity.startActivity(intent); call.resolve(JSObject().put("opened", true)) }
+                        catch (e: android.content.ActivityNotFoundException) {
+                            activity.startActivity(android.content.Intent(android.content.Intent.ACTION_VIEW, android.net.Uri.parse("market://details?id=$google")))
+                            call.resolve(JSObject().put("opened", false))
+                        }
+                    }
+                    catch (e: Exception) { call.reject("Google Lens kunne ikke åbnes", "NOLENS", e) }
+                }
+            } catch (e: Exception) { call.reject("Billedet kunne ikke gøres klar til Google Lens", "NOLENS", e) }
         }
     }
 
@@ -477,6 +513,11 @@ class LocalAiPlugin : Plugin() {
             } else CookieManager.getInstance()
             publisherCookies?.setAcceptCookie(true)
             publisherCookies?.setAcceptThirdPartyCookies(web, true)
+            // Uden denne cookie sender GulogGratis hele siden forbi reklametjenesten gate.first-id.fr.
+            // Er den blokeret på telefonens net, strander annoncen dér. "0" er intet sporings-id.
+            if (sellerHost == "www.guloggratis.dk" && publisherCookies?.getCookie(url)?.contains("firstid=") != true) {
+                publisherCookies?.setCookie("https://www.guloggratis.dk/", "firstid=0; Path=/; Secure")
+            }
             web.settings.javaScriptEnabled = true
             web.settings.domStorageEnabled = true
             web.settings.setSupportMultipleWindows(false)
@@ -489,7 +530,7 @@ class LocalAiPlugin : Plugin() {
                 if (publisherWeb !== web || script.isEmpty() || needsLogin(web.url)) return false
                 val path = android.net.Uri.parse(web.url).path.orEmpty()
                 return when (sellerHost) {
-                    "www.dba.dk" -> Regex("^/(create-item/start|recommerce/create)(/|$)").containsMatchIn(path)
+                    "www.dba.dk" -> Regex("^/(create-item/start|recommerce/(create|delivery))(/|$)").containsMatchIn(path)
                     "www.guloggratis.dk" -> Regex("^/annonce/opret(/|$)").containsMatchIn(path)
                     "www.tradera.com" -> Regex("^/selling/(new|draft)(/|$)").containsMatchIn(path)
                     "www.ebay.com" -> Regex("^/(sl|lstng|sell)/").containsMatchIn(path)
@@ -501,6 +542,12 @@ class LocalAiPlugin : Plugin() {
             web.webViewClient = object : WebViewClient() {
                 override fun shouldOverrideUrlLoading(view: WebView, request: WebResourceRequest): Boolean {
                     val u = request.url.toString()
+                    // En browser åbner MitID-appen ved dette link; et WebView gør det ikke selv. Sælgeren godkender i MitID og vender tilbage.
+                    if (u.startsWith("https://") && request.url.host in setOf("appswitch.mitid.dk", "appswitch.mitid.nets.eu")) {
+                        return runCatching {
+                            act.startActivity(android.content.Intent(android.content.Intent.ACTION_VIEW, request.url).setPackage("dk.mitid.app.android"))
+                        }.isSuccess
+                    }
                     return !u.startsWith("https://")
                 }
                 override fun onPageStarted(view: WebView, url: String, favicon: android.graphics.Bitmap?) {

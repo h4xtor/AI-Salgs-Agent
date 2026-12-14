@@ -24,6 +24,24 @@ Ved testen kunne de fleste af de afprøvede markedspladser efterlade hovedkatego
 
 Lokale Chromium-formularer for DBA, GulogGratis, eBay og Tradera kan køres med `node --test tests/photo-to-draft.test.js`. De efterligner en annonce med to billedfiler, lokal billedvisning, hoved- og underkategori, stand, størrelse, mærke, model, titel, beskrivelse og valuta. Et manglende postnummer skal blokere forhåndsvisning. Kun brugeren må udgive. En ny udfyldning skal bevare brugerens rettelse og undgå en ekstra billedoverførsel. Testen måler hverken netværksupload eller markedspladsens accept.
 
+### Live på Galaxy A36 den 14. december 2026
+
+Prøvet med to rigtige varefotos, Gemma E2B på telefonens grafikchip og Lennarts egne login. Siderne ændrer sig, så kontrollér markup igen, hvis noget holder op med at virke.
+
+**DBA**
+- Startsiden er en formular i en indkapslet komponent. Den findes på `input[name=adType][value=recommerce]`.
+- Hovedkategori, underkategori og produktkategori kommer frem én ad gangen. `www/dba-categories.js` giver stien for varerne i navnelisten; navnene er kontrolleret mod DBA's eget kategoritræ.
+- Når alle felter og fotos er bekræftet, trykker appen selv det første **Fortsæt**. Det sker én gang pr. kladde og aldrig, hvis siden beder om samtykke.
+- Fragttrinnet (`/recommerce/delivery/`) får en pakkestørrelse ud fra AI'ens skøn over mål og vægt. **Fortsæt** dér accepterer vilkårene for Fiks færdig og deler sælgerens adresse, så det trykker sælgeren selv. Bagefter vælger sælgeren den gratis annonce. Appen kører ikke på DBA's betalingssider.
+
+**GulogGratis**
+- Sidens egen AI foreslår kategorier, når fotoene er uploadet. Appen tager et præcist match eller første forslag i varens hovedgruppe.
+- Stand og forsendelse er `dialog`-lister. Find listen på overskriften, for reklamen GG+ ligger også som åben dialog. Reklamen lukkes på krydset.
+- Pris-feltet findes først, når forsendelse er valgt.
+- Mangler cookien `firstid`, sender siden browseren til `gate.first-id.fr`. Annonceblokerende DNS stopper den adresse, og derfor sætter appen `firstid=0`.
+
+**eBay** er ikke færdig. Trinnet "Confirm details" vælger standen og trykker **Continue to listing**. Derefter krævede eBay login, og resten er ikke prøvet.
+
 ### Valg af lokal vision
 
 Fire syntetiske JPEG-filer på 1024 × 768 blev læst på en Windows-pc med LiteRT-LM 0.19.1, fire CPU-tråde, temperatur 0,1, seed 1 og en ny samtale pr. billede. Opgaven var kun at aflæse mærke, model og størrelse og lade manglende felter være tomme. Ét point kræver alle tre værdier korrekte. Tallene er enkeltmålinger uden indlæsningstid med en kort testprompt og kan ikke bruges til at forudsige hastigheden på en telefon.

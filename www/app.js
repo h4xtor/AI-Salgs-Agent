@@ -132,7 +132,8 @@ const PLATFORMS = {
   ebay: { name: 'eBay', lang: 'engelsk', maxTitle: 80, url: 'https://www.ebay.com/sl/sell', open: 'Åbn eBay' },
   dba: { name: 'DBA', lang: 'dansk', maxTitle: 60, url: 'https://www.dba.dk/', open: 'Åbn DBA' },
   gul: { name: 'GulogGratis', lang: 'dansk', maxTitle: 60, url: 'https://www.guloggratis.dk/', open: 'Åbn GulogGratis' },
-  tradera: { name: 'Tradera', lang: 'svensk', maxTitle: 80, url: 'https://www.tradera.com/', open: 'Åbn Tradera' },
+  tradera: { name: 'Tradera', lang: 'svensk', maxTitle: 80, url: 'https://www.tradera.com/', open: 'Åbn Tradera',
+    fee: 'Tager 10 % af salgsprisen, når varen er solgt (3–200 SEK)' }, // tradera.com/support, december 2026
 };
 const STRATEGIES = {
   under: { label: 'Hurtigt salg', q: 0.25, factor: 0.9, hint: 'under prislejet' },
@@ -623,7 +624,7 @@ function assessPrice(ident, comps, target) {
   }
   const exact = comps.filter((c) => !c.sandbox && (c.match === 'model' || !c.match));
   const similar = comps.filter((c) => !c.sandbox && c.match === 'similar' && c.stand === target);
-  return { stats: computeStats(ident.model ? exact : similar.length >= 3 ? similar : [], target), priceCheck: null };
+  return { stats: computeStats(ident.model ? exact : similar.length >= (ident.maerke ? 1 : 3) ? similar : [], target), priceCheck: null };
 }
 
 function reassessPrice(result) {
@@ -770,7 +771,8 @@ function marketChoices() {
           $('#market-' + key + ' input')?.focus({ preventScroll: true });
         } }),
         h('span', {}, h('strong', {}, name),
-          canOpen ? h('small', {}, !selected ? 'Ikke valgt' : confirmed ? 'Bekræftet af dig' : 'Login ikke bekræftet') : null)),
+          canOpen ? h('small', {}, !selected ? 'Ikke valgt' : confirmed ? 'Bekræftet af dig' : 'Login ikke bekræftet') : null,
+          PLATFORMS[key].fee ? h('small', {}, PLATFORMS[key].fee) : null)),
       canOpen && selected ? h('button', { class: 'btn small quiet', id: 'market-login-' + key,
         'aria-label': (confirmed ? 'Tjek login på ' : 'Log ind på ') + name, disabled: !!openingMarket,
         onclick: () => setupMarket(key) }, openingMarket === key ? 'Åbner…' : confirmed ? 'Tjek login' : 'Log ind', icon('out')) : null);
@@ -1082,6 +1084,10 @@ const STEP_DEFS = {
   ],
 };
 
+// Sekunder målt på Galaxy A36 med Gemma E2B. Telefonens egne tider overtager efter første kørsel.
+const STEP_SECONDS = { ocr: 2, load: 20, see: 35, price: 5, write: 10 };
+const durationKey = (step) => ['sr.duration', isLocal() ? settings.localModel : 'cloud', step, state.photos.length, local.backend].join('.');
+let shown = {};
 let progressClock;
 const stepStart = new Map();
 function updateProgress() {
@@ -1090,10 +1096,22 @@ function updateProgress() {
   const steps = [...document.querySelectorAll('.steps [data-step]')];
   if (!steps.length) return;
   const finished = steps.filter(s => ['done', 'skipped', 'failed'].includes(s.dataset.state)).length;
-  const percent = Math.round(finished * 100 / steps.length);
+  // Trinnene vægtes efter forventet tid. Et aktivt trin tæller jævnt og bremser op mod slutningen,
+  // så bjælken venter ved højst 99 %, til svaret er klar.
+  let total = 0, passed = 0;
+  for (const { dataset: { step, state: status } } of steps) {
+    const info = stepStart.get(step);
+    const expected = info?.typical || Number(LS.get(durationKey(step), 0)) || STEP_SECONDS[step] || 5;
+    const part = info ? (Date.now() - info.start) / 1000 / expected : 0;
+    total += expected;
+    passed += expected * (status === 'active' ? (part < 0.9 ? part : 1 - 0.1 * Math.exp(9 - part * 10)) : status === 'wait' ? 0 : 1);
+  }
+  const reached = finished === steps.length ? 100 : Math.min(99, Math.round(passed * 100 / total));
+  if (shown.steps !== state.steps || shown.set !== state.stepSet) shown = { steps: state.steps, set: state.stepSet, percent: 0 };
+  const percent = shown.percent = Math.max(shown.percent, reached);
   bar.setAttribute('aria-valuenow', String(percent));
   bar.firstChild.style.width = percent + '%';
-  $('#job-count').textContent = finished + ' af ' + steps.length + ' trin afsluttet · ' + percent + ' %';
+  $('#job-count').textContent = percent + ' % · ' + finished + ' af ' + steps.length + ' trin færdige';
   const active = steps.find(s => s.dataset.state === 'active');
   const info = stepStart.get(active?.dataset.step);
   if (!info) { $('#analysis-time').textContent = ''; return; }
@@ -1114,7 +1132,7 @@ function viewWorking() {
   return [
     topBar({ title: 'Arbejder' }),
     h('div', { class: 'job-status' }, h('strong', { id: 'job-count' }),
-      h('div', { class: 'progress', id: 'job-progress', role: 'progressbar', 'aria-label': 'Afsluttede trin', 'aria-valuemin': '0', 'aria-valuemax': '100' },
+      h('div', { class: 'progress', id: 'job-progress', role: 'progressbar', 'aria-label': 'Fremdrift', 'aria-valuemin': '0', 'aria-valuemax': '100' },
         h('div', { class: 'progress-bar' })),
       h('span', { class: 'hint', id: 'analysis-time' })),
     h('p', { class: 'hint' }, isLocal() ? 'AI’en arbejder på telefonen. Du kan stoppe uden at miste billederne.' : 'Det kan tage op til et minut. Lad appen stå åben.'),
@@ -1131,7 +1149,7 @@ function viewWorking() {
 
 function setStep(key, value) {
   if (value === 'active') {
-    const bucket = ['sr.duration', isLocal() ? settings.localModel : 'cloud', key, state.photos.length, local.backend].join('.');
+    const bucket = durationKey(key);
     stepStart.set(key, { start: Date.now(), bucket, typical: Number(LS.get(bucket, 0)) });
   } else {
     const info = stepStart.get(key);
@@ -1224,6 +1242,7 @@ function captureConfirmOverrides(ident) {
   }
   return {
     vare: ident.titleEdited ? ident.vare : null,
+    itemType: ident.itemTypeEdited ? ident.itemType : null,
     maerke: fs.brand === 'user' || ident.brandEdited ? ident.maerke : null,
     model: fs.model === 'user' || ident.modelEdited ? ident.model : null,
     details,
@@ -1242,6 +1261,40 @@ function replaceQueryTerm(query, previous, next) {
   const pattern = previous.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
   const word = new RegExp('(^|[^\\p{L}\\p{N}])' + pattern + '(?![\\p{L}\\p{N}])', 'giu');
   return String(query || '').replace(word, (_, prefix) => prefix + next).replace(/\s+/g, ' ').trim();
+}
+
+// Retter sælgeren, hvad varen er, må AI'ens gamle gæt ikke hænge ved i søgning, tekster, kategori og vægt.
+function applyTypeEdit(ident) {
+  if (!ident.titleEdited) return;
+  const type = replaceQueryTerm(replaceQueryTerm(ident.vare, ident.model, ''), ident.maerke, '').replace(/^[\s,;:/-]+|[\s,;:/-]+$/g, '');
+  if (!type) return;
+  ident.sikkerhed = 0; // gjaldt AI'ens gæt, ikke sælgerens eget svar
+  ident.usikkerhed = clarificationText(ident);
+  const guess = ident.typeGuess ||= { typeDa: ident.typeDa, itemType: ident.itemType, kategori: ident.kategori, weightKg: ident.weightKg };
+  // Sidste led bestemmer varen på dansk: "sort kontorstol" er stadig en stol, "bordlampe" er ikke et bord.
+  const words = (s) => s.toLocaleLowerCase('da-DK').match(/[\p{L}\p{N}]{3,}/gu) || [];
+  const head = words(guess.typeDa || '').at(-1);
+  const known = window.ItemNames.find(type);
+  const same = !!head && words(type).some((w) => w.endsWith(head) || head.endsWith(w));
+  ident.typeDa = same && ident.model ? guess.typeDa : type;
+  if (!same || !ident.model) ident.product = type;
+  ident.kategori = same && !ident.itemTypeEdited ? guess.kategori : '';
+  if (!ident.itemTypeEdited) {
+    ident.itemType = same ? guess.itemType : known?.type || (Market.isChair({ vare: type }) ? 'furniture' : 'other');
+    ident.weightKg = same ? guess.weightKg : TYPE_WEIGHT[ident.itemType];
+  }
+  if (ident.model) return;
+  // eBay søger på engelsk, når varen står i navnelisten. Ellers bruges sælgerens eget ord.
+  for (const [key, name] of [['searchQuery', known?.en || type], ['searchQueryDa', type]]) {
+    if (!ident.customSearch?.[key]) ident[key] = [ident.maerke, name].filter(Boolean).join(' ');
+  }
+}
+
+function setItemType(ident, itemType) {
+  ident.itemType = itemType;
+  ident.itemTypeEdited = true;
+  ident.kategori = '';
+  ident.weightKg = TYPE_WEIGHT[itemType] ?? 2;
 }
 
 function applyConfirmOverrides(ident, ov) {
@@ -1285,6 +1338,8 @@ function applyConfirmOverrides(ident, ov) {
     if (ov.customSearch.searchQuery !== null) { ident.searchQuery = ov.customSearch.searchQuery; ident.customSearch.searchQuery = true; }
     if (ov.customSearch.searchQueryDa !== null) { ident.searchQueryDa = ov.customSearch.searchQueryDa; ident.customSearch.searchQueryDa = true; }
   }
+  applyTypeEdit(ident);
+  if (ov.itemType) setItemType(ident, ov.itemType);
   ident.usikkerhed = clarificationText(ident);
   return ident;
 }
@@ -1506,7 +1561,7 @@ const isPrivateFact = (fact) => PRIVATE_WORDS.test(fact) || window.Ocr.isPrivate
 // Redder felterne ud af et svar, der er klippet over eller ikke er gyldig JSON.
 function salvageJson(text) {
   const out = {};
-  for (const k of ['label_text', 'item_type', 'brand', 'model', 'product', 'product_da', 'category', 'condition_guess', 'condition_notes', 'search_query', 'search_en', 'search_da']) {
+  for (const k of ['label_text', 'item_type', 'brand', 'model', 'product', 'product_da', 'product_type_da', 'safety_category', 'category', 'condition_guess', 'condition_notes', 'search_query', 'search_en', 'search_da']) {
     const m = String(text).match(new RegExp('"' + k + '"\\s*:\\s*"((?:[^"\\\\]|\\\\.)*)"'));
     if (m) { try { out[k] = JSON.parse('"' + m[1] + '"'); } catch (e) { out[k] = m[1]; } }
   }
@@ -1643,7 +1698,7 @@ function cropImage(dataUrl, r) {
 }
 
 function ocrPromptParts(ocr) {
-  return { ocrText: ocr && ocr.lines.length ? Ocr.evidence(ocr.lines, 1200) : '', labelCrop: !!(ocr && ocr.crop) };
+  return { ocrText: ocr && ocr.lines.length ? Ocr.evidence(ocr.lines, 1200, true) : '', labelCrop: !!(ocr && ocr.crop) };
 }
 const withCrop = (images, ocr) => (ocr && ocr.crop ? [...images, ocr.crop] : images);
 function pickLocalImages(images, ocr) {
@@ -1680,6 +1735,40 @@ async function overviewPair(images) {
   } catch { return images.slice(0, 1); }
 }
 
+const MATERIAL_DA = {
+  wood: 'træ', wooden: 'træ', metal: 'metal', steel: 'stål', 'stainless steel': 'rustfrit stål', aluminium: 'aluminium', aluminum: 'aluminium',
+  plastic: 'plast', ceramic: 'keramik', porcelain: 'porcelæn', glass: 'glas', leather: 'læder', fabric: 'stof', textile: 'stof', cotton: 'bomuld',
+  wool: 'uld', denim: 'denim', rubber: 'gummi', paper: 'papir', cardboard: 'pap', stone: 'sten', marble: 'marmor',
+};
+// Læser svaret på den korte opgave ("Item: knife block"). Navnet slås op, så modellen ikke selv skal oversætte.
+function readShortAnswer(text) {
+  const line = (key) => cleanVal((String(text).match(new RegExp('^[\\s*-]*' + key + '[\\s*]*:[\\s*]*(.*)$', 'im'))?.[1] || '').replace(/[\s*.]+$/, ''));
+  const item = line('Item').toLowerCase();
+  const group = line('Group').toLowerCase();
+  const blocked = /^no\b/i.test(line('Allowed'));
+  const brand = line('Brand');
+  const model = line('Model');
+  const name = withoutIdentity(item, brand, model) || item;
+  const known = window.ItemNames.find(name);
+  if (!name && !model && !blocked) return null;
+  return {
+    listing_allowed: !blocked && window.SaleGuard.check({ item_type: item, product: item }).allowed,
+    safety_category: 'none', item_type: known?.type || (window.LocalPrompts.TYPES.split('|').includes(group) ? group : 'other'), brand, model,
+    product: known?.en || name, product_da: known?.da || name, product_type_da: known?.da || name,
+    search_en: [brand, model || known?.en || name].filter(Boolean).join(' '),
+    search_da: [brand, model || known?.da || name].filter(Boolean).join(' '),
+    // En farve uden dansk navn udelades, så der ikke kommer engelsk i den danske annonce.
+    attributes: { colour: colourIn('en', normalizeColourDa(line('Colou?r'))) ? line('Colou?r') : '', material: MATERIAL_DA[line('Material').toLowerCase()] || '' },
+    name_unknown: !known,
+    size_cm: (line('Size').match(/\d+(?:[.,]\d+)?/g) || []).map((n) => Number(n.replace(',', '.'))),
+    weight_kg: shortWeight(line('Weight')),
+  };
+}
+function shortWeight(text) {
+  const [, number, unit] = text.match(/(\d+(?:[.,]\d+)?)\s*(kg|g)?\b/i) || [];
+  return number ? Number(number.replace(',', '.')) / (/^g$/i.test(unit) ? 1000 : 1) : 0;
+}
+
 async function identifyLocal(images, ocr, id) {
   const P = window.LocalPrompts;
   // Den lokale model bliver meget langsom med mange billeder (målt: 1 billede ≈ 1–5 min på en svag CPU, 2+ billeder > 10 min).
@@ -1690,19 +1779,16 @@ async function identifyLocal(images, ocr, id) {
   images = compact ? await overviewPair(views) : views;
   if (id !== runId) return;
   extra.paired = compact && views.length > 1 && images[0] !== views[0];
-  if (ocr?.lines.length && ocr.lines.every(l => /^[a-zæøå]{1,5}$/.test(l.text.trim()))) extra.ocrText = '';
-  const ask1 = () => localAsk({ system: P.IDENTIFY_SYSTEM, images, prompt: P.identifyPrompt({ stand: state.stand, notes: state.notes, ...extra, short: compact }), maxTokens: compact ? 360 : 900, temperature: 0.1 });
+  const parse = (answer) => { const short = readShortAnswer(answer); if (short) return short; try { return extractJson(answer); } catch (e) { return salvageJson(answer); } };
+  const ask1 = () => localAsk({ system: compact ? P.SHORT_SYSTEM : P.IDENTIFY_SYSTEM, images, prompt: P.identifyPrompt({ stand: state.stand, notes: state.notes, ...extra, short: compact }), maxTokens: compact ? 140 : 900, temperature: 0.1 });
   const started = Date.now();
   const hasItem = j => [j?.product, j?.product_da, j?.product_type_da, j?.model].some(v => typeof v === 'string' && cleanVal(v));
-  let text = await ask1();
-  let j;
-  try { j = extractJson(text); } catch (e) { j = salvageJson(text); }
+  let j = parse(await ask1());
   let safety = window.SaleGuard.check(j);
   if (!safety.allowed) throw new ApiError('restricted', safety.message);
   if (!hasItem(j) && !compact && id === runId && Date.now() - started < 15000) {
     logError('identify-retry', new Error('Ingen genkendelig vare i første svar.'));
-    text = await localAsk({ system: P.IDENTIFY_SYSTEM, images: images.slice(0, 1), prompt: P.identifyPrompt({ stand: state.stand, notes: state.notes, short: true, ocrText: extra.ocrText.slice(0, 500) }), maxTokens: 360, temperature: 0.1 });
-    try { j = extractJson(text); } catch (e) { j = salvageJson(text); }
+    j = parse(await localAsk({ system: P.SHORT_SYSTEM, images: images.slice(0, 1), prompt: P.identifyPrompt({ stand: state.stand, notes: state.notes, short: true, ocrText: extra.ocrText.slice(0, 500) }), maxTokens: 140, temperature: 0.1 }));
   }
   safety = window.SaleGuard.check(j);
   if (!safety.allowed) throw new ApiError('restricted', safety.message);
@@ -1726,7 +1812,10 @@ const COLOUR_DA = {
 function normalizeColourDa(raw) {
   const s = cleanVal(raw);
   if (!s) return '';
-  return s.split(/\s*(?:,|\/|&|\band\b|\bog\b)\s*/i).map((p) => COLOUR_DA[p.toLowerCase()] || p).join(' og ');
+  return s.split(/\s*(?:,|\/|&|\band\b|\bog\b)\s*/i).map((p) => {
+    const [, shade, base] = p.toLowerCase().match(/^(dark|light)\s+(.+)$/) || [];
+    return COLOUR_DA[p.toLowerCase()] || (COLOUR_DA[base] ? { dark: 'mørke', light: 'lyse' }[shade] + COLOUR_DA[base] : p);
+  }).join(' og ');
 }
 function cleanVal(v) { const t = String(v == null ? '' : v).trim(); return EMPTY_VAL.test(t) ? '' : t; }
 
@@ -1763,9 +1852,11 @@ function normalizeIdent(j, product) {
     vare,
     product: product || model,
     itemType,
+    nameUnknown: !!j.name_unknown,
     listingAllowed: j.listing_allowed !== false,
     safetyCategory: String(j.safety_category || 'none'),
-    typeDa: cleanVal(j.product_type_da),
+    // Uden mærke og model er navnet selve varen. Små modeller skriver ofte kun "møbel" eller "keramik" som type.
+    typeDa: !j.brand && !model && j.product_da && !vare.toLowerCase().includes(cleanVal(j.product_type_da).toLowerCase()) ? j.product_da : cleanVal(j.product_type_da),
     observedColour: colourDa,
     observedWear: j.condition_notes || '',
     suggestedSize: attrs.size || '',
@@ -1779,6 +1870,8 @@ function normalizeIdent(j, product) {
     labelText: String(j.label_text || '').slice(0, 1500),
     modelOnLabel: !!model && !!j.label_text && (String(j.label_text).toLowerCase().replace(/[^a-z0-9]/g, '').includes(model.toLowerCase().replace(/[^a-z0-9]/g, ''))),
     weightKg: (Number(j.weight_kg) > 0 && Number(j.weight_kg) < 500) ? Number(j.weight_kg) : (TYPE_WEIGHT[itemType] ?? 2),
+    // Målene er AI'ens skøn ud fra fotoet og bruges kun til at foreslå en pakkestørrelse.
+    sizeCm: Array.isArray(j.size_cm) && j.size_cm.length === 3 && j.size_cm.every((n) => Number(n) > 0 && Number(n) < 1000) ? j.size_cm.map(Number) : [],
     searchQuery: searchEn,
     searchQueryDa: String(j.search_da || j.product_da || searchEn).trim(),
     missing: window.SaleGuard.cleanFacts((Array.isArray(j.missing) ? j.missing : []).map(String).filter(Boolean), j.item_type).slice(0, 3),
@@ -1813,8 +1906,20 @@ function applyLabelEvidence(ident, ocr) {
   const seller = Ocr.labelFacts(String(state.notes || '').split(/\r?\n/).map(text => ({ text })));
   ident.ocrUnavailable = !ocr;
   ident.ocrIncomplete = !!ocr?.incomplete;
+  // Har AI'en kun gentaget løse småbogstaver fra billedet, er det et muligt valg og ikke et mærke.
+  const brand = ident.maerke;
+  if (brand && ident.fieldSource.brand === 'ai' && !label.values.brand && !seller.values.brand &&
+      ocr?.lines.some(line => Ocr.isNoise(line) && Ocr.norm(line.text) === Ocr.norm(brand))) {
+    ident.brandSuggestion = brand;
+    ident.maerke = '';
+    ident.fieldSource.brand = 'none';
+    for (const key of ['vare', 'product', 'typeDa', 'searchQuery', 'searchQueryDa']) ident[key] = replaceQueryTerm(ident[key], brand, '');
+    ident.searchQuery ||= ident.product || ident.typeDa;
+    ident.searchQueryDa ||= ident.vare || ident.typeDa;
+  }
   ident.typeDa = withoutIdentity(ident.typeDa || ident.vare, ident.model, ident.modelCorrectedFrom, ident.modelRejected, ident.maerke) ||
     DANISH_TYPES[ident.itemType] || 'Vare';
+  ident.vare ||= ident.typeDa;
   if (ident.modelRejected) {
     const rejected = ident.modelRejected;
     ident.labelText = replaceQueryTerm(ident.labelText, rejected, '');
@@ -1850,6 +1955,7 @@ function applyLabelEvidence(ident, ocr) {
 
 function clarificationText(ident) {
   const hints = [];
+  if (ident.nameUnknown && !ident.titleEdited) hints.push('Jeg kender ikke det danske navn på varen. Skriv det i feltet Varen.');
   if (ident.ocrIncomplete) hints.push('Tekstlæseren kunne ikke gennemgå alle billeder. Tjek mærkaten, eller prøv igen.');
   if (ident.ocrUnavailable && ident.model) {
     hints.push('Tekstlæseren kunne ikke læse billedet. Tjek modelnummeret mod typeskiltet eller tag et skarpere nærfoto.');
@@ -1973,19 +2079,69 @@ function finishListing(raw, lang, stand, shipping) {
   return { titel, beskrivelse: lines.join('\n') };
 }
 
+// Stand kan vælges efter, at annoncen er skrevet. Kun standen skiftes; sælgerens egne rettelser bliver stående.
+function setStand(r, stand) {
+  const target = targetCondition(r.ident, stand);
+  r.stand = stand;
+  for (const [pf, l] of Object.entries(r.listings || {})) {
+    const lang = window.Publishers.SITES[pf].lang;
+    const all = Object.values(COND_TXT).map((c) => c[lang]);
+    const [tag, line] = COND_TXT[stand]?.[lang] || ['', ''];
+    const base = all.reduce((t, [old]) => old && t.endsWith(` - ${old}`) ? t.slice(0, -old.length - 3) : t, l.titel);
+    const lines = l.beskrivelse.split('\n').filter((x) => !all.some(([, old]) => old === x.trim()));
+    const ship = lines.findIndex((x) => Object.values(SHIP_TXT).some((t) => t[lang] === x.trim()));
+    if (line) lines.splice(ship < 0 ? lines.length : ship, 0, line);
+    r.listings[pf] = { ...l, beskrivelse: lines.join('\n'),
+      titel: tag && base.length + tag.length + 3 <= PLATFORMS[pf].maxTitle ? `${base} - ${tag}` : base };
+  }
+  if (target !== r.target) { r.target = target; reassessPrice(r); }
+  persistResult(r);
+}
+
+const COLOUR_SV = { sort: 'svart', hvid: 'vit', rød: 'röd', grøn: 'grön', lyserød: 'rosa', lilla: 'lila', sølv: 'silver', marineblå: 'marinblå', grå: 'grå', blå: 'blå', gul: 'gul', brun: 'brun', beige: 'beige', orange: 'orange', guld: 'guld' };
+function colourIn(lang, danish) {
+  const parts = danish.split(' og ').map((c) => {
+    const name = (danishName) => lang === 'en' ? Object.keys(COLOUR_DA).find((k) => COLOUR_DA[k] === danishName) : COLOUR_SV[danishName];
+    const [, shade, base] = c.match(/^(mørke|lyse)(.+)$/) || [];
+    return name(c) || (name(base) && (lang === 'en' ? { mørke: 'dark ', lyse: 'light ' } : { mørke: 'mörk', lyse: 'ljus' })[shade] + name(base));
+  });
+  return parts.every(Boolean) ? parts.join(lang === 'en' ? ' and ' : ' och ') : '';
+}
+// Navnet skal passe helt. Ellers kunne "defekt boremaskine" miste ordet defekt.
+function fixedName(ident) {
+  const known = window.ItemNames.find(ident.typeDa || ident.vare);
+  return known && known.da.toLowerCase() === String(ident.typeDa || ident.vare).trim().toLowerCase() ? known : null;
+}
+// Den lille model blander dansk ind i engelske og svenske tekster. Kendes navnet, og er der kun mærke,
+// model og farve at fortælle, skrives teksten direkte. Alt andet skal stadig oversættes af modellen.
+function fixedListing(ident, draft, lang) {
+  const known = fixedName(ident);
+  if (!lightPhone() || !known || listingNotes(ident, draft) || groundedFacts(ident).some((f) => !f.startsWith('Farve på billederne: '))) return null;
+  const name = known[lang].charAt(0).toUpperCase() + known[lang].slice(1);
+  const colour = ident.observedColour ? colourIn(lang, ident.observedColour) : '';
+  if (ident.observedColour && !colour) return null; // fx "blå med ridser" må ikke forsvinde
+  const word = lang === 'en' ? { brand: 'Brand', colour: 'Color' } : { brand: 'Märke', colour: 'Färg' };
+  const identity = [ident.maerke, ident.model].filter(Boolean).join(' ');
+  return {
+    title: [identity, identity ? known[lang] : name].filter(Boolean).join(' ') + (colour ? ', ' + colour : ''),
+    description: [name + '.', ident.maerke && `${word.brand}: ${ident.maerke}`, ident.model && `${lang === 'en' ? 'Model' : 'Modell'}: ${ident.model}`, colour && `${word.colour}: ${colour}`].filter(Boolean).join('\n'),
+  };
+}
+
 async function writeListingsLocal(ident, draft = state, seen = []) {
   const P = window.LocalPrompts;
   const drafts = danishDrafts(ident, draft);
   const langs = platformLangs();
   if (!langs.length) return drafts;
   try {
-    const item = { type: ident.itemType, product: ident.typeDa || ident.vare, brand: ident.maerke, model: ident.model, category: ident.kategori, facts: window.SaleGuard.cleanFacts(groundedFacts(ident), ident.itemType) };
-    const text = await localAsk({
+    const known = fixedName(ident);
+    const item = { type: ident.itemType, ...(known ? { name_en: known.en, name_sv: known.sv } : { product_da: ident.typeDa || ident.vare }), brand: ident.maerke, model: ident.model, category: ident.kategori, facts: window.SaleGuard.cleanFacts(groundedFacts(ident), ident.itemType) };
+    const fixed = Object.fromEntries(langs.map((l) => [l, fixedListing(ident, draft, l)]));
+    const j = langs.every((l) => fixed[l]) ? fixed : extractJson(await localAsk({
       system: P.LISTING_SYSTEM,
       prompt: P.listingPrompt({ item, notes: listingNotes(ident, draft), langs, seen }),
       maxTokens: 1200, temperature: 0.3,
-    });
-    const j = extractJson(text);
+    }));
     const stand = draft.stand || ({ ny: 'Ny', 'som ny': 'Som ny', brugt: 'Brugt, god stand', slidt: 'Brugt, slidt', defekt: 'Defekt eller til reservedele' })[ident.stand_gaet] || '';
     const out = {};
     const map = { ebay: 'en', tradera: 'sv' };
@@ -2095,7 +2251,7 @@ function reviewIdentification(ident) {
 // Skal brugeren se varen, før appen går videre? Aldrig et modelnummer, der ikke står på mærkaten, uden at spørge.
 function needsCheck(ident) {
   if (settings.confirmFirst || ident.ocrIncomplete) return true;
-  if (!ident.model) return true;
+  if (!ident.model || ident.brandSuggestion || ident.nameUnknown) return true;
   if (ident.maerke && !['label', 'user'].includes(ident.fieldSource?.brand)) return true;
   if (ident.brandConflict || ident.modelUnverified || ident.lowResolutionLabel || ident.detailConflicts?.length || (ident.suggestedSize && !ident.details?.size)) return true;
   if (ident.itemType === 'vehicle') return true;
@@ -2118,7 +2274,7 @@ function modelWarnText(ident) {
 }
 
 // Modelfeltet: retter brugeren modellen, rettes den også i varenavn og søgeord (hvis den stod der).
-function modelField(ident, hint, updateQueries) {
+function modelField(ident, hint, updateQueries, updateType) {
   let prev = ident.model || '';
   return h('div', { class: 'field' },
     h('label', { for: 'c-model' }, 'Model'),
@@ -2135,11 +2291,26 @@ function modelField(ident, hint, updateQueries) {
       ident.fieldSource ||= {};
       ident.fieldSource.model = next ? 'user' : 'none';
       prev = next;
+      updateType();
     } }),
     hint ? h('span', { class: 'hint' }, hint) : null);
 }
 
 /* ---------- ret varen (lokal) ---------- */
+// Lens kan ikke sende svaret tilbage til appen, så sælgeren skriver selv navnet bagefter.
+function lensButton() {
+  if (!localAi()?.openLens || !state.photos.length) return null;
+  return h('div', { class: 'field' },
+    h('button', { class: 'btn quiet small', id: 'btn-lens', onclick: async () => {
+      try {
+        const { opened } = await localAi().openLens({ image: state.photos[0].dataUrl });
+        if (!opened) toast('Google Lens følger med Google-appen. Hent den i Play Butik, og prøv igen.');
+      }
+      catch (e) { logError('lens', e); toast('Google Lens kunne ikke åbnes. Skriv selv navnet på varen.'); }
+    } }, icon('image'), 'Find varen med Google Lens'),
+    h('span', { class: 'hint' }, 'Sender dit første billede til Google. Gå tilbage hertil, og skriv navnet, du fandt.'));
+}
+
 function viewConfirm() {
   const ident = state.pendingIdent;
   if (!ident) return viewHome();
@@ -2151,6 +2322,11 @@ function viewConfirm() {
       $('#' + id).value = ident[key];
     }
   };
+  const updateType = () => {
+    applyTypeEdit(ident);
+    for (const [key, id] of Object.entries(queries)) $('#' + id).value = ident[key];
+    $('#c-type').value = ident.itemType;
+  };
   const field = (id, label, value, key, hint, extra) => h('div', { class: 'field' },
     h('label', { for: id }, label),
     h('input', { type: 'text', id, value: value || '', oninput: (e) => {
@@ -2158,15 +2334,7 @@ function viewConfirm() {
       ident[key] = e.target.value;
       if (key === 'vare') {
         ident.titleEdited = true;
-        if (!ident.model) {
-          ident.typeDa = ident.vare.trim();
-          ident.product = ident.typeDa;
-          for (const [query, fieldId] of Object.entries(queries)) {
-            if (ident.customSearch?.[query]) continue;
-            ident[query] = ident.typeDa;
-            $('#' + fieldId).value = ident.typeDa;
-          }
-        }
+        updateType();
       }
       if (key === 'observedColour') ident.colourEdited = true;
       if (key === 'observedWear') ident.wearEdited = true;
@@ -2174,6 +2342,8 @@ function viewConfirm() {
         ident.brandEdited = true;
         ident.fieldSource ||= {};
         ident.fieldSource.brand = e.target.value.trim() ? 'user' : 'none';
+        ident.brandSuggestion = '';
+        updateType();
       }
       if (queries[key]) { ident.customSearch ||= {}; ident.customSearch[key] = true; }
     } }),
@@ -2219,7 +2389,7 @@ function viewConfirm() {
   const modelChoices = (ident.fieldSource?.model === 'label-conflict' || ident.fieldSource?.model === 'label-approx')
     ? [...new Set([...(ident.labelModelOptions || []), ident.modelCorrectedFrom, ident.model].filter(Boolean))]
     : [];
-  const brandOpts = ident.detailConflictOptions?.brand || (ident.brandConflict ? [ident.brandConflict.label, ident.brandConflict.ai] : []);
+  const brandOpts = ident.detailConflictOptions?.brand || (ident.brandConflict ? [ident.brandConflict.label, ident.brandConflict.ai] : [ident.brandSuggestion].filter(Boolean));
   const summaryText = [
     'Robotten fandt: ' + endDot(ident.vare || 'ukendt vare'),
     ident.maerke ? ' Mærke: ' + endDot(ident.maerke) : '',
@@ -2250,18 +2420,29 @@ function viewConfirm() {
           h('p', { class: 'hint' }, 'Prøv “Læs billeder igen” for at forstørre små fotos med svært læsbar tekst.') : null,
       ident.itemType === 'vehicle' ? h('div', { class: 'notice warn' }, h('strong', {}, 'Køretøjer'), 'Prisen afhænger især af årgang og kilometer. Skriv dem herunder. Appen udfylder ikke DBA Motor og Bilbasen endnu, men du får tekst og prisforslag.') : null,
       field('c-name', 'Varen', ident.vare, 'vare'),
+      lensButton(),
+      h('div', { class: 'field' },
+        h('label', { for: 'c-type' }, 'Varegruppe'),
+        h('select', { id: 'c-type', onchange: (e) => { setItemType(ident, e.target.value); render(); } },
+          Object.entries({ ...DANISH_TYPES, other: 'Andet' }).map(([value, label]) => h('option', { value, selected: value === (DANISH_TYPES[ident.itemType] ? ident.itemType : 'other') }, label)))),
       field('c-brand', 'Mærke', ident.maerke, 'maerke',
         ident.detailConflicts?.includes('brand') ? 'Forskellige mærker på billederne. Vælg eller ret mærket.' :
           ident.brandConflict ? `Mærkat viste ${ident.brandConflict.label}, billedet lignede ${ident.brandConflict.ai}. Vælg det rigtige.` :
             ident.fieldSource?.brand === 'label' ? 'Aflæst på mærkaten.' :
+              ident.brandSuggestion ? 'Teksten er svær at læse. Tryk på forslaget, hvis det er mærket. Ellers lad feltet stå tomt.' :
               ident.fieldSource?.brand === 'user' ? 'Fra dine rettelser.' : 'Tjek mærket, eller lad feltet stå tomt.',
         brandOpts.length ? choiceChips(brandOpts, ident.maerke, (opt) => {
           const prev = ident.maerke;
           ident.maerke = opt;
           ident.fieldSource ||= {}; ident.fieldSource.brand = 'user';
           ident.brandConflict = null;
+          ident.brandSuggestion = '';
           ident.detailConflicts = (ident.detailConflicts || []).filter((c) => c !== 'brand');
-          updateQueries(prev, opt);
+          if (prev) updateQueries(prev, opt);
+          else for (const key of Object.keys(queries)) {
+            if (!ident.customSearch?.[key]) ident[key] = [opt, replaceQueryTerm(ident[key], opt, '')].filter(Boolean).join(' ');
+          }
+          applyTypeEdit(ident);
           const inp = $('#c-brand');
           if (inp) inp.value = opt;
           render();
@@ -2284,7 +2465,7 @@ function viewConfirm() {
         ? 'Læst ens af både tekstlæser og AI.'
         : ident.fieldSource?.model === 'user'
           ? 'Fra dine rettelser.'
-          : ident.model ? 'Tjek det mod etiketten. Priserne findes ud fra modellen.' : 'Udfyld, hvis du kender den. Ellers bruges mærke og type.', updateQueries),
+          : ident.model ? 'Tjek det mod etiketten. Priserne findes ud fra modellen.' : 'Udfyld, hvis du kender den. Ellers bruges mærke og type.', updateQueries, updateType),
       ...detailFields,
       ident.observedColour ? field('c-colour', 'Synlig farve', ident.observedColour, 'observedColour', 'Visuelt forslag fra billederne.') : null,
       ident.observedWear ? field('c-wear', 'Synlige spor eller fejl', ident.observedWear, 'observedWear', 'Visuelt forslag fra billederne.') : null,
@@ -2398,6 +2579,7 @@ function manualItem() {
   ident.vare = name;
   ident.titleEdited = true;
   ident.manual = true;
+  applyTypeEdit(ident);
   reviewIdentification(ident);
 }
 
@@ -2411,7 +2593,7 @@ function viewError() {
     h('div', { class: 'stack' },
       h('div', { class: 'notice warn' }, h('strong', {}, e.kind === 'manual' ? 'Fortæl om varen' : 'Robotten stoppede'), e.message),
       state.stepSet === 'localSee' && state.photos.length && ['manual', 'analysis-timeout', 'parse', 'loadfail', 'localgen'].includes(e.kind)
-        ? h('div', { class: 'field' }, h('label', { for: 'manual-item' }, 'Hvad vil du sælge?'),
+        ? h('div', { class: 'field' }, lensButton(), h('label', { for: 'manual-item' }, 'Hvad vil du sælge?'),
           h('input', { id: 'manual-item', type: 'text', maxlength: 80, placeholder: 'Skriv et par ord om varen' }),
           h('button', { class: 'btn go', id: 'btn-manual-item', onclick: manualItem }, 'Fortsæt med mine billeder'),
           needsModel ? h('button', { class: 'btn quiet', onclick: () => runPipeline() }, 'Prøv AI igen') : null) : null,
@@ -2666,6 +2848,10 @@ function viewResult() {
           h('input', { type: 'checkbox', id: 'upload-' + k, checked: r.uploadChoices[k] ?? settings.platforms[k], onchange: e => {
             r.uploadChoices[k] = e.target.checked; persistResult(r); update();
           } }), PLATFORMS[k].name))),
+        h('div', { class: 'field' }, h('label', { for: 'r-stand' }, 'Varens stand'),
+          h('select', { id: 'r-stand', onchange: (e) => { setStand(r, e.target.value); render(); } },
+            STAND.map((s) => h('option', { value: s, selected: s === (r.stand || '') }, s || 'Vælg stand'))),
+          r.stand ? null : h('span', { class: 'hint' }, 'Vælg den her, så udfylder appen den på alle salgssider. eBay kan ikke fortsætte uden.')),
         upload, h('p', { class: 'hint' }, 'Én side ad gangen. Du tjekker annoncen og trykker selv Udgiv og derefter Næste.'));
       update();
     }
@@ -2704,8 +2890,10 @@ function publishData(pf) {
     condition: r.stand || '',
     weightKg: r.packageWeightKg || r.ident.weightKg || 0,
     weightEstimated: !r.packageWeightKg,
+    sizeCm: r.ident.sizeCm || [],
     categoryHint: [r.ident.kategori, r.ident.typeDa || r.ident.product, r.ident.vare].filter(Boolean).join(' '),
     productType: r.ident.typeDa || '',
+    categoryPath: pf === 'dba' ? window.DbaCategories.find(r.ident.typeDa, r.ident.itemType) : [],
     searchQuery: r.ident.searchQuery || r.ident.model || r.name,
     images,
   };

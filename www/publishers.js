@@ -66,7 +66,7 @@
     }
     async function addPhotos(input) {
       if (S.manualRetry && S.photosSent && !input?.files?.length && !photoCount() &&
-          !deepAll(previewSelector).some(img => !img.complete) && !document.querySelector('[aria-busy=true],progress') &&
+          !deepAll(previewSelector).some(img => img.complete === false) && !document.querySelector('[aria-busy=true],progress') &&
           window.confirm('Siden viser ingen fotos endnu. Har du tjekket, at overførslen er stoppet, og vil du sende billederne igen?')) {
         S.photosSent = false;
         S.done.img = false;
@@ -102,7 +102,7 @@
       [...document.querySelectorAll('dialog[open],[role=dialog],[aria-modal=true]')].some(el => visible(el) &&
         /samtykke|cookie|log ind|logga in|sign in|captcha|privatliv|mitid|verify yourself|betal/i.test(el.innerText));
     const pageForListing = () => ({
-      dba: /^\/recommerce\/create(?:\/|$)/, gul: /^\/annonce\/opret(?:\/|$)/,
+      dba: /^\/recommerce\/(?:create|delivery)(?:\/|$)/, gul: /^\/annonce\/opret(?:\/|$)/,
       tradera: /^\/selling\/(?:new|draft)(?:\/|$)/, ebay: /^\/(?:sl|lstng|sell)\//,
     })[site]?.test(location.pathname) && !/\/(?:checkout|payment|auth|login|challenge|captcha|success|confirmation)(\/|$)/i.test(location.pathname);
     const canEdit = () => pageForListing() && !protectedPage();
@@ -110,7 +110,7 @@
     function names(el) {
       const host = el.getRootNode()?.host;
       return [el.name, el.id, el.getAttribute('aria-label'), el.labels?.[0]?.childNodes[0]?.textContent,
-        el.placeholder, host?.getAttribute('label'), host?.getAttribute('name'), el.closest('fieldset')?.querySelector('legend')?.textContent]
+        el.placeholder, host?.getAttribute('label'), host?.getAttribute('aria-label'), host?.getAttribute('name'), el.closest('fieldset')?.querySelector('legend')?.textContent]
         .filter(Boolean).map(s => norm(s.replace(/([a-z])([A-Z])/g, '$1 $2')));
     }
     function selectChoice(options, wanted, label = labelOf) {
@@ -121,13 +121,14 @@
       return null;
     }
     const conditionLabels = {
-      'Ny': ['Ny', 'New', 'Nytt', 'Oanvänd'],
-      'Som ny': ['Som ny', 'Næsten som ny', 'Nyskick', 'Like new', 'Used - Like New'],
-      'Brugt, god stand': ['Brugt, god stand', 'God, men brugt', 'God stand', 'Gott skick', 'Used - Good', 'Brugt', 'Used', 'Begagnad', 'Pre-owned'],
-      'Brugt, slidt': ['Brugt, slidt', 'Slidt', 'Slitet skick', 'Used - Acceptable', 'Brugt', 'Used', 'Begagnad', 'Pre-owned'],
-      'Defekt eller til reservedele': ['Defekt', 'Defekt eller til reservedele', 'For parts or not working', 'Reservdelar'],
+      'Ny': ['Ny', 'Helt ny - uåbnet/med prismærke', 'New', 'Nytt', 'Oanvänd'],
+      'Som ny': ['Som ny', 'Som ny - ingen synlige brugsspor', 'Næsten som ny', 'Nyskick', 'Like new', 'Used - Like New'],
+      'Brugt, god stand': ['Brugt, god stand', 'Brugt - men i god stand', 'God, men brugt', 'God stand', 'Gott skick', 'Used - Good', 'Brugt', 'Used', 'Begagnad', 'Pre-owned'],
+      'Brugt, slidt': ['Brugt, slidt', 'Brugt - med synlige brugsspor', 'Slidt', 'Slitet skick', 'Used - Acceptable', 'Brugt', 'Used', 'Begagnad', 'Pre-owned'],
+      'Defekt eller til reservedele': ['Defekt', 'Skal repareres', 'Defekt eller til reservedele', 'For parts or not working', 'Reservdelar'],
     };
     function categoryNames() {
+      if (d.categoryPath?.length) return { main: [d.categoryPath[0]], sub: [d.categoryPath[1]], product: [d.categoryPath[2]] };
       const type = norm(d.productType);
       const routes = [
         [/^(gamingstol|kontorstol|skrivebordsstol)$/, ['Bolig', 'Møbler', 'Möbler', 'Furniture'], ['Kontorstole', 'Kontorsstolar', 'Office chairs']],
@@ -164,6 +165,7 @@
         ['main', 'Hovedkategori', /^(?:main category|root category|hovedkategori|huvudkategori|category level 1)$/, categories.main],
         ['sub', 'Underkategori', /^(?:sub ?category|underkategori|category level [23])$/, categories.sub],
         ['cat', 'Kategori', /^(?:kategori|category|category id)$/, categories.sub],
+        ['prodcat', 'Produktkategori', /^produktkategori$/, categories.product || [d.productType]],
         ['ptype', 'Produkttype', /^(?:produkttype|product type|produkttyp|varetype)$/, [d.productType]],
         ['cond', 'Stand', /^(?:varens stand|stand|condition|condition id|skick|varans skick)$/, conditionLabels[d.condition] || []],
         ['brand', 'Mærke', /^(?:mærke|brand|mærkevare|fabrikat|varumärke|märke|manufacturer)$/, [d.brand]],
@@ -185,7 +187,8 @@
           const label = el => el.tagName === 'OPTION' ? el.textContent : labelOf(el);
           const choice = selectChoice(choices, values, label);
           if (!choice) {
-            if (values.some(Boolean) || field.required) mark(key, false, title);
+            if (key === 'cond' && !values.length) mark(key, false, 'Vælg varens stand');
+            else if (values.some(Boolean) || field.required) mark(key, false, title);
             continue;
           }
           if (radios && !choice.checked) {
@@ -194,15 +197,16 @@
           }
           else if (!radios && !choice.selected) setVal(field, choice.value);
           mark(key, field.isConnected && (radios ? choice.checked : choice.selected), title + ' · ' + label(choice));
-        } else if (values[0] && !['main', 'sub', 'cat', 'cond'].includes(key)) {
+        } else if (values[0] && !['main', 'sub', 'cat', 'prodcat', 'cond'].includes(key)) {
           mark(key, setVal(field, values[0]), title);
         }
       }
     }
-    const previewSelector = '[data-testid="image-preview"] img,[data-testid="photo-preview"] img,.image-preview img,.photo-preview img,[data-uploaded="true"] img';
+    const previewSelector = '[data-testid="image-preview"] img,[data-testid="photo-preview"] img,.image-preview img,.photo-preview img,[data-uploaded="true"] img,button[aria-label^="Rediger billede"] img,' +
+      '[aria-roledescription=sortable][style*="https:"]'; // GulogGratis viser fotos som baggrund
     function photoCount() {
       const previews = deepAll(previewSelector);
-      return previews.filter(img => visible(img) && img.complete && img.naturalWidth > 0).length;
+      return previews.filter(el => visible(el) && (el.tagName !== 'IMG' || (el.complete && el.naturalWidth > 0))).length;
     }
     function missingFields() {
       const missing = deepAll('input,select,textarea,[aria-required=true]').filter(el => visible(el) &&
@@ -237,6 +241,8 @@
         S.done.review = true;
         step.click();
       }
+      if (site === 'dba' && d.categoryPath && !missing.length && S.log.every(item => item.ok) && count === d.images?.length && count > 0 &&
+          ['main', 'sub', 'title', 'desc', 'price', 'cond'].every(key => S.done[key])) dbaNextStep();
       banner(missing.length ? 'Udfyld de markerede felter på siden.' : 'Kontrollér felterne og billederne inden udgivelse.');
     }
 
@@ -333,14 +339,46 @@
     const signedOut = () => /log ind|login|sign in|logga in/i.test(document.title) || /\/login|signin\./i.test(location.pathname);
 
     /* ---------------- DBA ---------------- */
+    const dbaDelivery = () => site === 'dba' && location.pathname.startsWith('/recommerce/delivery');
+    // Fragttrinnet: vælg pakkestørrelse efter varens mål og vægt, som AI'en skønner ud fra fotoet. "Fortsæt" her accepterer vilkårene for Fiks færdig
+    // og deler sælgerens adresse, så den knap trykker sælgeren altid selv på.
+    async function dbaPackage() {
+      const kg = Number(d.weightKg) || 0;
+      const pickup = 'Jeg kan ikke sende varen';
+      const sides = [...(d.sizeCm || [])].map(cm => cm + 2).sort((a, b) => b - a); // plads til indpakning
+      const size = [['Ekstra lille', 3, 45, 30, 15], ['Lille', 5, 50, 40, 20], ['Mellem', 10, 50, 40, 20], ['Stor', 15, 80, 50, 30], ['Ekstra stor', 20, 100, 50, 40]]
+        .find(([, max, ...box]) => kg <= max && sides.every((cm, i) => cm <= box[i]));
+      // Et møbel uden mål passer sjældent i DBA's største pakke (100 x 50 x 40 cm).
+      const wanted = !kg ? '' : d.itemType === 'furniture' && d.weightEstimated && !sides.length ? pickup : size?.[0] || pickup;
+      const title = r => document.getElementById(r.getAttribute('aria-labelledby'))?.innerText || r.closest('w-card')?.querySelector('h3')?.innerText;
+      const radios = await waitFor(() => { const all = [...document.querySelectorAll('w-radio[name=package-size]')]; return all.length ? all : null; });
+      const chosen = r => r.checked || r.hasAttribute('checked') || !!r.shadowRoot?.querySelector('input')?.checked;
+      const pick = (radios || []).find(chosen) || (wanted && (radios || []).find(r => norm(title(r)) === norm(wanted)));
+      if (pick && !chosen(pick) && canEdit()) { (pick.shadowRoot?.querySelector('input') || pick).click(); await sleep(500); }
+      if (pick && chosen(pick)) mark('ship', !d.weightEstimated, 'Pakke · ' + title(pick).trim() + (d.weightEstimated ? ' (skøn, tjek størrelsen)' : ''));
+      else mark('ship', false, 'Vælg pakkestørrelse');
+      banner('Tryk selv på Fortsæt. Dér siger du ja til DBA’s vilkår for Fiks færdig. Vælg bagefter den gratis annonce.');
+    }
+    // Fra kladden til fragttrinnet. Kun én gang pr. kladde, så "Gå tilbage" ikke sender sælgeren frem igen.
+    function dbaNextStep() {
+      const key = '__sa_next_' + location.pathname;
+      const buttons = [...document.querySelectorAll('w-button,button')].filter(b => visible(b) && norm(b.innerText) === 'fortsæt');
+      const terms = /ved at (?:fortsætte|trykke)|samtykke|accepterer|vilkår/i.test(document.querySelector('form,main')?.innerText || '');
+      if (buttons.length !== 1 || terms || sessionStorage.getItem(key)) return;
+      sessionStorage.setItem(key, '1');
+      buttons[0].click();
+    }
     async function dba() {
+      if (dbaDelivery()) return dbaPackage();
       if (location.pathname.startsWith('/create-item/start')) {
         // "Markedspladsen" er en formular i en indkapslet komponent. Den opretter kun en kladde.
         const form = await waitFor(() => {
           const forms = deepAll('form[action*="/api/create"]').filter(f => {
             const url = new URL(f.action);
             return url.origin === location.origin && /\/api\/create\/?$/.test(url.pathname) &&
-              /markedspladsen/i.test(f.innerText) && !/bilbasen|motor|job|udgiv|betaling/i.test(f.innerText);
+              // DBA viser nu kortets tekst uden for formularen; det skjulte felt fortæller, hvilken slags annonce det er.
+              (f.querySelector('input[name=adType]')?.value === 'recommerce' || /markedspladsen/i.test(f.innerText)) &&
+              !/bilbasen|motor|job|udgiv|betaling/i.test(f.innerText);
           });
           return forms.length === 1 ? forms[0] : null;
         }, 10000);
@@ -369,6 +407,10 @@
       const pw = [...document.querySelectorAll('w-textfield')].find((w) => (w.getAttribute('label') || '') === 'Pris');
       const amount = pw?.shadowRoot?.querySelector('input');
       mark('price', amount && d.price && priceMatchesCurrency(amount) && setVal(amount, d.price), 'Pris');
+      // Hver liste kommer først frem, når DBA har gemt valget i den forrige.
+      for (const key of ['main', 'sub', 'prodcat'].slice(0, d.categoryPath?.filter(Boolean).length || 0)) {
+        if (!await waitFor(() => { completeDetails(); return S.done[key]; }, 8000)) break;
+      }
       // Kategori: DBA's egen AI foreslår kategorier ud fra billeder og overskrift. Vælg det bedste forslag.
       if (!S.done.cat && !S.done.sub) {
         await sleep(1500);
@@ -392,7 +434,9 @@
       if (!canEdit() || !wanted.some(Boolean)) return null;
       const candidates = [...document.querySelectorAll('button[type=button],[role=combobox]')].filter(el => visible(el) &&
         !el.matches('button:not([type=button]),a,input[type=submit]') && !edited(el) &&
-        (names(el).some(s => labelRe.test(s)) || labelRe.test(el.closest('[data-field],fieldset')?.querySelector('label,legend')?.innerText || '')));
+        (names(el).some(s => labelRe.test(s)) || labelRe.test(el.closest('[data-field],fieldset')?.querySelector('label,legend')?.innerText || '') ||
+          // Forsendelse har ingen label, kun afsnittets overskrift.
+          (!el.labels?.length && labelRe.test(norm(el.closest('section')?.querySelector('h3')?.innerText)))));
       if (candidates.length !== 1) return null;
       const btn = candidates[0];
       const current = selectChoice([btn], wanted, el => el.innerText);
@@ -400,19 +444,28 @@
       btn.click();
       await sleep(350);
       if (!canEdit()) return null;
+      const panels = [...document.querySelectorAll('[role=listbox],[role=dialog],dialog[open]')].filter(visible).filter(p => p.querySelector('[role=option],button[type=button]'));
+      // Siden har også en reklame (GG+) liggende som åben dialog. Den rigtige liste har feltets navn som overskrift.
       const panel = document.getElementById(btn.getAttribute('aria-controls')) ||
-        [...document.querySelectorAll('[role=listbox],[role=dialog],dialog[open]')].filter(visible).find(p => p.querySelector('[role=option],button[type=button]'));
+        panels.find(p => labelRe.test(norm(p.querySelector('h2,h3')?.innerText))) || (panels.length === 1 ? panels[0] : null);
       if (!panel) return null;
       const options = [...panel.querySelectorAll('[role=option],button[type=button]')].filter(el => visible(el) && !el.matches('button:not([type=button]),a,[type=submit]'));
       const choice = selectChoice(options, wanted, el => el.innerText);
       if (!choice) {
-        btn.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true }));
+        const close = panel.querySelector('button[title=Luk]');
+        if (close) close.click(); else btn.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true }));
         return null;
       }
       const text = choice.innerText.trim();
       choice.click();
       await sleep(350);
       return norm(btn.innerText).includes(norm(text)) || choice.getAttribute('aria-selected') === 'true' ? text : null;
+    }
+    // Reklamen for abonnementet GG+ lægger sig over formularen. Kun krydset trykkes, aldrig tilbuddet.
+    function closeAdvert() {
+      for (const ad of document.querySelectorAll('dialog[open]')) {
+        if (visible(ad) && /^få flere fordele/i.test(norm(ad.querySelector('h2')?.innerText))) ad.querySelector('header button[title=Luk]')?.click();
+      }
     }
     function closeListingTip() {
       if (protectedPage()) return;
@@ -433,6 +486,7 @@
     async function gul() {
       if (signedOut()) return banner('Log ind på GulogGratis. Så fortsætter jeg bagefter.');
       if (!/\/annonce\/opret/.test(location.pathname)) return;
+      closeAdvert();
       closeListingTip();
       if (!canEdit()) return;
       const file = await waitFor(() => imageField() || document.querySelector('#title,input[name=title]'));
@@ -440,6 +494,8 @@
       if (file?.type === 'file') await addPhotos(file);
       completeDetails();
       refillText();
+      const current = document.querySelector('button#category')?.innerText.replace(/\s+/g, ' ').trim();
+      if (current && !/^vælg/i.test(current)) mark('cat', true, 'Kategori: ' + current);
       if (!S.done.cat && !S.done.sub) {
         const cats = categoryNames();
         for (const [key, title, pattern, choices] of [
@@ -457,11 +513,17 @@
           if (!r.length) completeDetails();
           return r.length || S.done.sub || S.done.cat ? r : null;
         }, 8000);
-        const pick = matchingCategory(sugg || [], r => r.labels?.[0]?.innerText);
+        const label = r => (r.labels?.[0]?.innerText || '').replace(/\s+/g, ' ').trim();
+        // Passer intet forslag præcist, er det første i varens egen hovedgruppe det bedste bud. Sidens AI har set fotoene.
+        const main = { electronics: 'elektronik', clothing: 'mode & skønhed', shoes: 'mode & skønhed', jewelry: 'mode & skønhed',
+          furniture: 'bolig & have', decor: 'bolig & have', kitchen: 'bolig & have', garden: 'bolig & have', tool: 'værktøj & byggematerialer',
+          toy: 'til børn', baby: 'til børn', sport: 'sport & fritid', vehicle_part: 'bil, mc & køretøjer', book_media: 'underholdning & læring' }[d.itemType];
+        const pick = matchingCategory(sugg || [], label) || (main && (sugg || []).find(r => norm(label(r).split('/')[0]) === main));
         if (pick && canEdit() && !edited(pick)) {
-          const txt = ((pick.labels[0] || {}).innerText || '').trim();
+          const txt = label(pick);
           pick.click(); await sleep(1500);
-          mark('cat', pick.isConnected && pick.checked, 'Kategori: ' + txt);
+          // Listen med forslag forsvinder, når valget er taget; så står kategorien på en knap.
+          mark('cat', pick.isConnected ? pick.checked : [...document.querySelectorAll('button')].some(b => visible(b) && norm(b.innerText) === norm(txt)), 'Kategori: ' + txt);
         } else if (!S.done.sub && !S.done.cat) mark('cat', false, 'Vælg hovedkategori og underkategori på GulogGratis');
       }
       const title = await waitFor(() => document.getElementById('title') || document.querySelector('input[name=title]'), 4500);
@@ -488,6 +550,7 @@
       mark('title', !!t && t.value === d.title, 'Overskrift');
       mark('desc', !!de && de.value === d.description, 'Beskrivelse');
       mark('price', !!pr && pr.value === String(d.price), pr ? `Pris: ${d.price} kr.` : 'Skriv prisen selv (vælg forsendelse først)');
+      closeAdvert();
       banner('Tjek annoncen og tryk Opret annonce.');
     }
 
@@ -512,6 +575,15 @@
           return;
         }
         return banner('Vælg den rigtige vare eller "Continue without match".');
+      }
+      // Trinnet før selve annoncen: eBay vil kun kende standen.
+      if (/\/sl\/prelist\/identify/.test(location.pathname)) {
+        await waitFor(() => { completeDetails(); return 'cond' in S.done; }, 8000);
+        const next = S.done.cond && await waitFor(() => stepButton(/^continue to listing$/), 4000);
+        if (!next) return banner('Vælg varens stand, og tryk "Continue to listing". Så fortsætter jeg.');
+        next.click();
+        if (await waitFor(() => canEdit() && !/\/sl\/prelist\//.test(location.pathname), 8000)) await genericForm();
+        return;
       }
       if (/^\/(sl|lstng|sell)\//.test(location.pathname)) await genericForm('eBay');
     }
@@ -593,7 +665,7 @@
     }
     Promise.resolve(run ? run() : null)
       .then(() => {
-        if (canEdit() && !/\/sl\/prelist\//.test(location.pathname)) {
+        if (canEdit() && !dbaDelivery() && !/\/sl\/prelist\//.test(location.pathname)) {
           review();
           watchForm();
         }
