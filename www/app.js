@@ -624,7 +624,7 @@ function assessPrice(ident, comps, target) {
   }
   const exact = comps.filter((c) => !c.sandbox && (c.match === 'model' || !c.match));
   const similar = comps.filter((c) => !c.sandbox && c.match === 'similar' && c.stand === target);
-  return { stats: computeStats(ident.model ? exact : similar.length >= 3 ? similar : [], target), priceCheck: null };
+  return { stats: computeStats(ident.model ? exact : similar.length >= (ident.maerke ? 1 : 3) ? similar : [], target), priceCheck: null };
 }
 
 function reassessPrice(result) {
@@ -1743,21 +1743,30 @@ const MATERIAL_DA = {
 // Læser svaret på den korte opgave ("Item: knife block"). Navnet slås op, så modellen ikke selv skal oversætte.
 function readShortAnswer(text) {
   const line = (key) => cleanVal((String(text).match(new RegExp('^[\\s*-]*' + key + '[\\s*]*:[\\s*]*(.*)$', 'im'))?.[1] || '').replace(/[\s*.]+$/, ''));
-  const name = line('Item').toLowerCase();
+  const item = line('Item').toLowerCase();
+  const group = line('Group').toLowerCase();
   const blocked = /^no\b/i.test(line('Allowed'));
-  const known = window.ItemNames.find(name);
   const brand = line('Brand');
   const model = line('Model');
+  const name = withoutIdentity(item, brand, model) || item;
+  const known = window.ItemNames.find(name);
   if (!name && !model && !blocked) return null;
   return {
-    listing_allowed: !blocked && window.SaleGuard.check({ item_type: name, product: name }).allowed,
-    safety_category: 'none', item_type: known?.type || 'other', brand, model,
+    listing_allowed: !blocked && window.SaleGuard.check({ item_type: item, product: item }).allowed,
+    safety_category: 'none', item_type: known?.type || (window.LocalPrompts.TYPES.split('|').includes(group) ? group : 'other'), brand, model,
     product: known?.en || name, product_da: known?.da || name, product_type_da: known?.da || name,
     search_en: [brand, model || known?.en || name].filter(Boolean).join(' '),
+    search_da: [brand, model || known?.da || name].filter(Boolean).join(' '),
     // En farve uden dansk navn udelades, så der ikke kommer engelsk i den danske annonce.
     attributes: { colour: colourIn('en', normalizeColourDa(line('Colou?r'))) ? line('Colou?r') : '', material: MATERIAL_DA[line('Material').toLowerCase()] || '' },
     name_unknown: !known,
+    size_cm: (line('Size').match(/\d+(?:[.,]\d+)?/g) || []).map((n) => Number(n.replace(',', '.'))),
+    weight_kg: shortWeight(line('Weight')),
   };
+}
+function shortWeight(text) {
+  const [, number, unit] = text.match(/(\d+(?:[.,]\d+)?)\s*(kg|g)?\b/i) || [];
+  return number ? Number(number.replace(',', '.')) / (/^g$/i.test(unit) ? 1000 : 1) : 0;
 }
 
 async function identifyLocal(images, ocr, id) {
@@ -1771,7 +1780,7 @@ async function identifyLocal(images, ocr, id) {
   if (id !== runId) return;
   extra.paired = compact && views.length > 1 && images[0] !== views[0];
   const parse = (answer) => { const short = readShortAnswer(answer); if (short) return short; try { return extractJson(answer); } catch (e) { return salvageJson(answer); } };
-  const ask1 = () => localAsk({ system: compact ? P.SHORT_SYSTEM : P.IDENTIFY_SYSTEM, images, prompt: P.identifyPrompt({ stand: state.stand, notes: state.notes, ...extra, short: compact }), maxTokens: compact ? 100 : 900, temperature: 0.1 });
+  const ask1 = () => localAsk({ system: compact ? P.SHORT_SYSTEM : P.IDENTIFY_SYSTEM, images, prompt: P.identifyPrompt({ stand: state.stand, notes: state.notes, ...extra, short: compact }), maxTokens: compact ? 140 : 900, temperature: 0.1 });
   const started = Date.now();
   const hasItem = j => [j?.product, j?.product_da, j?.product_type_da, j?.model].some(v => typeof v === 'string' && cleanVal(v));
   let j = parse(await ask1());
@@ -1779,7 +1788,7 @@ async function identifyLocal(images, ocr, id) {
   if (!safety.allowed) throw new ApiError('restricted', safety.message);
   if (!hasItem(j) && !compact && id === runId && Date.now() - started < 15000) {
     logError('identify-retry', new Error('Ingen genkendelig vare i første svar.'));
-    j = parse(await localAsk({ system: P.SHORT_SYSTEM, images: images.slice(0, 1), prompt: P.identifyPrompt({ stand: state.stand, notes: state.notes, short: true, ocrText: extra.ocrText.slice(0, 500) }), maxTokens: 100, temperature: 0.1 }));
+    j = parse(await localAsk({ system: P.SHORT_SYSTEM, images: images.slice(0, 1), prompt: P.identifyPrompt({ stand: state.stand, notes: state.notes, short: true, ocrText: extra.ocrText.slice(0, 500) }), maxTokens: 140, temperature: 0.1 }));
   }
   safety = window.SaleGuard.check(j);
   if (!safety.allowed) throw new ApiError('restricted', safety.message);
@@ -1861,6 +1870,8 @@ function normalizeIdent(j, product) {
     labelText: String(j.label_text || '').slice(0, 1500),
     modelOnLabel: !!model && !!j.label_text && (String(j.label_text).toLowerCase().replace(/[^a-z0-9]/g, '').includes(model.toLowerCase().replace(/[^a-z0-9]/g, ''))),
     weightKg: (Number(j.weight_kg) > 0 && Number(j.weight_kg) < 500) ? Number(j.weight_kg) : (TYPE_WEIGHT[itemType] ?? 2),
+    // Målene er AI'ens skøn ud fra fotoet og bruges kun til at foreslå en pakkestørrelse.
+    sizeCm: Array.isArray(j.size_cm) && j.size_cm.length === 3 && j.size_cm.every((n) => Number(n) > 0 && Number(n) < 1000) ? j.size_cm.map(Number) : [],
     searchQuery: searchEn,
     searchQueryDa: String(j.search_da || j.product_da || searchEn).trim(),
     missing: window.SaleGuard.cleanFacts((Array.isArray(j.missing) ? j.missing : []).map(String).filter(Boolean), j.item_type).slice(0, 3),
@@ -2066,6 +2077,25 @@ function finishListing(raw, lang, stand, shipping) {
   if (cond) lines.push(cond[1]);
   lines.push((SHIP_TXT[shipping] || SHIP_TXT.koeber)[lang]);
   return { titel, beskrivelse: lines.join('\n') };
+}
+
+// Stand kan vælges efter, at annoncen er skrevet. Kun standen skiftes; sælgerens egne rettelser bliver stående.
+function setStand(r, stand) {
+  const target = targetCondition(r.ident, stand);
+  r.stand = stand;
+  for (const [pf, l] of Object.entries(r.listings || {})) {
+    const lang = window.Publishers.SITES[pf].lang;
+    const all = Object.values(COND_TXT).map((c) => c[lang]);
+    const [tag, line] = COND_TXT[stand]?.[lang] || ['', ''];
+    const base = all.reduce((t, [old]) => old && t.endsWith(` - ${old}`) ? t.slice(0, -old.length - 3) : t, l.titel);
+    const lines = l.beskrivelse.split('\n').filter((x) => !all.some(([, old]) => old === x.trim()));
+    const ship = lines.findIndex((x) => Object.values(SHIP_TXT).some((t) => t[lang] === x.trim()));
+    if (line) lines.splice(ship < 0 ? lines.length : ship, 0, line);
+    r.listings[pf] = { ...l, beskrivelse: lines.join('\n'),
+      titel: tag && base.length + tag.length + 3 <= PLATFORMS[pf].maxTitle ? `${base} - ${tag}` : base };
+  }
+  if (target !== r.target) { r.target = target; reassessPrice(r); }
+  persistResult(r);
 }
 
 const COLOUR_SV = { sort: 'svart', hvid: 'vit', rød: 'röd', grøn: 'grön', lyserød: 'rosa', lilla: 'lila', sølv: 'silver', marineblå: 'marinblå', grå: 'grå', blå: 'blå', gul: 'gul', brun: 'brun', beige: 'beige', orange: 'orange', guld: 'guld' };
@@ -2818,6 +2848,10 @@ function viewResult() {
           h('input', { type: 'checkbox', id: 'upload-' + k, checked: r.uploadChoices[k] ?? settings.platforms[k], onchange: e => {
             r.uploadChoices[k] = e.target.checked; persistResult(r); update();
           } }), PLATFORMS[k].name))),
+        h('div', { class: 'field' }, h('label', { for: 'r-stand' }, 'Varens stand'),
+          h('select', { id: 'r-stand', onchange: (e) => { setStand(r, e.target.value); render(); } },
+            STAND.map((s) => h('option', { value: s, selected: s === (r.stand || '') }, s || 'Vælg stand'))),
+          r.stand ? null : h('span', { class: 'hint' }, 'Vælg den her, så udfylder appen den på alle salgssider. eBay kan ikke fortsætte uden.')),
         upload, h('p', { class: 'hint' }, 'Én side ad gangen. Du tjekker annoncen og trykker selv Udgiv og derefter Næste.'));
       update();
     }
@@ -2856,8 +2890,10 @@ function publishData(pf) {
     condition: r.stand || '',
     weightKg: r.packageWeightKg || r.ident.weightKg || 0,
     weightEstimated: !r.packageWeightKg,
+    sizeCm: r.ident.sizeCm || [],
     categoryHint: [r.ident.kategori, r.ident.typeDa || r.ident.product, r.ident.vare].filter(Boolean).join(' '),
     productType: r.ident.typeDa || '',
+    categoryPath: pf === 'dba' ? window.DbaCategories.find(r.ident.typeDa, r.ident.itemType) : [],
     searchQuery: r.ident.searchQuery || r.ident.model || r.name,
     images,
   };

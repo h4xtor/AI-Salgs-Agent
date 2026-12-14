@@ -22,10 +22,13 @@
       notes ? 'Seller notes: ' + notes.slice(0, 350) : '',
       'Answer in English with exactly these lines:',
       'Item: the specific common name of the item, not its group',
+      'Group: one of ' + TYPES,
       'Brand: only a brand name or logo you can read in the photo, else none',
       'Model: only a model code you can read in the photo, else none',
       'Colour: main colour',
       'Material: main material, or unknown',
+      'Size: about how big it is: length x width x height in cm. Guess, numbers only',
+      'Weight: about how many kg it weighs. Guess, number only',
       'Allowed: yes. Write no only for a real firearm, ammunition, illegal drugs or explicit sexual content',
     ].filter(Boolean).join('\n');
     return [
@@ -40,9 +43,10 @@
       stand ? `The seller says the condition is: ${stand}.` : '',
       notes ? `Seller notes: ${notes}` : '',
       'weight_kg = your best estimate of the shipping weight in kg including simple packaging (0 for vehicles and items too big to ship).',
+      'size_cm = your best estimate of the item\'s real [length, width, height] in cm.',
       'search_en = 2-5 English words that find the same kind of item for sale on eBay (brand + model if known, otherwise brand + product type + key feature). For vehicles, search_en and search_da must contain the make and model plus "car"/"bil" and must not contain "parts" or "reservedele". search_da = the same in Danish for DBA.',
       'Return only this JSON:',
-      `{"item_type":"${TYPES}","brand":"","model":"","product":"short English name: brand + model or product type","product_da":"kort dansk navn: mærke + model eller type","product_type_da":"konkret dansk varetype uden mærke eller model","category":"","attributes":{"colour":"","material":"","size":"","other":""},"condition_guess":"new|like new|used|worn|broken","condition_notes":"visible wear or damage, or \"\"","facts":["short visible facts"],"missing":["spørgsmål på dansk"],"search_en":"","search_da":"","weight_kg":0,"confidence":0.0,"listing_allowed":true,"safety_category":"none"}`,
+      `{"item_type":"${TYPES}","brand":"","model":"","product":"short English name: brand + model or product type","product_da":"kort dansk navn: mærke + model eller type","product_type_da":"konkret dansk varetype uden mærke eller model","category":"","attributes":{"colour":"","material":"","size":"","other":""},"condition_guess":"new|like new|used|worn|broken","condition_notes":"visible wear or damage, or \"\"","facts":["short visible facts"],"missing":["spørgsmål på dansk"],"search_en":"","search_da":"","size_cm":[0,0,0],"weight_kg":0,"confidence":0.0,"listing_allowed":true,"safety_category":"none"}`,
     ].filter(Boolean).join('\n');
   }
 

@@ -246,6 +246,10 @@
       .filter((w) => (w.length >= 3 || /\d/.test(w)) && !GENERIC.has(w) && !DESCRIPTOR.test(w));
     if (!words.length) return () => false;
     const digitWords = words.filter((w) => /\d/.test(w));
+    // Mærket alene er ikke nok: "SmartThings hub" må ikke prissættes efter en SmartThings-sensor.
+    const stem = (w) => (w.length >= 5 ? w.replace(/(?:er|s|e)$/, '') : w);
+    const typeWords = brandName ? [...new Set([base, ident.typeDa, ident.product].join(' ').toLowerCase().split(/[^a-z0-9æøåäö]+/)
+      .filter((w) => w.length >= 3 && !brandName.includes(fold(w)) && !GENERIC.has(w) && !DESCRIPTOR.test(w)).map(stem))] : [];
     const model = fold(ident.model).trim();
     const shortModel = /^[a-z0-9]$/.test(model) ? model : '';
     const productWords = shortModel ? (fold([base, ident.product, ident.vare, ident.typeDa].filter(Boolean).join(' ')).match(/[a-z]+/g) || [])
@@ -260,6 +264,7 @@
       }
       // Mærket skal med, hvis vi kender det; ellers skal de fleste ord passe.
       if (!matchesBrand(fold(title)) || (chair && !fullChair(fold(title), ident.details?.size || ident.size))) return false;
+      if (typeWords.length && !typeWords.some((w) => t.includes(w))) return false;
       const hits = words.filter((w) => t.includes(w)).length;
       // "Skuffer til Pax garderobe", "cover for iPhone": tilbehør TIL varen, ikke varen selv.
       const first = Math.min(...words.map((w) => t.indexOf(w)).filter((i) => i >= 0));
