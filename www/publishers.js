@@ -11,6 +11,8 @@
     gul: { name: 'GulogGratis', login: 'https://www.guloggratis.dk/', start: 'https://www.guloggratis.dk/annonce/opret', lang: 'da' },
     ebay: { name: 'eBay', login: 'https://www.ebay.com/mys/home', start: 'https://www.ebay.com/sl/prelist/suggest', lang: 'en' },
     tradera: { name: 'Tradera', login: 'https://www.tradera.com/login', start: 'https://www.tradera.com/selling/new', lang: 'sv' },
+    // Kun login til prissøgning. Facebook har ingen annonce-udfyldning endnu (ingen start).
+    facebook: { name: 'Facebook', login: 'https://www.facebook.com/marketplace/', lang: 'da', searchOnly: true },
   };
 
   // Hele denne funktion sendes som tekst ind i salgssiden og køres dér.
