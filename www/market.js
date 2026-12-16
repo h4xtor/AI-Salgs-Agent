@@ -147,6 +147,35 @@
     return out;
   }
 
+  /* ---------- Facebook Marketplace ---------- */
+  // Kun når sælgeren selv er logget ind på Facebook i appen. Søgesiden bygges i
+  // browseren, så kortene har ingen faste klassenavne: et kort er et link til
+  // /marketplace/item/<id>, og teksterne i det står i rækkefølgen pris, titel, sted.
+  const FB_PRICE = /^(?:DKK|kr\.?)\s*\d[\d.,\s\u00a0]*$|^\d[\d.,\s\u00a0]*\s*(?:kr\.?|DKK|,-)$/i;
+  function parseFacebook(html) {
+    const doc = new DOMParser().parseFromString(html, 'text/html');
+    const out = [];
+    const seen = new Set();
+    for (const a of doc.querySelectorAll('a[href*="/marketplace/item/"]')) {
+      const id = /\/marketplace\/item\/(\d{5,})/.exec(a.getAttribute('href') || '')?.[1];
+      if (!id || seen.has(id)) continue;
+      const texts = [...a.querySelectorAll('span, div')]
+        .filter((e) => !e.children.length)
+        .map((e) => e.textContent.replace(/\s+/g, ' ').trim())
+        .filter(Boolean);
+      const priceIndex = texts.findIndex((t) => FB_PRICE.test(t));
+      if (priceIndex < 0) continue; // "Gratis" og kort uden pris tæller ikke
+      const price = parsePrice(texts[priceIndex]);
+      // Ved nedsat pris står den gamle pris lige efter den nye; den springes over.
+      const titel = texts.slice(priceIndex + 1).find((t) => !FB_PRICE.test(t) && t.length > 2);
+      if (!price || !titel) continue;
+      seen.add(id);
+      out.push({ kilde: 'Facebook', titel, pris: price.value, valuta: price.currency, url: 'https://www.facebook.com/marketplace/item/' + id + '/',
+        stand: conditionFromText(titel), listedCondition: advertisedCondition(titel), type: 'udbudt' });
+    }
+    return out;
+  }
+
   /* ---------- samme vare? ---------- */
   const esc = (x) => x.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
 
@@ -281,6 +310,7 @@
       ebay: `https://www.ebay.com/sch/i.html?_nkw=${q}&_ipg=120`,
       dba: `https://www.dba.dk/recommerce/forsale/search?q=${q}`,
       gul: `https://www.guloggratis.dk/kategori/q-${q}`,
+      facebook: `https://www.facebook.com/marketplace/search/?query=${q}`,
     };
   }
 
@@ -289,7 +319,7 @@
     const url = String(res?.finalUrl || '').split(/[?#]/)[0];
     const title = String(res?.title || '');
     const htmlStart = String(res?.html || '').slice(0, 2000);
-    return /signin\.|\/(?:signin|login|captcha|splashui|challenge)(?:\/|$)/i.test(url) ||
+    return /signin\.|\/(?:signin|login|captcha|splashui|challenge|checkpoint)(?:\/|$|\.php)/i.test(url) ||
       /\bsign in\b|\blog ind\b|captcha|are you a robot|not a robot|robot check|robot-?tjek|verify you are human|security measure|pardon our interruption/i.test(title) ||
       /captcha-delivery\.com|geo\.captcha|cf-challenge|px-captcha/i.test(`${url} ${htmlStart}`);
   }
@@ -309,8 +339,10 @@
   /**
    * Søger på eBay, DBA og GulogGratis via fetchPage(url) -> {html, finalUrl, title}.
    * Returnerer {comps, sources:{ebay:{ok,found,matched,error}, dba:{...}, gul:{...}}}
+   * Med options.facebook (sælgeren er logget ind på Facebook i appen) søges også
+   * Facebook Marketplace via options.fetchFacebook(url), som bruger sælgerens egen session.
    */
-  async function research(ident, fetchPage) {
+  async function research(ident, fetchPage, options = {}) {
     const query = ident.searchQuery || ident.model || ident.vare;
     const queryDa = ident.searchQueryDa || query;
     const urls = { ebay: searchUrls(query).ebay, dba: searchUrls(queryDa).dba, gul: searchUrls(queryDa).gul };
@@ -322,19 +354,28 @@
       ['dba', urls.dba, (h) => parseDba(h)],
       ['gul', urls.gul, (h) => parseGul(h)],
     ];
-    await Promise.all(jobs.map(async ([key, url, parse]) => {
+    if (options.facebook && typeof options.fetchFacebook === 'function') {
+      urls.facebook = searchUrls(queryDa).facebook;
+      matchers.facebook = makeMatcher(ident, 'da');
+      jobs.push(['facebook', urls.facebook, (h) => parseFacebook(h), options.fetchFacebook]);
+    }
+    await Promise.all(jobs.map(async ([key, url, parse, fetcher = fetchPage]) => {
       try {
         let res;
         try {
-          res = await fetchPage(url);
+          res = await fetcher(url);
         } catch (e1) {
+          // Facebook prøves kun én gang: en afvist session skal ikke hamres på igen.
+          if (key === 'facebook') throw e1;
           // Ét ekstra forsøg ved netværksfejl/timeout (mobilnet er ustabilt).
           // Login-/robot-sider retry'es IKKE - de kræver brugerens egen handling.
           await new Promise((r) => setTimeout(r, 700));
-          res = await fetchPage(url);
+          res = await fetcher(url);
         }
         if (looksBlocked(res)) {
-          sources[key] = { ok: false, url, error: 'Siden bad om login eller robot-tjek. Åbn søgelinket selv, og tilføj en pris manuelt.' };
+          sources[key] = { ok: false, url, loginRequired: key === 'facebook', error: key === 'facebook'
+            ? 'Facebook bad om login eller bekræftelse. Log ind på Facebook igen under Salgssider.'
+            : 'Siden bad om login eller robot-tjek. Åbn søgelinket selv, og tilføj en pris manuelt.' };
           return;
         }
         if (/^error page\b|webpage (?:is )?not available|websiden er ikke tilgængelig|^about:blank$/i.test(res.title) ||
@@ -347,7 +388,7 @@
         sources[key] = { ok: true, url, found: found.length, matched: matched.length };
         all.push(...matched);
       } catch (e) {
-        sources[key] = { ok: false, url, error: (e && e.message) || 'Siden kunne ikke hentes' };
+        sources[key] = { ok: false, url, error: (e && e.message) || 'Siden kunne ikke hentes', loginRequired: key === 'facebook' && e?.code === 'LOGIN' };
       }
     }));
     // Samme annonce kan optræde to gange (samme URL). Samme vare kan også være
@@ -387,6 +428,8 @@
     }
     if (host === 'dba.dk' && /^\/recommerce\/forsale\/item\/\d+\/?$/.test(url.pathname)) return host + url.pathname.replace(/\/$/, '');
     if (host === 'guloggratis.dk' && /^\/annonce\/[^/]+/.test(url.pathname)) return host + '/' + url.pathname.split('/')[2];
+    const fb = host === 'facebook.com' && /^\/marketplace\/item\/(\d+)\/?$/.exec(url.pathname);
+    if (fb) return 'facebook.com/marketplace/item/' + fb[1];
     return '';
   }
 
@@ -404,7 +447,7 @@
       seen.add(key);
       pool.push({ ...comp, dkk, stand: target });
     }
-    const danish = pool.filter((c) => c.valuta === 'DKK' && /^(?:dba\.dk|guloggratis\.dk)\//.test(comparableKey(c.url)));
+    const danish = pool.filter((c) => c.valuta === 'DKK' && /^(?:dba\.dk|guloggratis\.dk|facebook\.com)\//.test(comparableKey(c.url)));
     const selected = danish.length >= 3 ? danish : pool;
     if (selected.length < 3) return { pool: [], reason: 'few', count: selected.length };
     const values = selected.map((c) => c.dkk).sort((a, b) => a - b);
@@ -418,7 +461,7 @@
     return { pool: selected, reason: '', count: selected.length };
   }
 
-  const api = { isChair, chairQuery, pricePool, parsePrice, parseEbay, parseDba, parseGul, conditionFromText, makeMatcher, modelVariants, searchUrls, looksBlocked, research, dedupComps };
+  const api = { isChair, chairQuery, pricePool, parsePrice, parseEbay, parseDba, parseGul, parseFacebook, conditionFromText, makeMatcher, modelVariants, searchUrls, looksBlocked, research, dedupComps };
   if (typeof module !== 'undefined' && module.exports) module.exports = api;
   else root.Market = api;
 })(typeof window !== 'undefined' ? window : globalThis);

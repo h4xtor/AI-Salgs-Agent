@@ -368,13 +368,27 @@ class LocalAiPlugin : Plugin() {
     fun fetchPage(call: PluginCall) {
         val url = call.getString("url") ?: return call.reject("Mangler adresse")
         val allowed = listOf("https://www.ebay.com/", "https://www.ebay.de/", "https://www.ebay.co.uk/", "https://www.dba.dk/", "https://www.guloggratis.dk/", "https://www.tradera.com/", "https://html.duckduckgo.com/")
-        if (allowed.none { url.startsWith(it) }) return call.reject("Siden er ikke tilladt")
+        // Facebook Marketplace kun med sælgerens egen login-session fra salgsside-vinduet.
+        val facebook = url.startsWith("https://www.facebook.com/marketplace/search/")
+        val account = call.getString("account")?.takeIf { it.matches(Regex("a:[a-f0-9]{64}")) }
+        if (facebook && account == null) return call.reject("Log ind i appen først")
+        if (!facebook && allowed.none { url.startsWith(it) }) return call.reject("Siden er ikke tilladt")
         val timeoutMs = (call.getInt("timeoutMs", 25_000) ?: 25_000).toLong()
         val settleMs = (call.getInt("settleMs", 1_200) ?: 1_200).toLong()
         main.post {
             val act = activity ?: return@post call.reject("Appen er ikke åben")
             val root = act.window.decorView as ViewGroup
             val web = WebView(act)
+            if (facebook) {
+                val cookies = if (WebViewFeature.isFeatureSupported(WebViewFeature.MULTI_PROFILE)) {
+                    WebViewCompat.setProfile(web, "market-" + account!!.substring(2))
+                    WebViewCompat.getProfile(web).cookieManager
+                } else CookieManager.getInstance()
+                if (cookies.getCookie("https://www.facebook.com/")?.contains("c_user=") != true) {
+                    web.destroy()
+                    return@post call.reject("Log ind på Facebook under Salgssider", "LOGIN")
+                }
+            }
             val done = AtomicBoolean(false)
             fun finish(html: String?, error: String?) {
                 if (!done.compareAndSet(false, true)) return
@@ -440,11 +454,15 @@ class LocalAiPlugin : Plugin() {
         val account = call.getString("account")?.takeIf { it.matches(Regex("a:[a-f0-9]{64}")) }
             ?: return call.reject("Log ind i appen først")
         val allowed = listOf("https://www.ebay.com/", "https://www.dba.dk/", "https://www.guloggratis.dk/", "https://www.tradera.com/")
-        if (allowed.none { url.startsWith(it) }) return call.reject("Siden er ikke tilladt")
+        // Facebook åbnes kun til login (prissøgning); der udfyldes ingen annonce.
+        val facebook = setup && url.startsWith("https://www.facebook.com/")
+        if (!facebook && allowed.none { url.startsWith(it) }) return call.reject("Siden er ikke tilladt")
         val sellerHost = android.net.Uri.parse(url).host
         val isSellerPage: (String?) -> Boolean = { target ->
             val uri = android.net.Uri.parse(target ?: "")
-            uri.scheme == "https" && uri.host == sellerHost && (uri.port == -1 || uri.port == 443) && uri.userInfo == null
+            val host = uri.host.orEmpty()
+            uri.scheme == "https" && (host == sellerHost || (facebook && (host == "facebook.com" || host.endsWith(".facebook.com")))) &&
+                (uri.port == -1 || uri.port == 443) && uri.userInfo == null
         }
         call.setKeepAlive(true)
         main.post {
@@ -525,7 +543,9 @@ class LocalAiPlugin : Plugin() {
             val authPath = Regex("/(auth|login|log-in|signin|sign-in|challenge|captcha|checkout|payment)(/|$)", RegexOption.IGNORE_CASE)
             var failed = false
             fun needsLogin(target: String?) = failed || !isSellerPage(target) ||
-                authPath.containsMatchIn(android.net.Uri.parse(target).path.orEmpty())
+                authPath.containsMatchIn(android.net.Uri.parse(target).path.orEmpty()) ||
+                // Facebook viser Marketplace også uden login; kun login-cookien c_user tæller.
+                (facebook && publisherCookies?.getCookie("https://www.facebook.com/")?.contains("c_user=") != true)
             fun canFill(): Boolean {
                 if (publisherWeb !== web || script.isEmpty() || needsLogin(web.url)) return false
                 val path = android.net.Uri.parse(web.url).path.orEmpty()
