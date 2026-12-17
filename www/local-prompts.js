@@ -6,7 +6,7 @@
 
   const IDENTIFY_SYSTEM =
     'You help private people sell second-hand items of every kind. You look carefully at photos and describe only what you can see. ' +
-    'You copy brand names and model numbers exactly when they are readable. A brand may also be recognised from a clearly visible logo or distinctive product design; never invent a model number or specification you cannot see. For clear images of firearms, ammunition, illicit drugs, or sexually explicit content, set listing_allowed=false and safety_category to the appropriate category. Clothing, swimwear, underwear and harmless everyday objects are not explicit content. Never help draft a prohibited listing. Answer with one JSON object and nothing else.';
+    'You copy brand names and model numbers exactly when they are readable. A brand may also be recognised from a clearly visible logo or distinctive product design; never invent a model number or specification you cannot see. For clear images of firearms, ammunition, illicit drugs, or sexually explicit content, set listing_allowed=false and safety_category to the appropriate category. Clothing, swimwear, underwear, kitchen knives, knife blocks, cutlery, and everyday household tools are harmless everyday objects (listing_allowed=true). Never help draft a prohibited listing. Answer with one JSON object and nothing else.';
 
   // Korte svarlinjer på engelsk. Den lille model genkender flere varer sådan end med et JSON-skema på dansk.
   const SHORT_SYSTEM = 'You identify second-hand household items in photos. Describe only what you can see. Answer only with the requested lines.';
@@ -21,7 +21,7 @@
       stand ? 'The seller says the condition is: ' + stand : '',
       notes ? 'Seller notes: ' + notes.slice(0, 350) : '',
       'Answer in English with exactly these lines:',
-      'Item: the specific common name of the item, not its group',
+      'Item: the specific common English name of the item (e.g. knife block, office chair, coffee mug), not its group',
       'Group: one of ' + TYPES,
       'Brand: only a brand name or logo you can read in the photo, else none',
       'Model: only a model code you can read in the photo, else none',
@@ -29,7 +29,7 @@
       'Material: main material, or unknown',
       'Size: about how big it is: length x width x height in cm. Guess, numbers only',
       'Weight: about how many kg it weighs. Guess, number only',
-      'Allowed: yes. Write no only for a real firearm, ammunition, illegal drugs or explicit sexual content',
+      'Allowed: yes. Write no only for a real firearm, ammunition, illegal drugs or explicit sexual content (never for kitchen knives or household tools)',
     ].filter(Boolean).join('\n');
     return [
       'Look at the photo(s) of an item that a private person wants to sell second-hand. It can be anything: electronics, clothing, shoes, furniture, tools, kitchenware, toys, sports gear, cars and other vehicles, decor and so on. Look at the whole item, including logos, shape, colour and design, not only text.',

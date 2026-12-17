@@ -24,6 +24,7 @@ import com.getcapacitor.PluginCall
 import com.getcapacitor.PluginMethod
 import com.getcapacitor.annotation.CapacitorPlugin
 import org.json.JSONArray
+import org.json.JSONObject
 import java.io.File
 import java.io.RandomAccessFile
 import java.net.HttpURLConnection
@@ -384,14 +385,22 @@ class LocalAiPlugin : Plugin() {
                     WebViewCompat.setProfile(web, "market-" + account!!.substring(2))
                     WebViewCompat.getProfile(web).cookieManager
                 } else CookieManager.getInstance()
+                cookies.setAcceptCookie(true)
+                cookies.setAcceptThirdPartyCookies(web, true)
                 if (cookies.getCookie("https://www.facebook.com/")?.contains("c_user=") != true) {
                     web.destroy()
                     return@post call.reject("Log ind på Facebook under Salgssider", "LOGIN")
                 }
             }
             val done = AtomicBoolean(false)
+            var pending: Runnable? = null
+            var onTimeout: Runnable? = null
             fun finish(html: String?, error: String?) {
                 if (!done.compareAndSet(false, true)) return
+                pending?.let { main.removeCallbacks(it) }
+                pending = null
+                onTimeout?.let { main.removeCallbacks(it) }
+                onTimeout = null
                 val finalUrl = web.url ?: url
                 val title = web.title ?: ""
                 main.post {
@@ -407,29 +416,66 @@ class LocalAiPlugin : Plugin() {
             web.setBackgroundColor(Color.TRANSPARENT)
             web.visibility = View.INVISIBLE
             web.webViewClient = object : WebViewClient() {
-                var pending: Runnable? = null
+                var firstItemAt = 0L
                 override fun shouldOverrideUrlLoading(view: WebView, request: WebResourceRequest): Boolean {
                     val u = request.url.toString()
                     return !(u.startsWith("https://") || u.startsWith("http://"))
                 }
-                override fun onPageFinished(view: WebView, finishedUrl: String) {
-                    pending?.let { main.removeCallbacks(it) }
-                    val r = Runnable {
-                        view.evaluateJavascript("(function(){return document.documentElement.outerHTML;})()") { value ->
-                            try {
-                                val html = JSONArray("[$value]").getString(0)
-                                finish(html, null)
-                            } catch (e: Throwable) {
-                                finish(null, "Siden kunne ikke læses")
-                            }
+                override fun onReceivedError(view: WebView, request: WebResourceRequest, error: android.webkit.WebResourceError) {
+                    if (request.isForMainFrame) finish(null, "Søgesiden kunne ikke åbnes")
+                }
+                private fun captureHtml(view: WebView) {
+                    if (done.get()) return
+                    view.evaluateJavascript("(function(){return document.documentElement.outerHTML;})()") { value ->
+                        try {
+                            val html = JSONArray("[$value]").getString(0)
+                            finish(html, null)
+                        } catch (e: Throwable) {
+                            finish(null, "Siden kunne ikke læses")
                         }
                     }
-                    pending = r
-                    main.postDelayed(r, settleMs)
+                }
+                override fun onPageFinished(view: WebView, finishedUrl: String) {
+                    pending?.let { main.removeCallbacks(it) }
+                    if (!facebook) {
+                        val r = Runnable { captureHtml(view) }
+                        pending = r
+                        main.postDelayed(r, settleMs)
+                        return
+                    }
+                    // Facebook Marketplace indlæser kort via GraphQL efter onPageFinished.
+                    val startAt = System.currentTimeMillis()
+                    val maxWait = (timeoutMs - 3_000L).coerceIn(3_000L, 10_000L)
+                    fun scheduleCheck(delayMs: Long) {
+                        val r = Runnable {
+                            if (done.get()) return@Runnable
+                            view.evaluateJavascript(
+                                "(function(){return JSON.stringify({items:document.querySelectorAll('a[href*=\"/marketplace/item/\"]').length,login:!!document.querySelector('input[name=\"pass\"],form[action*=\"/login\"],a[href*=\"/checkpoint\"]')});})()"
+                            ) { raw ->
+                                if (done.get()) return@evaluateJavascript
+                                val elapsed = System.currentTimeMillis() - startAt
+                                val obj = runCatching { JSONObject(JSONArray("[$raw]").getString(0)) }.getOrNull()
+                                val items = obj?.optInt("items", 0) ?: 0
+                                val login = obj?.optBoolean("login", false) == true
+                                if (login || elapsed >= maxWait) {
+                                    captureHtml(view)
+                                } else if (items > 0) {
+                                    if (firstItemAt == 0L) firstItemAt = System.currentTimeMillis()
+                                    if (System.currentTimeMillis() - firstItemAt >= 800L) captureHtml(view)
+                                    else scheduleCheck(450L)
+                                } else {
+                                    scheduleCheck(450L)
+                                }
+                            }
+                        }
+                        pending = r
+                        main.postDelayed(r, delayMs)
+                    }
+                    scheduleCheck(settleMs.coerceAtMost(1_500L))
                 }
             }
             root.addView(web, FrameLayout.LayoutParams(1, 1))
-            main.postDelayed({ finish(null, "Siden svarede ikke i tide") }, timeoutMs)
+            onTimeout = Runnable { finish(null, "Siden svarede ikke i tide") }.also { main.postDelayed(it, timeoutMs) }
             web.loadUrl(url)
         }
     }
@@ -466,7 +512,7 @@ class LocalAiPlugin : Plugin() {
         }
         call.setKeepAlive(true)
         main.post {
-            val act = activity as? androidx.appcompat.app.AppCompatActivity ?: return@post call.reject("Appen er ikke åben")
+            val act = activity ?: return@post call.reject("Appen er ikke åben")
             if (publisherView != null) return@post call.reject("Luk først den åbne salgsside.")
             loginRequired = false
             val multiProfile = WebViewFeature.isFeatureSupported(WebViewFeature.MULTI_PROFILE)
@@ -583,6 +629,12 @@ class LocalAiPlugin : Plugin() {
                 }
                 override fun onReceivedHttpError(view: WebView, request: WebResourceRequest, response: android.webkit.WebResourceResponse) {
                     if (request.isForMainFrame) failed = true
+                }
+                override fun doUpdateVisitedHistory(view: WebView, url: String, isReload: Boolean) {
+                    if (publisherWeb !== web || !setup) return
+                    loginRequired = needsLogin(url)
+                    confirm.isEnabled = !loginRequired
+                    if (!loginRequired) origin.text = android.net.Uri.parse(url).host.orEmpty()
                 }
                 override fun onPageFinished(view: WebView, finishedUrl: String) {
                     if (publisherWeb !== web || web.url != finishedUrl) return

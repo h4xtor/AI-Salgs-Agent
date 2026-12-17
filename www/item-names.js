@@ -4,7 +4,7 @@
   'use strict';
 
   const ROWS = `
-kitchen|knivblok|knivblock|knife block, knife holder
+kitchen|knivblok|knivblock|knife block, knife holder, knife stand, knife rack, cutlery block, knife block set, knivholder
 kitchen|køkkenkniv|kökskniv|kitchen knife, chef's knife
 kitchen|gryde|kastrull|cooking pot, pot, saucepan, casserole
 kitchen|stegepande|stekpanna|frying pan, pan, skillet
@@ -258,7 +258,7 @@ other|saks|sax|scissors
 `;
 
   const key = (s) => String(s || '').toLowerCase().replace(/[^\p{L}\p{N}]+/gu, ' ').trim();
-  const single = (s) => [s.replace(/s$/, ''), s.replace(/es$/, ''), s.replace(/ies$/, 'y')];
+  const single = (s) => [s.replace(/s$/, ''), s.replace(/es$/, ''), s.replace(/ies$/, 'y'), s.replace(/ves$/, 'fe'), s.replace(/ves$/, 'f')];
   const byName = new Map();
   const add = (name, item) => { if (!byName.has(name)) byName.set(name, item); };
   const entries = ROWS.trim().split('\n').flatMap((row) => {
@@ -274,9 +274,11 @@ other|saks|sax|scissors
   /** Finder varen ud fra et dansk eller engelsk navn. "Brown wooden dining chair" giver spisebordsstol. */
   function find(name) {
     const words = key(name).split(' ').filter(Boolean);
-    for (let i = 0; i < words.length; i++) {
-      const phrase = words.slice(i).join(' ');
-      for (const form of [phrase, ...single(phrase)]) if (byName.has(form)) return byName.get(form);
+    for (let len = words.length; len >= 1; len--) {
+      for (let i = 0; i <= words.length - len; i++) {
+        const phrase = words.slice(i, i + len).join(' ');
+        for (const form of [phrase, ...single(phrase)]) if (byName.has(form)) return byName.get(form);
+      }
     }
     return null;
   }

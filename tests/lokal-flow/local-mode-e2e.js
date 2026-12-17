@@ -145,6 +145,12 @@ function phoneMock({ ident, listing, ebay, dba, downloaded, onboarded, legacy, c
     const fb = await t.page.evaluate(() => ({ urls: window.__fetched.filter((u) => u.includes('facebook.com')), account: window.__fbAccount, id: window.SalgsAccount.id }));
     ok(fb.urls.length === 1 && fb.urls[0].startsWith('https://www.facebook.com/marketplace/search/?query='), 'ét opslag på Facebook Marketplace');
     ok(fb.account === fb.id, 'Facebook-opslaget bruger sælgerens egen salgsside-profil');
+    ok((await t.page.innerText('#price-source')).includes('Prisforslaget bygger på '), 'viser hvor mange priser forslaget bygger på');
+    await t.page.evaluate(() => { window.__fetched = []; });
+    await t.page.click('#btn-deep-search');
+    await t.page.waitForFunction(() => !document.querySelector('#btn-deep-search')?.disabled, null, { timeout: 15000 });
+    const deepFb = await t.page.evaluate(() => window.__fetched.filter((u) => u.includes('facebook.com')));
+    ok(deepFb.length === 1, 'dyb søgning laver højst ét opslag på Facebook Marketplace: ' + deepFb.length);
     ok(true, 'Facebook vises blandt priskilderne');
     // L3 tæller salgsside-vinduer fra nul.
     await t.page.evaluate(() => { window.__pub = []; window.__pubDone = 0; window.__confirmed = false; });

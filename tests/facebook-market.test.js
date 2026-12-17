@@ -69,3 +69,25 @@ test('Facebook-annoncer kan indgå i det danske prisleje', async () => {
   assert.equal(key.count, 3);
   assert.equal(key.pool.length, 3);
 });
+
+test('Facebook-parseren klarer delte priser, Nedsat-badges, alt-tekst, m.facebook og login-mur i HTML', async () => {
+  const mobileHtml = `<html><head><title>Marketplace – Facebook</title></head><body>
+    <a href="https://m.facebook.com/marketplace/item/5555555555/"><img src="x.jpg" alt="ThinkPad T480 i Kolding"><div><span><span>1.800</span><span> kr.</span></span><span>Nedsat</span><span>Lenovo ThinkPad T480 bærbar</span><span>Kolding</span></div></a>
+    <a href="/marketplace/item/6666666666/"><img src="y.jpg" alt="Lenovo ThinkPad T480 i Odense"><div><span>DKK 2.100</span><span>Nedsat</span></div></a>
+  </body></html>`;
+  const wallHtml = `<html><head><title>Log in to Facebook</title></head><body>${'x'.repeat(2500)}<form action="/login/"><input name="email"><input name="pass"></form></body></html>`;
+  const res = await page.evaluate(({ mobileHtml, wallHtml }) => {
+    const parsed = Market.parseFacebook(mobileHtml);
+    const blocked = Market.looksBlocked({ html: wallHtml, finalUrl: 'https://www.facebook.com/marketplace/search/?query=test', title: 'Facebook' });
+    const pool = Market.pricePool({ vare: 'ThinkPad T480', maerke: 'Lenovo', model: 'T480' },
+      [1800, 2100, 2300].map((pris, i) => ({ kilde: 'Facebook', titel: 'Lenovo ThinkPad T480', pris, valuta: 'DKK', type: 'udbudt', stand: 'brugt', listedCondition: 'brugt',
+        priceEvidence: 'listing-card', match: 'model', url: `https://m.facebook.com/marketplace/item/${i + 7}000000/` })), 'brugt', { DKK: 1 });
+    return { parsed, blocked, poolCount: pool.count };
+  }, { mobileHtml, wallHtml });
+  assert.deepEqual(res.parsed.map((c) => [c.titel, c.pris, c.url]), [
+    ['Lenovo ThinkPad T480 bærbar', 1800, 'https://www.facebook.com/marketplace/item/5555555555/'],
+    ['Lenovo ThinkPad T480', 2100, 'https://www.facebook.com/marketplace/item/6666666666/'],
+  ]);
+  assert.equal(res.blocked, true);
+  assert.equal(res.poolCount, 3);
+});

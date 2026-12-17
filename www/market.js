@@ -55,7 +55,7 @@
   /* ---------- stand ---------- */
   function conditionFromText(t) {
     const s = String(t || '').toLowerCase();
-    if (/for parts|not working|defekt|reservedel/.test(s)) return 'defekt';
+    if (/for parts|not working|does not work|defekt|reservedel|reparationsobjekt|til reparation|skal repareres|virker ikke|i stykker|ikke funktionel|\bbroken\b/.test(s)) return 'defekt';
     if (/brand new|new \(other\)|new with|open box|^new\b|\bny\b|ubrugt|sealed|uåbnet/.test(s)) return 'ny';
     return 'brugt';
   }
@@ -151,7 +151,23 @@
   // Kun når sælgeren selv er logget ind på Facebook i appen. Søgesiden bygges i
   // browseren, så kortene har ingen faste klassenavne: et kort er et link til
   // /marketplace/item/<id>, og teksterne i det står i rækkefølgen pris, titel, sted.
-  const FB_PRICE = /^(?:DKK|kr\.?)\s*\d[\d.,\s\u00a0]*$|^\d[\d.,\s\u00a0]*\s*(?:kr\.?|DKK|,-)$/i;
+  const FB_PRICE = /^(?:DKK|SEK|NOK|EUR|€|kr\.?)\s*\d[\d.,\s\u00a0]*$|^\d[\d.,\s\u00a0]*\s*(?:kr\.?|DKK|SEK|NOK|EUR|€|,-)$/i;
+  const FB_NOISE = /^(?:nedsat|prisnedsættelse|nyhed|ny opslået|just listed|sponsored|sponsoreret|gratis fragt|free shipping|shipping available|forsendelse tilgængelig|afhentning|local pickup|pending|afventer|solgt|sold|tilgængelig|available)$/i;
+  function facebookCardTexts(a) {
+    const out = [];
+    const skip = new Set();
+    for (const e of a.querySelectorAll('span, div')) {
+      if (skip.has(e)) continue;
+      const text = e.textContent.replace(/\s+/g, ' ').trim();
+      if (!text) continue;
+      if (!e.children.length) out.push(text);
+      else if (text.length <= 32 && FB_PRICE.test(text) && ![...e.children].some((c) => FB_PRICE.test(c.textContent.replace(/\s+/g, ' ').trim()))) {
+        out.push(text);
+        e.querySelectorAll('span, div').forEach((c) => skip.add(c));
+      }
+    }
+    return out;
+  }
   function parseFacebook(html) {
     const doc = new DOMParser().parseFromString(html, 'text/html');
     const out = [];
@@ -159,15 +175,17 @@
     for (const a of doc.querySelectorAll('a[href*="/marketplace/item/"]')) {
       const id = /\/marketplace\/item\/(\d{5,})/.exec(a.getAttribute('href') || '')?.[1];
       if (!id || seen.has(id)) continue;
-      const texts = [...a.querySelectorAll('span, div')]
-        .filter((e) => !e.children.length)
-        .map((e) => e.textContent.replace(/\s+/g, ' ').trim())
-        .filter(Boolean);
+      const texts = facebookCardTexts(a);
       const priceIndex = texts.findIndex((t) => FB_PRICE.test(t));
       if (priceIndex < 0) continue; // "Gratis" og kort uden pris tæller ikke
       const price = parsePrice(texts[priceIndex]);
       // Ved nedsat pris står den gamle pris lige efter den nye; den springes over.
-      const titel = texts.slice(priceIndex + 1).find((t) => !FB_PRICE.test(t) && t.length > 2);
+      let titel = texts.slice(priceIndex + 1).find((t) => !FB_PRICE.test(t) && !FB_NOISE.test(t) && !/^[\d.,\s]+$/.test(t) && t.length > 2);
+      if (!titel) {
+        const alt = (a.querySelector('img[alt]')?.getAttribute('alt') || a.getAttribute('aria-label') || '').replace(/\s+/g, ' ').trim();
+        const cleaned = alt.replace(/\s+(?:i|in)\s+[A-ZÆØÅ][^,]{1,30}$/, '').trim();
+        if (cleaned.length > 2 && !FB_PRICE.test(cleaned) && !FB_NOISE.test(cleaned)) titel = cleaned;
+      }
       if (!price || !titel) continue;
       seen.add(id);
       out.push({ kilde: 'Facebook', titel, pris: price.value, valuta: price.currency, url: 'https://www.facebook.com/marketplace/item/' + id + '/',
@@ -249,6 +267,31 @@
     };
   }
 
+  const WANTED_AD = /\b(?:købes|koebes|søges|soeges|ønskes|oenskes|eftersøges|vil købe|wanted|looking for)\b/i;
+  const EMPTY_BOX_AD = /\b(?:tom\s*(?:æske|kasse|kuffert|emballage)|kun\s*(?:æske|kasse|kuffert|manual|emballage)|empty\s*box|box\s*only|manual\s+(?:til|for)|brugsanvisning(?:\s+til)?)\b/i;
+  const ACCESSORY_NOUN = /\b(?:oplader\w*|chargers?|strømforsyning\w*|power\s*suppl(?:y|ies)|adapters?|kabler|kabels?|cables?|ledninger?|covers?|etui\w*|panserglas\w*|skærmbeskyttelse\w*|screen\s*protectors?|batteri\w*|batteries|reservedel\w*|tilbehør|accessories|accessory|spare\s*parts?|ørepuder|ear\s*pads?|fjernbetjening\w*|remote\s*controls?|støvsugerposer|vægbeslag|wall\s*mounts?|docking\w*|knivsliber\w*|knife\s*sharpeners?)\b/i;
+
+  function isAccessoryOrWanted(ident, title) {
+    const rawTitle = String(title || '');
+    const identText = fold([ident?.vare, ident?.product, ident?.typeDa, ident?.searchQuery, ident?.searchQueryDa].filter(Boolean).join(' '));
+    if (WANTED_AD.test(rawTitle) && !WANTED_AD.test(identText)) return true;
+    const offered = rawTitle.split(/\s+(?:med|inkl\.?|with|including|uden|without)\s+|\s+\+\s+/i)[0];
+    if (EMPTY_BOX_AD.test(offered) && !EMPTY_BOX_AD.test(identText)) return true;
+    if (ident?.itemType === 'vehicle_part' || ACCESSORY_NOUN.test(identText)) return false;
+    const acc = offered.match(ACCESSORY_NOUN);
+    if (acc && !identText.includes(fold(acc[0]))) return true;
+    if (!/\b(?:til|for)\b/.test(identText)) {
+      const m = offered.match(/\b(?:til|for|fits|passer(?:\s+til)?|compatible(?:\s+with)?|kompatibel(?:\s+med)?)\s+/i);
+      if (m && m.index > 1) {
+        const before = fold(offered.slice(0, m.index));
+        const brand = fold(ident?.maerke || ident?.brand || '');
+        const model = fold(ident?.model || '');
+        if ((!brand || !before.includes(brand)) && (!model || !before.includes(model))) return true;
+      }
+    }
+    return false;
+  }
+
   function makeMatcher(ident, lang) {
     const matchesFixture = toiletComparable(ident);
     const chair = isChair(ident);
@@ -259,7 +302,7 @@
     const matchesBrand = (title) => !brandPattern || brandPattern.test(title);
     const pats = modelPatterns(ident.model);
     if (pats.length) return (title) => {
-      if (!matchesFixture(title)) return false;
+      if (!matchesFixture(title) || isAccessoryOrWanted(ident, title)) return false;
       const t = fold(title);
       if ((chair || !/\d/.test(ident.model)) && !matchesBrand(t)) return false;
       if (chair && !fullChair(t, ident.details?.size || ident.size)) return false;
@@ -284,7 +327,7 @@
     const productWords = shortModel ? (fold([base, ident.product, ident.vare, ident.typeDa].filter(Boolean).join(' ')).match(/[a-z]+/g) || [])
       .filter((word) => word.length >= 3 && !brand.includes(word) && !GENERIC.has(word) && !DESCRIPTOR.test(word)) : [];
     return (title) => {
-      if (!matchesFixture(title)) return false;
+      if (!matchesFixture(title) || isAccessoryOrWanted(ident, title)) return false;
       const t = ' ' + String(title).toLowerCase().replace(/[^a-z0-9æøåäö]+/g, ' ') + ' ';
       if (!digitWords.every((w) => t.includes(' ' + w + ' '))) return false;
       if (shortModel) {
@@ -318,10 +361,15 @@
   function looksBlocked(res) {
     const url = String(res?.finalUrl || '').split(/[?#]/)[0];
     const title = String(res?.title || '');
-    const htmlStart = String(res?.html || '').slice(0, 2000);
-    return /signin\.|\/(?:signin|login|captcha|splashui|challenge|checkpoint)(?:\/|$|\.php)/i.test(url) ||
-      /\bsign in\b|\blog ind\b|captcha|are you a robot|not a robot|robot check|robot-?tjek|verify you are human|security measure|pardon our interruption/i.test(title) ||
-      /captcha-delivery\.com|geo\.captcha|cf-challenge|px-captcha/i.test(`${url} ${htmlStart}`);
+    const html = String(res?.html || '');
+    const htmlStart = html.slice(0, 2000);
+    if (/signin\.|\/(?:signin|login|captcha|splashui|challenge|checkpoint)(?:\/|$|\.php)/i.test(url) ||
+      /\bsign in\b|\blog ind\b|\blog in\b|captcha|are you a robot|not a robot|robot check|robot-?tjek|verify you are human|security measure|pardon our interruption/i.test(title) ||
+      /captcha-delivery\.com|geo\.captcha|cf-challenge|px-captcha/i.test(`${url} ${htmlStart}`)) return true;
+    if (/facebook\.com/i.test(url) && !/\/marketplace\/item\/\d{5,}/.test(html)) {
+      return /(?:name=["']pass["']|action=["'][^"']*\/login|\/checkpoint\/|you must log in to continue|du skal logge ind|log into facebook|confirm your identity|bekræft din identitet)/i.test(html);
+    }
+    return false;
   }
 
   function isVehiclePart(ident, comp) {
@@ -428,7 +476,7 @@
     }
     if (host === 'dba.dk' && /^\/recommerce\/forsale\/item\/\d+\/?$/.test(url.pathname)) return host + url.pathname.replace(/\/$/, '');
     if (host === 'guloggratis.dk' && /^\/annonce\/[^/]+/.test(url.pathname)) return host + '/' + url.pathname.split('/')[2];
-    const fb = host === 'facebook.com' && /^\/marketplace\/item\/(\d+)\/?$/.exec(url.pathname);
+    const fb = /^(?:m\.|web\.)?facebook\.com$/.test(host) && /^\/marketplace\/item\/(\d+)\/?$/.exec(url.pathname);
     if (fb) return 'facebook.com/marketplace/item/' + fb[1];
     return '';
   }

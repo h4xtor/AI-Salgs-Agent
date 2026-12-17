@@ -751,6 +751,8 @@ test('short English answers become Danish item, group and search words without t
   await page.locator('.shot').waitFor();
   assert.equal(await run(page), true);
   assert.deepEqual(await formFields(page), { typeDa: 'knivblok', itemType: 'kitchen', kategori: '', weightKg: 2, searchQuery: 'knife block', searchQueryDa: 'knivblok' });
+  const bold = await page.evaluate(() => readShortAnswer('- **Item:** **Knife block with 6 knives**\n- **Brand:** none\n- **Model:** none'));
+  assert.deepEqual([bold.product_da, bold.item_type], ['knivblok', 'kitchen']);
   assert.deepEqual(await page.evaluate(() => [state.pendingIdent.maerke, state.pendingIdent.model, state.pendingIdent.observedColour, state.pendingIdent.data]), ['', '', 'brun', ['Farve: brun', 'Materiale: træ']]);
   const read = await page.evaluate(() => ['Item: Flux capacitor\nModel: none\nAllowed: yes', 'Item: none\nAllowed: no', 'Item: gun', 'Item: handgun\nAllowed: yes', 'Item: glue gun', '{"product":"x"}']
     .map(text => readShortAnswer(text)).map(r => r && [r.listing_allowed, r.product_da, r.name_unknown]));
@@ -1050,6 +1052,42 @@ test('GulogGratis takes its own suggestion in the right group, then shipping and
   assert.equal(await page.locator('#ad[open]').count(), 0);
 });
 
+test('GulogGratis fills remaining fields when category is picked later on a fresh draft', async t => {
+  const page = await browser.newPage();
+  t.after(() => page.close());
+  await page.route('**/annonce/opret', route => route.fulfill({ contentType: 'text/html; charset=utf-8', body:
+    '<main><section><input type="file" multiple><div id="photos"></div></section><section id="cat"><button type="button" id="pick-cat">Vælg kategori</button></section><section id="rest"></section></main>' }));
+  await page.goto(url() + '/annonce/opret');
+  await page.evaluate(() => {
+    const $ = s => document.querySelector(s);
+    $('input[type=file]').onchange = e => {
+      for (const _ of e.target.files) $('#photos').insertAdjacentHTML('beforeend',
+        '<div role="button" aria-roledescription="sortable" style="width:9px;height:9px;background-image: url(&quot;https://assets.invalid/1.jpg&quot;)"></div>');
+    };
+    $('#pick-cat').onclick = () => {
+      $('#cat').innerHTML = '<button type="button" id="category">Bolig & have / Køkken</button>';
+      $('#rest').innerHTML = '<h3>Forsendelse</h3><fieldset><button type="button" id="ship">Vælg</button></fieldset>' +
+        '<input id="title"><textarea id="description"></textarea><div id="after"></div>';
+      $('#ship').onclick = () => {
+        const dialog = document.createElement('dialog');
+        dialog.innerHTML = '<h3>Forsendelse</h3><button type="button">1 - 2 kg</button>';
+        $('#rest').append(dialog); dialog.show();
+        dialog.querySelector('button').onclick = () => {
+          $('#ship').innerText = '1 - 2 kg'; dialog.remove();
+          $('#after').innerHTML = '<label for="price">Pris</label><input id="price">';
+        };
+      };
+    };
+  });
+  await page.evaluate(require('../www/publishers').script('gul', { title: 'Knivblok', description: 'Fin stand', price: 150, itemType: 'kitchen',
+    productType: 'knivblok', weightKg: 2, weightEstimated: true, images: ['data:image/jpeg;base64,QQ=='] }));
+  await page.waitForFunction(() => window.__saRunning === false);
+  await page.click('#pick-cat');
+  await page.waitForFunction(() => document.querySelector('#price')?.value === '150' && !window.__saRunning, null, { timeout: 10000 });
+  assert.equal(await page.inputValue('#title'), 'Knivblok');
+  assert.equal(await page.inputValue('#description'), 'Fin stand');
+});
+
 test('DBA shipping step takes the smallest box that fits and leaves the terms to the seller', async t => {
   const page = await browser.newPage();
   t.after(() => page.close());
@@ -1100,6 +1138,14 @@ test('eBay condition step waits for a chosen condition and never guesses one', a
     assert.equal(await page.locator('input:checked').count(), checked);
     assert.equal(await page.evaluate(() => window.clicks), clicks);
   }
+  // eBay kan også bruge role="radio"-kort og knap uden eksplicit type="button".
+  await page.route('**/sl/prelist/identify', route => route.fulfill({ contentType: 'text/html; charset=utf-8', body:
+    '<div><div role="radio" aria-checked="false" onclick="this.setAttribute(\'aria-checked\',\'true\');window.picked=this.innerText">Used - Good</div></div><button>Continue to listing</button>' }));
+  await page.goto(url() + '/sl/prelist/identify');
+  await page.evaluate(() => { window.clicks = 0; document.querySelector('button').onclick = e => { e.preventDefault(); window.clicks++; }; });
+  await page.evaluate(require('../www/publishers').script('ebay', { title: 'Hub', condition: 'Brugt, god stand' }));
+  await page.waitForFunction(() => window.__saRunning === false, null, { timeout: 20000 });
+  assert.equal(await page.evaluate(() => [window.picked, window.clicks]).then(JSON.stringify), JSON.stringify(['Used - Good', 1]));
 });
 
 for (const [site, path, currency, amount] of [
