@@ -82,3 +82,23 @@ test('a known brand alone does not make another product comparable', () => {
   assert.equal(headphones('Sony Headphone WH-CH520'), true);
   assert.equal(headphones('Sony Bravia 55 TV'), false);
 });
+
+test('accessories, spare parts, empty boxes and wanted ads are excluded even when model matches', () => {
+  const laptop = { itemType: 'electronics', vare: 'Bærbar computer Lenovo ThinkPad T480', maerke: 'Lenovo', model: 'T480', searchQuery: 'Lenovo ThinkPad T480', searchQueryDa: 'Lenovo ThinkPad T480' };
+  const matches = market.makeMatcher(laptop, 'da');
+  assert.equal(matches('Lenovo ThinkPad T480 bærbar computer'), true);
+  assert.equal(matches('Lenovo ThinkPad T480 med oplader'), true);
+  for (const title of [
+    'Oplader til Lenovo ThinkPad T480',
+    'Lenovo ThinkPad T480 batteri',
+    'Tom æske til Lenovo ThinkPad T480',
+    'Købes: Lenovo ThinkPad T480',
+    'Lenovo ThinkPad T480 reservedele',
+    'Taske til ThinkPad T480',
+  ]) assert.equal(matches(title), false, title);
+
+  const charger = { itemType: 'electronics', vare: 'Lenovo oplader', maerke: 'Lenovo', model: 'ADLX65', searchQueryDa: 'Lenovo oplader ADLX65' };
+  assert.equal(market.makeMatcher(charger, 'da')('Lenovo oplader ADLX65 65W'), true);
+  assert.equal(market.conditionFromText('Lenovo T480 virker ikke'), 'defekt');
+  assert.equal(market.conditionFromText('Lenovo T480 til reparation'), 'defekt');
+});

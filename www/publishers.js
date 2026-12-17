@@ -11,6 +11,8 @@
     gul: { name: 'GulogGratis', login: 'https://www.guloggratis.dk/', start: 'https://www.guloggratis.dk/annonce/opret', lang: 'da' },
     ebay: { name: 'eBay', login: 'https://www.ebay.com/mys/home', start: 'https://www.ebay.com/sl/prelist/suggest', lang: 'en' },
     tradera: { name: 'Tradera', login: 'https://www.tradera.com/login', start: 'https://www.tradera.com/selling/new', lang: 'sv' },
+    // Kun login til prissøgning. Facebook har ingen annonce-udfyldning endnu (ingen start).
+    facebook: { name: 'Facebook', login: 'https://www.facebook.com/marketplace/', lang: 'da', searchOnly: true },
   };
 
   // Hele denne funktion sendes som tekst ind i salgssiden og køres dér.
@@ -109,7 +111,9 @@
     // Markedspladsens egne labels, også inde i Web Components.
     function names(el) {
       const host = el.getRootNode()?.host;
-      return [el.name, el.id, el.getAttribute('aria-label'), el.labels?.[0]?.childNodes[0]?.textContent,
+      const labelFirstLine = el.labels?.[0]?.childNodes[0]?.textContent?.trim() ||
+        (el.labels?.[0]?.innerText || '').split('\n')[0].trim();
+      return [el.name, el.id, el.getAttribute('aria-label'), labelFirstLine,
         el.placeholder, host?.getAttribute('label'), host?.getAttribute('aria-label'), host?.getAttribute('name'), el.closest('fieldset')?.querySelector('legend')?.textContent]
         .filter(Boolean).map(s => norm(s.replace(/([a-z])([A-Z])/g, '$1 $2')));
     }
@@ -122,9 +126,9 @@
     }
     const conditionLabels = {
       'Ny': ['Ny', 'Helt ny - uåbnet/med prismærke', 'New', 'Nytt', 'Oanvänd'],
-      'Som ny': ['Som ny', 'Som ny - ingen synlige brugsspor', 'Næsten som ny', 'Nyskick', 'Like new', 'Used - Like New'],
+      'Som ny': ['Som ny', 'Som ny - ingen synlige brugsspor', 'Næsten som ny', 'Nyskick', 'Mycket gott skick', 'Like new', 'Used - Like New'],
       'Brugt, god stand': ['Brugt, god stand', 'Brugt - men i god stand', 'God, men brugt', 'God stand', 'Gott skick', 'Used - Good', 'Brugt', 'Used', 'Begagnad', 'Pre-owned'],
-      'Brugt, slidt': ['Brugt, slidt', 'Brugt - med synlige brugsspor', 'Slidt', 'Slitet skick', 'Used - Acceptable', 'Brugt', 'Used', 'Begagnad', 'Pre-owned'],
+      'Brugt, slidt': ['Brugt, slidt', 'Brugt - med synlige brugsspor', 'Slidt', 'Slitet skick', 'Använt skick', 'Okej skick', 'Used - Acceptable', 'Brugt', 'Used', 'Begagnad', 'Pre-owned'],
       'Defekt eller til reservedele': ['Defekt', 'Skal repareres', 'Defekt eller til reservedele', 'For parts or not working', 'Reservdelar'],
     };
     function categoryNames() {
@@ -218,7 +222,7 @@
     // aftaler, samtykke, tilkøb eller offentliggørelse.
     function stepButton(pattern) {
       if (!canEdit()) return null;
-      const options = deepAll('button[type=button]').filter(el => visible(el) &&
+      const options = deepAll('button[type=button],button:not([type=submit]):not([type=reset]),[role=button]').filter(el => visible(el) &&
         pattern.test(norm(el.innerText)) && el.getAttribute('aria-disabled') !== 'true' &&
         !el.closest('dialog,[role=dialog],nav,header,footer') &&
         !/udgiv|publish|publicer|list (?:it|item)|opret annonce|betal|pay|buy|accept|confirm|bekræft|bestil|godkend|køb/i.test(
@@ -305,7 +309,10 @@
           if (S.observer !== observer || !canEdit() || location.pathname !== route || window.__saRunning) return;
           passes++;
           if (!S.photosSent && imageField()) addPhotos(imageField()).then(review);
-          else review();
+          else if (site === 'gul' && (!S.done.title || !S.done.price)) {
+            window.__saRunning = true;
+            gul().then(review).finally(() => { window.__saRunning = false; });
+          } else review();
         }, 400);
       }
       S.stopWatching = stop;
@@ -436,7 +443,7 @@
         !el.matches('button:not([type=button]),a,input[type=submit]') && !edited(el) &&
         (names(el).some(s => labelRe.test(s)) || labelRe.test(el.closest('[data-field],fieldset')?.querySelector('label,legend')?.innerText || '') ||
           // Forsendelse har ingen label, kun afsnittets overskrift.
-          (!el.labels?.length && labelRe.test(norm(el.closest('section')?.querySelector('h3')?.innerText)))));
+          (!el.labels?.length && labelRe.test(norm(el.closest('section')?.querySelector('h2,h3,h4')?.innerText)))));
       if (candidates.length !== 1) return null;
       const btn = candidates[0];
       const current = selectChoice([btn], wanted, el => el.innerText);
@@ -536,7 +543,7 @@
         ['brand', 'Mærke', /^(?:mærke|brand)$/i, [d.brand]],
         ['size', 'Størrelse', /^(?:størrelse|skostørrelse)$/i, wordsFor(d.size)],
         ['colour', 'Farve', /^farve$/i, [d.colour]],
-        ['ship', 'Forsendelse', /^(?:forsendelse|vægtinterval)$/i, [d.pickupOnly ? 'Nej' : ggWeight(d.weightKg)]],
+        ['ship', 'Forsendelse', /^(?:forsendelse|vægtinterval|fragt)$/i, [d.pickupOnly ? 'Nej' : ggWeight(d.weightKg)]],
       ]) {
         if (S.done[key] || !choices.some(Boolean)) continue;
         const got = await ggPick(pattern, choices);
@@ -567,7 +574,7 @@
             go.click(); mark('kw', true, 'Søgt i eBays katalog');
           }
         }
-        const skip = await waitFor(() => stepButton(/^continue without match$/), 3500);
+        const skip = await waitFor(() => stepButton(/^(?:continue without match|fortsæt uden match|list without matching)$/), 7000);
         if (skip && !S.done.skip) {
           S.done.skip = true;
           skip.click();
@@ -578,8 +585,20 @@
       }
       // Trinnet før selve annoncen: eBay vil kun kende standen.
       if (/\/sl\/prelist\/identify/.test(location.pathname)) {
-        await waitFor(() => { completeDetails(); return 'cond' in S.done; }, 8000);
-        const next = S.done.cond && await waitFor(() => stepButton(/^continue to listing$/), 4000);
+        await waitFor(() => {
+          completeDetails();
+          if (!('cond' in S.done) && conditionLabels[d.condition]?.length) {
+            const radios = deepAll('[role=radio]').filter(visible);
+            const pick = selectChoice(radios, conditionLabels[d.condition]);
+            if (pick) {
+              S.writing = true;
+              try { pick.click(); } finally { S.writing = false; }
+              mark('cond', true, 'Stand · ' + labelOf(pick));
+            }
+          }
+          return 'cond' in S.done;
+        }, 8000);
+        const next = S.done.cond && await waitFor(() => stepButton(/^(?:continue to listing|fortsæt til annonce)$/), 4000);
         if (!next) return banner('Vælg varens stand, og tryk "Continue to listing". Så fortsætter jeg.');
         next.click();
         if (await waitFor(() => canEdit() && !/\/sl\/prelist\//.test(location.pathname), 8000)) await genericForm();
@@ -606,10 +625,10 @@
       const file = await waitFor(() => imageField() || document.getElementById('shortDescription'));
       if (!S.done.img) { await addPhotos(file); if (file) await sleep(2500); }
       // Tradera viser "Bliv ved" efter billederne. Det er ikke udgiv – bare næste trin.
-      const more = await waitFor(() => document.getElementById('shortDescription') || stepButton(/^(?:bliv ved|fortsätt|continue to details)$/), 30000);
+      const more = await waitFor(() => document.getElementById('shortDescription') || stepButton(/^(?:bliv ved|fortsätt|nästa|continue to details)$/), 30000);
       if (more && more.tagName === 'BUTTON') {
         const ready = await waitFor(() => S.photosSent && photoCount() === d.images.length && d.images.length > 0, 10000);
-        if (!ready || !canEdit() || !visible(more) || stepButton(/^(?:bliv ved|fortsätt|continue to details)$/) !== more) return;
+        if (!ready || !canEdit() || !visible(more) || stepButton(/^(?:bliv ved|fortsätt|nästa|continue to details)$/) !== more) return;
         more.click();
       }
       const title = await waitFor(() => document.getElementById('shortDescription'), 45000);

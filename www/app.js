@@ -445,14 +445,29 @@ async function research(ident, allowVisual) {
 
 // Lokal tilstand (ingen server): priser hentes direkte fra eBay og DBA via telefonens usynlige browser,
 // som i 2.5.1. Uden telefonbrowser (fx på en computer) bruges sky-AI'ens websøgning, hvis en sky-AI er valgt.
+// Facebook Marketplace søges kun, når sælgeren selv har logget ind på Facebook i appen
+// (Salgssider > Facebook). Opslaget bruger sælgerens egen session, ét opslag pr. prissøgning.
+const FB_LOGIN = 'sr.market.facebook';
+function facebookSearch(ai, timeoutMs, settleMs) {
+  if (!ai?.fetchPage || !account.id || LS.get(FB_LOGIN, false) !== true) return {};
+  return { facebook: true, fetchFacebook: (url) => ai.fetchPage({ url, account: account.id, timeoutMs, settleMs }) };
+}
+// Bad Facebook om login, er den gemte markering forkert: vis "Log ind" igen.
+function noteFacebookLogin(sources) {
+  if (sources?.facebook?.loginRequired) LS.set(FB_LOGIN, false);
+}
+const SOURCE_NAMES = { ebay: 'eBay', dba: 'DBA', gul: 'GulogGratis', facebook: 'Facebook' };
+
 async function researchWithoutServer(ident) {
   const ai = localAi();
   if (ai && ai.fetchPage) {
     const fetchPage = (url) => ai.fetchPage({ url, timeoutMs: 25000, settleMs: 1500 });
     const query = (key, lang) => (!ident.customSearch?.[key] && Market.chairQuery(ident, lang)) || ident[key];
-    const r = await Market.research({ ...ident, searchQuery: query('searchQuery', 'en'), searchQueryDa: query('searchQueryDa', 'da') }, fetchPage);
+    const r = await Market.research({ ...ident, searchQuery: query('searchQuery', 'en'), searchQueryDa: query('searchQueryDa', 'da') }, fetchPage,
+      facebookSearch(ai, 30000, 3000));
+    noteFacebookLogin(r.sources);
     const anyOk = Object.values(r.sources).some((src) => src.ok);
-    if (!anyOk) throw new ApiError('scrape', 'Ingen af søgesiderne kunne læses: ' + Object.entries(r.sources).map(([k, v]) => `${({ ebay: 'eBay', dba: 'DBA', gul: 'GulogGratis' })[k] || k}: ${v.error}`).join(', '));
+    if (!anyOk) throw new ApiError('scrape', 'Ingen af søgesiderne kunne læses: ' + Object.entries(r.sources).map(([k, v]) => `${SOURCE_NAMES[k] || k}: ${v.error}`).join(', '));
     const comps = r.comps.map((c) => ({ ...c, match: ident.model ? 'model' : 'similar', id: c.url || c.titel }));
     return { comps, sources: r.sources, nypris: null, note: '' };
   }
@@ -606,15 +621,28 @@ function computeStats(comps, target) {
   const sold = pool.filter((c) => c.type === 'solgt');
   if (sold.length >= 3) pool = sold;
   if (!pool.length) return null;
-  let vals = pool.map((c) => c.dkk).sort((a, b) => a - b);
-  if (vals.length >= 5) {
-    const q1 = quantile(vals, 0.25), q3 = quantile(vals, 0.75), iqr = q3 - q1;
-    const kept = vals.filter((v) => v >= q1 - 1.5 * iqr && v <= q3 + 1.5 * iqr);
-    if (kept.length >= 3) vals = kept;
+  if (pool.length >= 4) {
+    const sortedPrices = pool.map((c) => c.dkk).sort((a, b) => a - b);
+    const roughMedian = quantile(sortedPrices, 0.5);
+    const real = pool.filter((c) => !(c.dkk <= 10 && roughMedian >= 100));
+    if (real.length >= 3) pool = real;
+  }
+  let kept = pool;
+  if (pool.length >= 5) {
+    const sorted = pool.map((c) => c.dkk).sort((a, b) => a - b);
+    const q1 = quantile(sorted, 0.25), q3 = quantile(sorted, 0.75), iqr = q3 - q1;
+    const inside = pool.filter((c) => c.dkk >= q1 - 1.5 * iqr && c.dkk <= q3 + 1.5 * iqr);
+    if (inside.length >= 3) kept = inside;
+  }
+  const vals = kept.map((c) => c.dkk).sort((a, b) => a - b);
+  const sourceCounts = {};
+  for (const c of kept) {
+    const label = c.manual ? 'Manuel' : (c.kilde || 'Ukendt');
+    sourceCounts[label] = (sourceCounts[label] || 0) + 1;
   }
   const median = quantile(vals, 0.5);
   const mean = vals.reduce((s, v) => s + v, 0) / vals.length;
-  return { n: vals.length, median, mean, q1: quantile(vals, 0.25), q3: quantile(vals, 0.75), min: vals[0], max: vals[vals.length - 1], usedSold: pool === sold };
+  return { n: vals.length, median, mean, q1: quantile(vals, 0.25), q3: quantile(vals, 0.75), min: vals[0], max: vals[vals.length - 1], usedSold: pool === sold, sourceCounts };
 }
 
 function assessPrice(ident, comps, target) {
@@ -624,7 +652,9 @@ function assessPrice(ident, comps, target) {
   }
   const exact = comps.filter((c) => !c.sandbox && (c.match === 'model' || !c.match));
   const similar = comps.filter((c) => !c.sandbox && c.match === 'similar' && c.stand === target);
-  return { stats: computeStats(ident.model ? exact : similar.length >= (ident.maerke ? 1 : 3) ? similar : [], target), priceCheck: null };
+  const pool = ident.model ? exact : similar.length >= (ident.maerke ? 1 : 3) ? similar : [];
+  const danish = pool.filter((c) => c.valuta === 'DKK' && (c.manual || ['DBA', 'GulogGratis', 'Facebook'].includes(c.kilde)));
+  return { stats: computeStats(danish.length >= 3 ? danish : pool, target), priceCheck: null };
 }
 
 function reassessPrice(result) {
@@ -776,7 +806,19 @@ function marketChoices() {
       canOpen && selected ? h('button', { class: 'btn small quiet', id: 'market-login-' + key,
         'aria-label': (confirmed ? 'Tjek login på ' : 'Log ind på ') + name, disabled: !!openingMarket,
         onclick: () => setupMarket(key) }, openingMarket === key ? 'Åbner…' : confirmed ? 'Tjek login' : 'Log ind', icon('out')) : null);
-  }));
+  }), canOpen ? facebookSearchRow() : null);
+}
+
+// Facebook Marketplace bruges kun til prissøgning. Der laves ingen annonce dér endnu.
+function facebookSearchRow() {
+  const on = LS.get(FB_LOGIN, false) === true;
+  return h('div', { class: 'market-search', id: 'market-facebook' },
+    h('span', {}, h('strong', {}, 'Facebook Marketplace'),
+      h('small', {}, on ? 'Med i prissøgningen · logget ind' : 'Kun prissøgning · log ind for at slå det til')),
+    on ? h('button', { class: 'btn small quiet', id: 'market-facebook-off', disabled: !!openingMarket,
+      onclick: () => { LS.set(FB_LOGIN, false); render(); } }, 'Slå fra') : null,
+    h('button', { class: 'btn small quiet', id: 'market-login-facebook', 'aria-label': (on ? 'Tjek login på ' : 'Log ind på ') + 'Facebook',
+      disabled: !!openingMarket, onclick: () => setupMarket('facebook') }, openingMarket === 'facebook' ? 'Åbner…' : on ? 'Tjek login' : 'Log ind', icon('out')));
 }
 
 function viewMarkets() {
@@ -1742,7 +1784,7 @@ const MATERIAL_DA = {
 };
 // Læser svaret på den korte opgave ("Item: knife block"). Navnet slås op, så modellen ikke selv skal oversætte.
 function readShortAnswer(text) {
-  const line = (key) => cleanVal((String(text).match(new RegExp('^[\\s*-]*' + key + '[\\s*]*:[\\s*]*(.*)$', 'im'))?.[1] || '').replace(/[\s*.]+$/, ''));
+  const line = (key) => cleanVal((String(text).match(new RegExp('^[\\s*-]*' + key + '[\\s*]*:[\\s*]*(.*)$', 'im'))?.[1] || '').replace(/^[\s*•-]+/, '').replace(/[\s*.]+$/, ''));
   const item = line('Item').toLowerCase();
   const group = line('Group').toLowerCase();
   const blocked = /^no\b/i.test(line('Allowed'));
@@ -1786,7 +1828,7 @@ async function identifyLocal(images, ocr, id) {
   let j = parse(await ask1());
   let safety = window.SaleGuard.check(j);
   if (!safety.allowed) throw new ApiError('restricted', safety.message);
-  if (!hasItem(j) && !compact && id === runId && Date.now() - started < 15000) {
+  if (!hasItem(j) && !compact && id === runId && Date.now() - started < 45000) {
     logError('identify-retry', new Error('Ingen genkendelig vare i første svar.'));
     j = parse(await localAsk({ system: P.SHORT_SYSTEM, images: images.slice(0, 1), prompt: P.identifyPrompt({ stand: state.stand, notes: state.notes, short: true, ocrText: extra.ocrText.slice(0, 500) }), maxTokens: 140, temperature: 0.1 }));
   }
@@ -2716,7 +2758,7 @@ function viewResult() {
     h('div', { class: 'tag' },
       h('span', { class: 'tag-hole' }),
       h('div', { class: 'tag-shape' },
-        h('div', { class: 'tag-body' }, h('div', { class: 'tag-label' }, r.priceCheck?.reason ? 'Din pris' : 'Sælg til'),
+        h('div', { class: 'tag-body' }, h('div', { class: 'tag-label' }, r.priceCheck?.reason ? 'Din pris' : r.stats ? `Sælg til · ${r.stats.n} ${r.stats.n === 1 ? 'pris' : 'priser'}` : 'Sælg til'),
           h('div', { class: 'tag-price' }, priceInput, h('span', { class: 'tag-cur' }, 'kr.'))))),
     h('div', { class: 'seg', role: 'group', 'aria-label': 'Prisstrategi' },
       Object.entries(STRATEGIES).map(([k, s]) => h('button', {
@@ -2737,10 +2779,12 @@ function viewResult() {
   const srcText = priceSourceSummary(r);
   if (r.stats) {
     const s = r.stats;
+    const usedSources = s.sourceCounts ? Object.entries(s.sourceCounts).map(([k, n]) => `${k} (${n})`).join(', ') : '';
+    const basisText = `Prisforslaget bygger på ${s.n} ${s.n === 1 ? 'pris' : 'priser'}${usedSources ? ` (${usedSources})` : ''}.`;
     out.push(h('p', { class: 'stats' },
       'Midtpris ', h('b', {}, `${fmt(s.median)} kr.`), ` af ${s.n} ${s.usedSold ? 'solgte' : 'annoncer'} · gennemsnit `, h('b', {}, `${fmt(s.mean)} kr.`),
       ` · fra ${fmt(s.min)} til ${fmt(s.max)} kr.`));
-    if (srcText) out.push(h('p', { class: 'price-source', id: 'price-source' }, srcText));
+    out.push(h('p', { class: 'price-source', id: 'price-source' }, [basisText, srcText].filter(Boolean).join(' ')));
     if (s.n < 3) out.push(h('div', { class: 'notice warn', style: 'margin-top:10px' }, h('strong', {}, 'Få sammenligninger'), 'Prisen er et groft bud. Tjek listen herunder, før du bruger den.'));
   } else {
     const check = r.priceCheck;
@@ -2761,7 +2805,7 @@ function viewResult() {
     if (r.previousPriceDkk && !r.priceDkk) out.push(h('p', { class: 'hint' }, `Tidligere automatisk forslag: ${fmt(r.previousPriceDkk)} kr.`));
   }
   if (r.sources) {
-    const names = { ebay: 'eBay', dba: 'DBA', gul: 'GulogGratis' };
+    const names = SOURCE_NAMES;
     out.push(h('p', { class: 'stats' }, Object.entries(r.sources).map(([k, v]) => v.ok ? `${names[k] || k}: ${v.matched} af ${v.found} annoncer matchede søgningen` : `${names[k] || k}: ${v.error}`).join(' · ') + '.'));
   }
   if (r.priceKind === 'udbudt' && r.comps.length) {
@@ -3118,13 +3162,17 @@ async function deepSearch() {
   try {
     const ai = localAi();
     const usePhone = !account.server && ai && ai.fetchPage;
+    let fbUsed = false;
     for (let i = 0; i < queries.length; i++) {
       if (state.result !== r) return;
       toast(`Dyb søgning ${i + 1}/${queries.length}: "${queries[i]}" – tag god tid…`);
       const variant = { ...r.ident, searchQuery: queries[i], searchQueryDa: queries[i], customSearch: { searchQuery: true, searchQueryDa: true } };
       let rs;
       if (usePhone) {
-        const fetched = await window.Market.research(variant, (url) => ai.fetchPage({ url, timeoutMs: 35000, settleMs: 2500 }));
+        const fbOpts = !fbUsed ? facebookSearch(ai, 35000, 3500) : {};
+        if (fbOpts.facebook) fbUsed = true;
+        const fetched = await window.Market.research(variant, (url) => ai.fetchPage({ url, timeoutMs: 35000, settleMs: 2500 }), fbOpts);
+        noteFacebookLogin(fetched.sources);
         rs = { comps: fetched.comps.map((c) => ({ ...c, match: r.ident.model ? 'model' : 'similar', id: c.url || c.titel })), sources: fetched.sources };
       } else {
         rs = await research(variant, false);

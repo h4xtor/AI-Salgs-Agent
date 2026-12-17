@@ -36,8 +36,9 @@ function phoneMock({ ident, listing, ebay, dba, downloaded, onboarded, legacy, c
     load: async () => { await sleep(30); st.loaded = true; return { backend: 'gpu', ms: 30 }; },
     ocr: async ({ images }) => ({ images: images.map((_, i) => (i === 0 ? ocr : { w: 100, h: 100, lines: [] })), ms: 30, engine: 'mock-mlkit' }),
     generate: async ({ images, prompt, system }) => { window.__calls.push({ n: images.length, prompt, system }); await sleep(40); return { text: images.length ? ident : listing, ms: 40 }; },
-    fetchPage: async ({ url }) => {
+    fetchPage: async ({ url, account }) => {
       window.__fetched.push(url); await sleep(30);
+      if (url.startsWith('https://www.facebook.com/')) window.__fbAccount = account;
       const isEbay = url.includes('ebay');
       return { html: isEbay ? ebay : dba, finalUrl: url, title: isEbay ? 'x | eBay' : 'x | DBA' };
     },
@@ -84,6 +85,16 @@ function phoneMock({ ident, listing, ebay, dba, downloaded, onboarded, legacy, c
     await t.page.click('#market-login-dba');
     await t.page.waitForSelector('#market-dba :text("Bekræftet af dig")');
     ok((await t.page.innerText('#markets-next')).includes('GulogGratis'), 'næste valgte salgsside efter DBA er GulogGratis');
+    ok((await t.page.innerText('#market-facebook')).includes('log ind for at slå det til'), 'Facebook er kun prissøgning og slået fra uden login');
+    await t.page.click('#market-login-facebook');
+    await t.page.waitForSelector('#market-facebook :text("Med i prissøgningen")');
+    ok(await t.page.evaluate(() => {
+      const p = window.__pub.at(-1);
+      return p.setup && !p.script && p.url === 'https://www.facebook.com/marketplace/' && p.account === window.SalgsAccount.id;
+    }), 'Facebook-login åbner Marketplace med samme profil uden udfylder');
+    await t.page.click('#market-facebook-off');
+    await t.page.waitForSelector('#market-facebook :text("log ind for at slå det til")');
+    ok(true, 'Facebook-søgning kan slås fra igen');
     await t.page.uncheck('#market-ebay input');
     await t.page.click('#markets-continue');
     await t.page.waitForSelector('#m-pick', { timeout: 10000 });
@@ -116,10 +127,33 @@ function phoneMock({ ident, listing, ebay, dba, downloaded, onboarded, legacy, c
     ok(await t.page.locator('#btn-confirm').count() === 0, 'bekræftet vare går direkte til pris og annonce uden login');
     const fetched = await t.page.evaluate(() => window.__fetched);
     ok(fetched.some((u) => u.startsWith('https://www.ebay.com/')) && fetched.some((u) => u.startsWith('https://www.dba.dk/')), 'søgte priser direkte på eBay og DBA: ' + fetched.length + ' sider');
+    ok(!fetched.some((u) => u.includes('facebook.com')), 'Facebook søges ikke uden login');
     const price = await t.page.inputValue('#price-input');
     ok(Number(price) > 0, 'prisforslag kan bruges med ét tryk: ' + price + ' kr.');
     ok((await t.page.inputValue('#l-title')).startsWith('Allied Telesis AT-FS750/48'), 'annoncen har den rigtige vare');
     ok(t.dialogs.length === 0, 'ingen spørgsmål om at sende billeder til Google');
+    ok(t.errors.length === 0, 'ingen JS-fejl' + (t.errors.length ? ': ' + t.errors.join(' | ') : ''));
+
+    console.log('\n[L2b] Logget ind på Facebook: prissøgningen tager Facebook med');
+    await t.page.evaluate(() => { window.__confirmed = true; window.__fetched = []; });
+    await t.page.click('[aria-label="Indstillinger"]');
+    await t.page.click('#market-login-facebook');
+    await t.page.waitForSelector('#market-facebook :text("Med i prissøgningen")');
+    await t.page.click('#btn-settings-back');
+    await t.page.click('#btn-refresh-prices');
+    await t.page.waitForSelector('.stats:has-text("Facebook:")', { timeout: 10000 });
+    const fb = await t.page.evaluate(() => ({ urls: window.__fetched.filter((u) => u.includes('facebook.com')), account: window.__fbAccount, id: window.SalgsAccount.id }));
+    ok(fb.urls.length === 1 && fb.urls[0].startsWith('https://www.facebook.com/marketplace/search/?query='), 'ét opslag på Facebook Marketplace');
+    ok(fb.account === fb.id, 'Facebook-opslaget bruger sælgerens egen salgsside-profil');
+    ok((await t.page.innerText('#price-source')).includes('Prisforslaget bygger på '), 'viser hvor mange priser forslaget bygger på');
+    await t.page.evaluate(() => { window.__fetched = []; });
+    await t.page.click('#btn-deep-search');
+    await t.page.waitForFunction(() => !document.querySelector('#btn-deep-search')?.disabled, null, { timeout: 15000 });
+    const deepFb = await t.page.evaluate(() => window.__fetched.filter((u) => u.includes('facebook.com')));
+    ok(deepFb.length === 1, 'dyb søgning laver højst ét opslag på Facebook Marketplace: ' + deepFb.length);
+    ok(true, 'Facebook vises blandt priskilderne');
+    // L3 tæller salgsside-vinduer fra nul.
+    await t.page.evaluate(() => { window.__pub = []; window.__pubDone = 0; window.__confirmed = false; });
     ok(t.errors.length === 0, 'ingen JS-fejl' + (t.errors.length ? ': ' + t.errors.join(' | ') : ''));
 
     console.log('\n[L3] Salgssiderne åbner med den lokale konto');

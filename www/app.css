@@ -108,14 +108,15 @@ button, input, select, textarea { font: inherit; color: inherit; }
 .market-intro h1 { margin: 0; font-size: 1.65rem; line-height: 1.15; letter-spacing: -.03em; }
 .market-intro p { margin: 10px 0 0; color: #e2e8f4; }
 .market-list { display: grid; gap: 10px; }
-.market-row { display: flex; gap: 6px; align-items: center; padding: 10px 12px; background: var(--card); border: 1px solid var(--line); border-radius: var(--radius); }
+.market-row, .market-search { display: flex; gap: 6px; align-items: center; padding: 10px 12px; background: var(--card); border: 1px solid var(--line); border-radius: var(--radius); }
 .market-row:has(:checked) { border-color: #8ebba7; }
+.market-search > span { flex: 1; min-height: 50px; display: flex; flex-direction: column; justify-content: center; }
 .market-row label { display: flex; flex: 1; align-items: center; gap: 10px; cursor: pointer; min-height: 50px; }
 .market-row input[type=checkbox] { width: 21px; height: 21px; flex: none; margin: 0; accent-color: var(--go); }
-.market-row small { display: block; font-size: .82rem; color: var(--ink-soft); }
-.market-row .btn { padding: 0 10px; gap: 5px; }
-.market-row .btn svg { width: 16px; height: 16px; }
-@media (max-width: 355px) { .market-row .btn svg { display: none; } }
+.market-row small, .market-search small { display: block; font-size: .82rem; color: var(--ink-soft); }
+.market-row .btn, .market-search .btn { padding: 0 10px; gap: 5px; }
+.market-row .btn svg, .market-search .btn svg { width: 16px; height: 16px; }
+@media (max-width: 355px) { .market-row .btn svg, .market-search .btn svg { display: none; } }
 .card {
   display: grid; gap: 12px; padding: 16px;
   border-radius: var(--radius); background: var(--card); border: 1.5px solid var(--line);
