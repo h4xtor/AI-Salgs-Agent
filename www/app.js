@@ -51,15 +51,43 @@ const appUpdate = (() => {
   return cap && cap.Capacitor && cap.Capacitor.isNativePlatform && cap.Capacitor.isNativePlatform() ? cap.registerPlugin('AppUpdate') : null;
 })();
 let updateInfo = { enabled: false };
-async function runUpdate(btn) {
+let updateBusy = false;
+async function runUpdate(btn, provider = appUpdate) {
+  if (updateBusy || $('#release-dialog')) return;
+  updateBusy = true;
   if (btn) { btn.disabled = true; btn.textContent = 'Søger efter opdatering…'; }
   try {
-    await appUpdate.update(); // ved ny version: Android henter, viser "Installer", og appen genstarter i den nye version
-    if (btn) toast('Du har den nyeste version');
-  } catch (e) {
-    if (btn) toast((e && e.message) || 'Opdateringen lykkedes ikke'); // automatisk tjek ved start er tavst
-  } finally { if (btn) { btn.disabled = false; btn.textContent = 'Søg efter opdatering'; } }
+    const release = await provider.checkRelease({ interactive: !!btn });
+    if (!release.available) {
+      if (btn) toast('Du har den nyeste version');
+      return;
+    }
+    const dialog = h('dialog', { class: 'quick-question', id: 'release-dialog', 'aria-labelledby': 'release-title' },
+      h('div', { class: 'stack' },
+        h('h2', { id: 'release-title' }, 'Ny version tilgængelig'),
+        h('p', {}, 'Version ' + release.version + ' · build ' + release.code),
+        h('p', {}, 'Gem dit arbejde først. Android beder dig godkende installationen.'),
+        h('button', { class: 'btn go', id: 'install-release', onclick: async () => {
+          if (updateBusy) return;
+          updateBusy = true;
+          dialog.close();
+          toast('Henter opdatering…');
+          try { await provider.installRelease({ code: release.code }); }
+          catch { toast('Opdatering afbrudt. Søg igen i Indstillinger.'); }
+          finally { updateBusy = false; }
+        } }, 'Opdater nu'),
+        h('button', { class: 'btn quiet', onclick: () => dialog.close() }, 'Senere')));
+    dialog.addEventListener('close', () => dialog.remove(), { once: true });
+    document.body.append(dialog);
+    dialog.showModal();
+  } catch {
+    if (btn) toast('Kunne ikke tjekke for opdateringer. Kontrollér login og forbindelse.');
+  } finally {
+    updateBusy = false;
+    if (btn) { btn.disabled = false; btn.textContent = 'Søg efter opdatering'; }
+  }
 }
+
 
 const account = window.SalgsAccount;
 let storagePrefix = null;
