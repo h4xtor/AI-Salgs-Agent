@@ -64,6 +64,10 @@ E4B forbliver standard, og E2B er det kompakte valg. De to filer fylder samlet 6
 
 ML Kit Latin 16.0.1 på Android 14 i haxi34 læste først KYST-koden som AOB128. Appens ekstra gennemløb ved dobbelt størrelse læste A0B128. Begge muligheder blev bevaret, og modelnummeret krævede bekræftelse. Genlæsning er begrænset til ét usikkert modelnummer pr. kørsel. Det er en konkret fejltest og kan ikke afgøre, hvilken tekstlæser der generelt er mest præcis.
 
+### Cookievalg (19. december 2026)
+
+Når en markedsplads viser et cookievalg, trykker udfylderen selv på ja/accepter (fx «Accepter alle», «Accept all cookies», «Acceptera alla», «OK») og fortsætter udfyldningen automatisk. Det gælder både et valg, der ligger klar ved sideindlæsningen, og et der dukker op undervejs. Den vælger aldrig «Afvis» eller «Indstillinger», og login, betaling, vilkår og CAPTCHA overlades fortsat til brugeren. Et cookievalg, der ligger i en indlejret boks fra en anden side (iframe), kan appen ikke trykke på; der venter den som før på brugeren.
+
 ## Accepttest på telefonen
 
 Gennemgå det rigtige annonceflow på en fysisk Android-telefon for hver markedsplads, der understøtter autoudfyld. Start med brugerens valg af markedspladser, og kontrollér både et gyldigt login og et udløbet login. Brug en kladde med mindst to billeder, og kontrollér den viste hovedkategori, de krævede felter og at begge billeder er med. Kontrollér også GulogGratis-popup, skiltet efter autoudfyld og hver af handlingerne **Luk** og **Gå til næste markedsplads**. Notér resultatet pr. markedsplads og hvilke trin, der stadig kræver brugerens hjælp.

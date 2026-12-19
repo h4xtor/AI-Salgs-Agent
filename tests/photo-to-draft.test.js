@@ -1153,6 +1153,122 @@ test('eBay condition step retries when the options arrive after the field', asyn
   assert.equal(await page.locator('input[type=file]').evaluate(el => el.files.length), 1);
 });
 
+test('cookie choice is accepted automatically and filling continues without user action', async t => {
+  const page = await browser.newPage();
+  t.after(() => page.close());
+  await page.route('**/*', route => route.fulfill({ contentType: 'text/html; charset=utf-8', body:
+    '<div id="onetrust-banner-sdk" role="dialog" class="cookie-consent">' +
+      '<h2>We value your privacy</h2><p>We use cookies to improve your experience.</p>' +
+      '<button type="button" id="reject">Reject all</button>' +
+      '<button type="button" id="settings">Cookie settings</button>' +
+      '<button type="button" id="accept">Accept all cookies</button></div>' +
+    '<form><input type="file" multiple><div class="photo-preview"></div>' +
+    '<select required aria-label="Category level 1"><option value="">Vælg</option><option>Møbler</option></select>' +
+    '<select required aria-label="Category level 2"><option value="">Vælg</option><option>Kontorstole</option></select>' +
+    '<input aria-label="Title" id="title"><textarea aria-label="Description" id="description"></textarea>' +
+    '<input type="number" aria-label="Price" id="price"><button type="submit">Publish</button></form>' }));
+  await page.goto(url() + '/sl/list');
+  await page.evaluate(() => {
+    const timer = window.setTimeout;
+    window.setTimeout = (cb, ms) => timer(cb, Math.min(ms, 20));
+    window.choice = [];
+    window.published = false;
+    for (const name of ['reject', 'settings', 'accept']) {
+      const btn = document.getElementById(name);
+      btn.addEventListener('click', () => {
+        window.choice.push(name);
+        if (name === 'accept') btn.parentElement.remove();
+      });
+    }
+    document.querySelector('form').onsubmit = e => { e.preventDefault(); window.published = true; };
+    document.querySelector('input[type=file]').onchange = e => {
+      for (const file of e.target.files) {
+        const img = document.createElement('img');
+        img.src = 'data:image/gif;base64,R0lGODlhAQABAIAAAAAAAP///ywAAAAAAQABAAACAUwAOw==';
+        document.querySelector('.photo-preview').append(img);
+      }
+    };
+  });
+  const data = { productType: 'Kontorstol', title: 'Min stol', description: 'En brugt stol', price: 250,
+    priceForeign: 35, condition: 'Brugt, god stand', images: ['data:image/jpeg;base64,QQ=='] };
+  await page.evaluate(require('../www/publishers').script('ebay', data));
+  await page.waitForFunction(() => window.__saState?.done?.price && !window.__saRunning, null, { timeout: 10000 });
+  assert.deepEqual(await page.evaluate(() => window.choice), ['accept']);
+  assert.equal(await page.locator('[role=dialog]').count(), 0);
+  assert.equal(await page.inputValue('#title'), 'Min stol');
+  assert.equal(await page.inputValue('#description'), 'En brugt stol');
+  assert.equal(await page.inputValue('#price'), '35');
+  assert.deepEqual(await page.locator('select').evaluateAll(els => els.map(el => el.value)), ['Møbler', 'Kontorstole']);
+  assert.equal(await page.locator('input[type=file]').evaluate(el => el.files.length), 1);
+  assert.equal(await page.evaluate(() => window.published), false);
+});
+
+test('cookie choice that appears during filling is accepted and does not stop the rest', async t => {
+  const page = await browser.newPage();
+  t.after(() => page.close());
+  await page.route('**/*', route => route.fulfill({ contentType: 'text/html; charset=utf-8', body:
+    '<form><input type="file" multiple><div class="photo-preview"></div>' +
+    '<select required aria-label="Category level 1"><option value="">Vælg</option><option>Møbler</option></select>' +
+    '<select required aria-label="Category level 2"><option value="">Vælg</option><option>Kontorstole</option></select>' +
+    '<input aria-label="Title" id="title"><textarea aria-label="Description" id="description"></textarea>' +
+    '<input type="number" aria-label="Price" id="price"><button type="submit">Udgiv</button></form>' }));
+  await page.goto(url() + '/sl/list');
+  await page.evaluate(() => {
+    const timer = window.setTimeout;
+    window.setTimeout = (cb, ms) => timer(cb, Math.min(ms, 20));
+    window.choice = [];
+    let shown = false;
+    document.addEventListener('focusin', () => {
+      if (shown) return;
+      shown = true;
+      const banner = document.createElement('section');
+      banner.id = 'cookie-banner';
+      banner.setAttribute('aria-label', 'Cookievalg');
+      banner.innerHTML = '<p>Vi bruger cookies til at huske dine valg.</p>' +
+        '<button type="button" id="cookie-no">Afvis alle</button>' +
+        '<button type="button" id="cookie-yes">Accepter alle</button>';
+      document.body.appendChild(banner);
+      banner.querySelector('#cookie-no').onclick = () => window.choice.push('reject');
+      banner.querySelector('#cookie-yes').onclick = () => { window.choice.push('accept'); banner.remove(); };
+    }, true);
+    document.querySelector('form').onsubmit = e => e.preventDefault();
+    document.querySelector('input[type=file]').onchange = e => {
+      for (const file of e.target.files) {
+        const img = document.createElement('img');
+        img.src = 'data:image/gif;base64,R0lGODlhAQABAIAAAAAAAP///ywAAAAAAQABAAACAUwAOw==';
+        document.querySelector('.photo-preview').append(img);
+      }
+    };
+  });
+  const data = { productType: 'Kontorstol', title: 'Min stol', description: 'En brugt stol', price: 250,
+    priceForeign: 35, condition: 'Brugt, god stand', images: ['data:image/jpeg;base64,QQ=='] };
+  await page.evaluate(require('../www/publishers').script('ebay', data));
+  await page.waitForFunction(() => window.__saState?.done?.price && !window.__saRunning, null, { timeout: 10000 });
+  assert.deepEqual(await page.evaluate(() => window.choice), ['accept']);
+  assert.equal(await page.locator('#cookie-banner').count(), 0);
+  assert.equal(await page.inputValue('#description'), 'En brugt stol');
+  assert.equal(await page.inputValue('#price'), '35');
+  assert.deepEqual(await page.locator('select').evaluateAll(els => els.map(el => el.value)), ['Møbler', 'Kontorstole']);
+});
+
+test('a login dialog is left for the seller even when it has an accept-looking button', async t => {
+  const page = await browser.newPage();
+  t.after(() => page.close());
+  await page.route('**/*', route => route.fulfill({ contentType: 'text/html; charset=utf-8', body:
+    '<dialog open role="dialog"><h2>Log ind</h2><p>Brug cookies på denne enhed</p>' +
+    '<input type="password" aria-label="Adgangskode"><button type="button" id="accept">Accepter</button></dialog>' +
+    '<form><input type="text" id="title"></form>' }));
+  await page.goto(url() + '/sl/list');
+  await page.evaluate(() => {
+    window.clicked = false;
+    document.getElementById('accept').onclick = () => { window.clicked = true; };
+  });
+  await page.evaluate(require('../www/publishers').script('ebay', { title: 'Min stol', condition: 'Brugt, god stand' }));
+  await page.waitForFunction(() => window.__saRunning === false, null, { timeout: 5000 });
+  assert.equal(await page.evaluate(() => window.clicked), false);
+  assert.equal(await page.inputValue('#title'), '');
+});
+
 for (const [site, path, currency, amount] of [
   ['gul', '/annonce/opret', 'DKK', 250], ['dba', '/recommerce/create', 'DKK', 250],
   ['ebay', '/sl/list', 'USD', 35], ['tradera', '/selling/new', 'SEK', 370],
@@ -1164,7 +1280,7 @@ for (const [site, path, currency, amount] of [
     images: ['data:image/jpeg;base64,QQ==', 'data:image/jpeg;base64,Qg=='] };
   const tradera = site === 'tradera';
   await page.route('**/*', route => route.fulfill({ contentType: 'text/html; charset=utf-8', body:
-    (site === 'gul' ? '<dialog open id="cookies">Cookie-samtykke<button type=button>Accepter</button></dialog>' +
+    (site === 'gul' ? '<dialog open id="cookies">Cookie-samtykke<button type=button onclick="this.parentNode.remove()">Accepter</button></dialog>' +
       '<dialog open id="tip">Tips til din annonce<button type=button onclick="this.parentNode.remove()">Luk</button></dialog>' : '') +
     '<form><input type=file multiple><div class="photo-preview"></div>' +
     '<select required name="mainCategory"><option value="">Vælg</option><option>Møbler</option></select>' +
@@ -1197,12 +1313,8 @@ for (const [site, path, currency, amount] of [
   });
   const script = require('../www/publishers').script(site, data);
   await page.evaluate(script);
-  if (site === 'gul') {
-    assert.deepEqual(await page.evaluate(() => [window.clicks, window.uploads]), [[], 0]);
-    await page.evaluate(() => document.getElementById('cookies').remove());
-  }
   await page.waitForFunction(() => window.__saState?.done?.price && !window.__saRunning, null, { timeout: 5000 });
-  const tip = site === 'gul' ? ['Luk'] : [];
+  const tip = site === 'gul' ? ['Accepter', 'Luk'] : [];
   assert.deepEqual(await page.evaluate(() => window.clicks), tip);
   assert.match(await page.innerText('#__sa_banner'), /Postnummer/);
   assert.deepEqual(await page.locator('select').evaluateAll(els => els.map(el => el.value)), ['Møbler', 'Kontorstole', 'Brugt', 'L']);
