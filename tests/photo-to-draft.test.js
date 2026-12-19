@@ -1302,3 +1302,30 @@ test('confirm: conflicting OCR values offer one-tap choices and noprice guide le
   await page.locator('#btn-open-manual-comp').click();
   assert.equal(await page.locator('#manual-comp').evaluate((el) => el.open), true);
 });
+
+test('Test update asks before downloading, supports later and distinguishes failure', async t => {
+  const page = await session(t, {});
+  await page.evaluate(async () => {
+    window.installs = [];
+    window.updater = {
+      checkRelease: async () => ({ available: true, version: 'test', code: 123 }),
+      installRelease: async item => window.installs.push(item.code),
+    };
+    await runUpdate(null, updater);
+  });
+  await page.getByText('Ny version tilgængelig').waitFor({ timeout: 5000 });
+  await page.getByRole('button', { name: 'Senere' }).click();
+  await page.locator('#release-dialog').waitFor({ state: 'detached' });
+  assert.deepEqual(await page.evaluate(() => installs), []);
+  await page.evaluate(() => runUpdate(null, updater));
+  await page.getByRole('button', { name: 'Opdater nu' }).click();
+  await page.locator('#release-dialog').waitFor({ state: 'detached' });
+  assert.deepEqual(await page.evaluate(() => installs), [123]);
+
+  await page.evaluate(async () => {
+    await runUpdate(document.createElement('button'), { checkRelease: async () => ({ available: false }) });
+  });
+  assert.match(await page.innerText('#toast'), /nyeste version/);
+  await page.evaluate(() => runUpdate(document.createElement('button'), { checkRelease: async () => { throw Error(); } }));
+  assert.match(await page.innerText('#toast'), /Kunne ikke/);
+});

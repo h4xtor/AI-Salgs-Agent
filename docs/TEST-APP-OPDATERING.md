@@ -3,9 +3,9 @@
 Kun **aisalg test** (`dk.lense.salgsrobot.preview`) kan opdatere sig selv. Prod (`Salgsrobot`) gør det aldrig – det tjekkes af `tools/verify-android-variants.mjs`.
 
 ## Sådan virker det
-1. Du merger til `develop` → CI bygger og signerer Test-APK'en → CI sender den til Firebase App Distribution.
+1. Efter merge til `develop` bestilles et Android-build → CI bygger og signerer Test-APK'en → CI sender den til Firebase App Distribution.
 2. Når Test-appen åbner, spørger den Firebase: "Er der en nyere version?"
-3. Er der det, viser appen en boks. Tryk **Opdater** → APK'en hentes → Android viser **Installer** → appen lukker og åbner i den nye version.
+3. Er der det, viser appen en boks. Vælg **Senere** for at udsætte opdateringen. Tryk **Opdater nu** → APK'en hentes → Android viser **Installer** → appen lukker og åbner i den nye version.
 4. Du kan også trykke **Indstillinger → Søg efter opdatering**.
 
 Android tillader ikke, at en app installerer sig selv helt usynligt. Du skal derfor altid trykke **Installer**, og første gang skal du tillade "Installer ukendte apps" for aisalg test.
@@ -37,9 +37,11 @@ Det er identifikatorer, som alle Firebase-apps har indbygget, ikke hemmeligheder
 - Installér den næste Test-APK én gang manuelt (som i dag).
 - Åbn **Indstillinger → Søg efter opdatering** og log ind med din tester-mail. Derefter tjekker appen selv ved hver opstart.
 
+Den separate Vision-test med pakkenavnet `dk.lense.salgsrobot.preview.vision` har ingen adgang til den almindelige Test-kanal. Opdateringer kræver samme pakkenavn, samme signatur og højere versionCode.
+
 Mangler værdierne, bygger alt som før; knappen vises bare ikke.
 
 ## Teknik (til AI'er)
-- `android/app/src/main/java/dk/lense/salgsrobot/AppUpdatePlugin.java` – Capacitor-plugin `AppUpdate` (`status`, `update`).
+- `android/app/src/main/java/dk/lense/salgsrobot/AppUpdatePlugin.java` – Capacitor-plugin `AppUpdate` (`status`, `checkRelease`, `installRelease`).
 - `android/app/build.gradle` – `firebase-appdistribution-api` overalt, fuld SDK kun som `previewImplementation`; Firebase-værdier kun som `resValue` i `preview`.
 - `www/app.js` – knap i Indstillinger og tavst tjek ved opstart, når testeren er logget ind.
