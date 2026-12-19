@@ -20,7 +20,7 @@ export function createMobileStore(pool) {
         `INSERT INTO mobile_quota (quota_key, day, used)
          VALUES ('web-detection:all', date_trunc('month', now() at time zone 'America/Los_Angeles')::date, 1)
          ON CONFLICT (quota_key, day) DO UPDATE SET used = mobile_quota.used + 1
-         WHERE mobile_quota.used < 1000`);
+         WHERE mobile_quota.used < 900`);
       return result.rowCount === 1;
     },
     async allowLogin(ip) {

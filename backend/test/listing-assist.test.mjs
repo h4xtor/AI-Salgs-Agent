@@ -127,7 +127,7 @@ test('web labels fail closed without credentials or quota and send a single imag
     assert.equal(new URL(url).hostname, 'vision.googleapis.com');
     const { requests } = JSON.parse(opts.body);
     assert.equal(requests.length, 1);
-    assert.equal(requests[0].features[0].type, 'WEB_DETECTION');
+    assert.deepEqual(requests[0].features.map(f => f.type), ['WEB_DETECTION']);
     return Response.json({ responses: [{ webDetection: { bestGuessLabels: [{ label: 'bicycle' }] } }] });
   };
   const image = Buffer.from('fixture');
