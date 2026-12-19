@@ -4,7 +4,7 @@
   'use strict';
 
   const ROWS = `
-kitchen|knivblok|knivblock|knife block, knife holder
+kitchen|knivblok|knivblock|knife block, knife holder, knife stand, cutlery block, knife block set
 kitchen|køkkenkniv|kökskniv|kitchen knife, chef's knife
 kitchen|gryde|kastrull|cooking pot, pot, saucepan, casserole
 kitchen|stegepande|stekpanna|frying pan, pan, skillet
@@ -273,7 +273,13 @@ other|saks|sax|scissors
 
   /** Finder varen ud fra et dansk eller engelsk navn. "Brown wooden dining chair" giver spisebordsstol. */
   function find(name) {
-    const words = key(name).split(' ').filter(Boolean);
+    const description = key(name);
+    // Tilbehør må ikke blive til den vare, det passer til.
+    if (/\b(?:for|til)\b/.test(description)) return null;
+    const words = description
+      .replace(/\bknife block with (?:\d+ )?knives$/, 'knife block')
+      .replace(/ (?:black|white|red|blue|green|grey|gray|brown)$/, '')
+      .split(' ').filter(Boolean);
     for (let i = 0; i < words.length; i++) {
       const phrase = words.slice(i).join(' ');
       for (const form of [phrase, ...single(phrase)]) if (byName.has(form)) return byName.get(form);

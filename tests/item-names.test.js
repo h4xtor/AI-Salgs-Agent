@@ -8,7 +8,8 @@ test('English and Danish names give the same item in singular, plural and with d
   for (const [name, expected] of [
     ['knife block', 'knivblok'], ['Knivblok', 'knivblok'], ['Brown wooden dining chair', 'spisebordsstol'], ['sock', 'sokker'], ['boot', 'støvler'],
     ['shoe', 'sko'], ['lamp', 'lampe'], ['alarm clock', 'vækkeur'], ['glass', 'glas'], ['glasses', 'briller'], ['watches', 'armbåndsur'],
-    ['sort kontorstol', 'kontorstol'], ['flux capacitor', undefined], ['', undefined], [null, undefined],
+    ['knife block with 6 knives', 'knivblok'], ['wooden knife stand', 'knivblok'], ['cutlery block', 'knivblok'], ['gaming chair black', 'kontorstol'],
+    ['sort kontorstol', 'kontorstol'], ['case for gaming chair black', undefined], ['lamp repair kit', undefined], ['flux capacitor', undefined], ['', undefined], [null, undefined],
   ]) assert.equal(da(name), expected, String(name));
 });
 
