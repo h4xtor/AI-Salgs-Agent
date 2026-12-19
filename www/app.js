@@ -687,7 +687,7 @@ let onboarded = false;
 let showMarkets = false;
 let demo = false;
 let openingMarket = null;
-const login = { ready: false, busy: false, message: '' };
+const login = { ready: false, busy: false, message: '', waiting: false };
 
 function onLogin(id) {
   demo = false;
@@ -779,15 +779,33 @@ function marketChoices() {
   }));
 }
 
+// De tre trin i helt almindeligt sprog. Bruges på velkomsten og login-skærmen.
+function startSteps() {
+  return h('ol', { class: 'start-steps', 'aria-label': 'Sådan virker det' },
+    h('li', {}, h('span', { class: 'num' }, '1'), h('span', {},
+      h('strong', {}, 'Tag et billede af varen'),
+      h('small', {}, 'Et eller flere billeder – også mærkaten med modelnummer.'))),
+    h('li', {}, h('span', { class: 'num' }, '2'), h('span', {},
+      h('strong', {}, 'Vi finder prisen og skriver annoncen'),
+      h('small', {}, 'Vi sammenligner med andre annoncer og udfylder titel, tekst, pris, stand og billeder.'))),
+    h('li', {}, h('span', { class: 'num' }, '3'), h('span', {},
+      h('strong', {}, 'Du trykker Udgiv'),
+      h('small', {}, 'Du ser annoncen igennem på salgssiden og godkender selv. Intet udgives uden dig.'))));
+}
+
 function viewMarkets() {
   const pending = PUB_ORDER.filter(k => settings.platforms[k] && !LS.get('sr.market.' + k, false));
   const next = pending[0];
   return [topBar({ title: 'Salgsassistent' }),
     h('div', { class: 'stack' },
-      h('div', { class: 'market-intro' }, h('h1', {}, 'Hvor vil du sælge?'),
-        h('p', {}, 'Vælg, hvor du vil have lavet kladder. Log ind på hver salgsside nu eller ved dit første opslag.')),
+      h('section', { class: 'start-hero', id: 'start-intro' },
+        h('h1', {}, 'Tag et billede. Vi klarer resten.'),
+        h('p', {}, 'Du tager et billede af tingen. Vi vurderer den, finder prisen fra andre salgsannoncer og udfylder annoncen. Du trykker kun Udgiv.'),
+        startSteps()),
+      h('h2', { class: 'section-title' }, 'Hvor vil du sælge?'),
+      h('p', { class: 'hint' }, 'Vælg de salgssider, du vil sælge på. Du kan ændre det senere i Indstillinger.'),
       marketChoices(),
-      h('p', { class: 'hint' }, 'Log ind på siden og tryk “Jeg er logget ind”. Så kommer du tilbage til næste valg. Du kan ændre dine valg i Indstillinger.'),
+      h('p', { class: 'hint' }, 'Vil du logge ind nu: tryk “Log ind”, log ind på sidens egen side, og tryk “Jeg er logget ind”. Ellers logger du ind første gang, du vil sælge. Vi gemmer ikke dine adgangskoder.'),
       next ? h('button', { class: 'btn go', id: 'markets-next', disabled: !!openingMarket,
         onclick: () => setupMarket(next) }, 'Næste · Log ind på ' + PLATFORMS[next].name + ' (' + pending.length + ' tilbage)') : null,
       h('button', { class: next ? 'btn quiet' : 'btn go', id: 'markets-continue', disabled: !!openingMarket || !PUB_ORDER.some(k => settings.platforms[k]),
@@ -797,7 +815,7 @@ function viewMarkets() {
           demo = false;
           showMarkets = false;
           go('home');
-        } }, onboarded ? 'Fortsæt til kamera' : 'Fortsæt til valg af AI'),
+        } }, onboarded ? 'Fortsæt til kamera' : 'Fortsæt – klar til at tage billede'),
       !account.server ? h('button', { class: 'btn quiet small', id: 'markets-demo', onclick: () => {
         demo = true; showMarkets = false; go('home');
       } }, 'Prøv uden upload') : null)];
@@ -809,9 +827,9 @@ async function loginAction(action) {
   login.busy = true;
   render();
   try {
-    if (action === 'finish') onLogin(await account.finish());
-    else if (action === 'open') await account.open();
-    else await account.start();
+    if (action === 'finish') { login.waiting = false; onLogin(await account.finish()); }
+    else if (action === 'open') { await account.open(); login.waiting = true; }
+    else { login.waiting = false; autoTries = 0; await account.start(); }
   } catch (e) {
     login.message = e.status === 409 ? 'Login er ikke færdigt eller er udløbet. Tjek browseren, eller start login igen.' :
       e.status === 429 ? 'Der er prøvet for mange gange. Vent lidt og prøv igen.' : e.message;
@@ -821,19 +839,45 @@ async function loginAction(action) {
   }
 }
 
+// Når brugeren vender tilbage fra browserlogin, fuldfører appen selv login
+// (et par forsøg med kort pause), så brugeren ikke behøver trykke "Jeg har logget ind".
+let autoTries = 0;
+async function finishLoginOnReturn() {
+  if (!account.pending || login.busy || !login.waiting || document.visibilityState !== 'visible') return;
+  login.busy = true;
+  let id = null;
+  try { id = await account.finish(); } catch { /* ikke færdigt endnu */ }
+  login.busy = false;
+  if (id) { login.waiting = false; autoTries = 0; onLogin(id); render(); return; }
+  if (account.pending && login.waiting && autoTries < 5) {
+    autoTries++;
+    setTimeout(finishLoginOnReturn, 1500);
+  }
+}
+document.addEventListener('visibilitychange', () => {
+  if (document.visibilityState === 'visible') finishLoginOnReturn();
+});
+
 function viewLogin() {
   return [
     topBar({ title: 'Salgsassistent' }),
     h('div', { class: 'stack' },
-      h('div', { class: 'notice' }, h('strong', {}, 'Log ind for at komme i gang'),
-        'Login åbner i din browser. Brug din egen konto hos loginudbyderen. Du logger separat ind på DBA, eBay og andre salgssider.'),
+      h('section', { class: 'start-hero', id: 'start-intro' },
+        h('h1', {}, 'Tag et billede. Vi klarer resten.'),
+        h('p', {}, 'Du tager et billede af tingen. Vi vurderer den, finder prisen fra andre salgsannoncer og udfylder annoncen. Du trykker kun Udgiv.'),
+        startSteps()),
+      h('div', { class: 'notice' }, h('strong', {}, 'Log ind – det tager 10 sekunder'),
+        'Vi skal kende dig for at hente priser og tjekke billeder. Brug din egen Google-, Apple- eller Microsoft-konto. Vi gemmer hverken adgangskode eller kort.'),
       login.message ? h('p', { class: 'hint', role: 'status' }, login.message) : null,
-      account.pending ? h('div', { class: 'notice' }, h('strong', { id: 'login-pairing' }, account.pairing),
-        'Indtast koden i din browser. Brug kun koden fra din egen app.') : null,
-      account.pending ? h('button', { class: 'btn go', id: 'btn-login-open', disabled: login.busy, onclick: () => loginAction('open') }, 'Åbn browseren') : null,
+      account.pending ? h('div', { class: 'login-code' },
+        h('span', { class: 'hint' }, 'Skriv denne kode i browseren'),
+        h('strong', { class: 'code', id: 'login-pairing' }, account.pairing),
+        h('span', { class: 'hint' }, 'Koden virker i 10 minutter og kun til din app.')) : null,
+      account.pending ? h('button', { class: 'btn go', id: 'btn-login-open', disabled: login.busy, onclick: () => loginAction('open') }, 'Åbn browseren og log ind') : null,
       account.pending ? h('button', { class: 'btn quiet', id: 'btn-login-finish', disabled: login.busy, onclick: () => loginAction('finish') }, 'Jeg har logget ind') : null,
       h('button', { class: account.pending ? 'btn quiet' : 'btn go', id: 'btn-login', disabled: !login.ready || login.busy, onclick: () => loginAction('start') },
-        account.pending ? 'Start login igen' : 'Start login')),
+        account.pending ? 'Start login igen' : 'Log ind og kom i gang'),
+      h('p', { class: 'hint' }, 'På DBA, eBay og de andre salgssider logger du ind på sidens egen side, når du vil sælge. Det er adskilt fra din login her.')),
   ];
 }
 
@@ -849,6 +893,8 @@ window.addEventListener('salgs:locked', () => {
   state.visualRequested = false;
   onboarded = false;
   screen = 'home';
+  login.waiting = false;
+  autoTries = 0;
   login.message = 'Log ind for at fortsætte.';
   render();
 });
@@ -2509,8 +2555,8 @@ function viewModel(intro = false) {
   const body = h('div', { class: 'stack' });
   if (intro) {
     body.append(h('div', { class: 'notice' },
-      h('strong', {}, 'Din AI kører på telefonen'),
-      'Den lokale AI genkender varen, læser mærkater og skriver annoncen på din telefon. Dine fotos og kladder gemmes på telefonen.',
+      h('strong', {}, 'Sidste skridt: hent AI’en'),
+      'Så er du klar til at tage billeder. Din AI kører på telefonen og er gratis – dine fotos og kladder bliver på telefonen.',
       h('p', {}, 'Vælg én af de to gratis modeller nedenfor. Du henter den én gang, gerne på Wi-Fi. Derefter er den klar uden abonnement eller AI-nøgle.')),
       h('p', { class: 'hint' }, 'Prisopslag bruger nettet og sender oplysninger om varen, fx mærke og model. Når du vælger at lave et opslag på en salgsside, kan siden modtage annoncetekst og billeder til kladden. Du gør selv annoncen offentlig ved at trykke Udgiv på salgssiden.'));
     if (account.server || !isLocal()) {

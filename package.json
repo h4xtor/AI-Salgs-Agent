@@ -17,7 +17,7 @@
   "scripts": {
     "test": "npm run test:unit && npm run test:e2e",
     "test:unit": "node tests/lokal-flow/unit.js && node tests/lokal-flow/ocr-unit.js && node tests/lokal-flow/sale-guard-unit.js && node --test tests/eval/from-app.test.js && node --test tests/eval/score.test.js && node --test tests/ocr-label-evidence.test.js && node --test tests/fx.test.js && node --test tests/gul-market.test.js && node --test tests/price-reliability.test.js && node --test tests/listing-validate.test.js && node --test tests/toilet-comparables.test.js && node --test tests/test-coverage.test.js && node --test tests/item-names.test.js tests/dba-categories.test.js",
-    "test:e2e": "node tests/lokal-flow/e2e.js && node tests/lokal-flow/local-mode-e2e.js && node tests/claude-flow/e2e.js && node --test tests/photo-to-draft.test.js"
+    "test:e2e": "node tests/lokal-flow/e2e.js && node tests/lokal-flow/local-mode-e2e.js && node tests/claude-flow/e2e.js && node --test tests/photo-to-draft.test.js && node --test tests/login-start.test.js"
   },
   "overrides": {
     "@capacitor/cli": {

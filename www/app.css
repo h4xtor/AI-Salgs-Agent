@@ -107,6 +107,16 @@ button, input, select, textarea { font: inherit; color: inherit; }
 .market-intro { padding: 22px; background: var(--ink); color: white; border-radius: 20px; }
 .market-intro h1 { margin: 0; font-size: 1.65rem; line-height: 1.15; letter-spacing: -.03em; }
 .market-intro p { margin: 10px 0 0; color: #e2e8f4; }
+.start-hero { padding: 22px; background: var(--ink); color: #fff; border-radius: 20px; display: grid; gap: 12px; }
+.start-hero h1 { margin: 0; font-size: 1.65rem; line-height: 1.12; letter-spacing: -.03em; }
+.start-hero p { margin: 0; color: #e2e8f4; }
+.start-steps { list-style: none; margin: 4px 0 0; padding: 0; display: grid; gap: 10px; }
+.start-steps li { display: grid; grid-template-columns: 28px 1fr; gap: 10px; align-items: start; }
+.start-steps .num { width: 26px; height: 26px; border-radius: 50%; background: var(--go); color: var(--go-ink); display: grid; place-items: center; font-weight: 800; font-size: .9rem; }
+.start-steps strong { display: block; line-height: 1.25; }
+.start-steps small { display: block; margin-top: 2px; color: #c9d3e3; font-size: .86rem; line-height: 1.35; }
+.login-code { display: grid; gap: 4px; padding: 16px; border-radius: var(--radius); background: var(--card); border: 1.5px solid var(--line); text-align: center; }
+.login-code .code { font-size: 2.1rem; font-weight: 800; letter-spacing: .28em; font-variant-numeric: tabular-nums; }
 .market-list { display: grid; gap: 10px; }
 .market-row { display: flex; gap: 6px; align-items: center; padding: 10px 12px; background: var(--card); border: 1px solid var(--line); border-radius: var(--radius); }
 .market-row:has(:checked) { border-color: #8ebba7; }
