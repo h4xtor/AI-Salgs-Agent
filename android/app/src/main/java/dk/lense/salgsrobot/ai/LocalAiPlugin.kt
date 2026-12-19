@@ -102,11 +102,68 @@ class LocalAiPlugin : Plugin() {
     }
 
     // ---------------- download ----------------
+    private fun fetchModelPart(url: String, part: File, expected: Long) {
+        var current = URL(url)
+        var conn: HttpURLConnection
+        var redirects = 0
+        while (true) {
+            conn = current.openConnection() as HttpURLConnection
+            conn.instanceFollowRedirects = false
+            conn.connectTimeout = 20_000
+            conn.readTimeout = 60_000
+            val have = if (part.exists()) part.length() else 0L
+            if (have > 0) conn.setRequestProperty("Range", "bytes=$have-")
+            val code = conn.responseCode
+            if (code in 300..399) {
+                val loc = conn.getHeaderField("Location") ?: throw IllegalStateException("Download blev omdirigeret uden adresse")
+                current = URL(current, loc)
+                conn.disconnect()
+                if (current.protocol != "https") throw IllegalStateException("Usikker omdirigering af model")
+                if (++redirects > 8) throw IllegalStateException("For mange omdirigeringer")
+                continue
+            }
+            if (code == 429) throw IllegalStateException("Hugging Face har travlt. Vent et par minutter og tryk Hent igen.")
+            if (code != 200 && code != 206) throw IllegalStateException("Download fejlede (kode $code)")
+            break
+        }
+        val resume = conn.responseCode == 206
+        val start = if (resume) part.length() else 0L
+        if (resume && conn.getHeaderField("Content-Range")?.startsWith("bytes $start-") != true) {
+            conn.disconnect()
+            throw IllegalStateException("Serveren kunne ikke fortsætte fra den gemte position.")
+        }
+        val total = expected
+        RandomAccessFile(part, "rw").use { out ->
+            out.setLength(start)
+            out.seek(start)
+            conn.inputStream.use { input ->
+                val buf = ByteArray(1 shl 16)
+                var done = start
+                var lastTick = 0L
+                while (true) {
+                    if (cancelDownload.get()) throw InterruptedException("Stoppet")
+                    val n = input.read(buf)
+                    if (n < 0) break
+                    if (done + n > expected) throw IllegalStateException("Modellen er større end forventet")
+                    out.write(buf, 0, n)
+                    done += n
+                    val now = System.currentTimeMillis()
+                    if (now - lastTick > 400) {
+                        lastTick = now
+                        notifyListeners("downloadProgress", JSObject().apply { put("bytes", done); put("total", total) })
+                    }
+                }
+            }
+        }
+    }
+
     @PluginMethod
     fun download(call: PluginCall) {
         val name = safeName(call) ?: return call.reject("Ugyldigt filnavn")
         val url = call.getString("url") ?: return call.reject("Mangler adresse")
         if (!url.startsWith("https://huggingface.co/")) return call.reject("Modellen må kun hentes fra Hugging Face")
+        val hash = call.getString("sha256")?.takeIf { it.matches(Regex("[a-f0-9]{64}")) }
+            ?: return call.reject("Mangler kontrolsum")
         val expected = call.getLong("expectedBytes") ?: 0L
         val target = modelFile(name)
         val part = File(target.path + ".part")
@@ -122,59 +179,27 @@ class LocalAiPlugin : Plugin() {
                 if (expected <= 0L || expected > 7_000_000_000L - otherBytes) {
                     throw IllegalStateException("Modellerne må tilsammen højst fylde 7 GB. Fjern en ubrugt model først.")
                 }
+                if (part.length() > expected && !part.delete()) throw IllegalStateException("Kunne ikke nulstille en ugyldig download")
                 val need = expected - (if (part.exists()) part.length() else 0L)
-                if (expected > 0 && stat.availableBytes < need + 300_000_000L) {
+                if (need > 0 && stat.availableBytes < need + 300_000_000L) {
                     throw IllegalStateException("Der er ikke plads nok på telefonen. Frigør ca. ${(need / 1_000_000_000.0).let { "%.1f".format(it) }} GB og prøv igen.")
                 }
-                var current = URL(url)
-                var conn: HttpURLConnection
-                var redirects = 0
-                while (true) {
-                    conn = current.openConnection() as HttpURLConnection
-                    conn.instanceFollowRedirects = false
-                    conn.connectTimeout = 20_000
-                    conn.readTimeout = 60_000
-                    val have = if (part.exists()) part.length() else 0L
-                    if (have > 0) conn.setRequestProperty("Range", "bytes=$have-")
-                    val code = conn.responseCode
-                    if (code in 300..399) {
-                        val loc = conn.getHeaderField("Location") ?: throw IllegalStateException("Download blev omdirigeret uden adresse")
-                        current = URL(current, loc)
-                        conn.disconnect()
-                        if (current.protocol != "https") throw IllegalStateException("Usikker omdirigering af model")
-                        if (++redirects > 8) throw IllegalStateException("For mange omdirigeringer")
-                        continue
-                    }
-                    if (code == 429) throw IllegalStateException("Hugging Face har travlt. Vent et par minutter og tryk Hent igen.")
-                    if (code != 200 && code != 206) throw IllegalStateException("Download fejlede (kode $code)")
-                    break
-                }
-                val resume = conn.responseCode == 206
-                val start = if (resume) part.length() else 0L
-                val total = if (expected > 0) expected else start + conn.contentLengthLong
-                RandomAccessFile(part, "rw").use { out ->
-                    out.setLength(start)
-                    out.seek(start)
-                    conn.inputStream.use { input ->
-                        val buf = ByteArray(1 shl 16)
-                        var done = start
-                        var lastTick = 0L
-                        while (true) {
-                            if (cancelDownload.get()) throw InterruptedException("Stoppet")
-                            val n = input.read(buf)
-                            if (n < 0) break
-                            if (done + n > expected) throw IllegalStateException("Modellen er større end forventet")
-                            out.write(buf, 0, n)
-                            done += n
-                            val now = System.currentTimeMillis()
-                            if (now - lastTick > 400) {
-                                lastTick = now
-                                notifyListeners("downloadProgress", JSObject().apply { put("bytes", done); put("total", total) })
-                            }
-                        }
-                    }
-                }
+                if (part.length() < expected) fetchModelPart(url, part, expected)
                 if (expected > 0 && part.length() != expected) throw IllegalStateException("Filen blev ikke hentet helt (${part.length()} af $expected bytes). Tryk Hent igen for at fortsætte.")
+                val digest = java.security.MessageDigest.getInstance("SHA-256")
+                part.inputStream().use { input ->
+                    val buffer = ByteArray(1 shl 20)
+                    while (true) {
+                        if (cancelDownload.get()) throw InterruptedException()
+                        val n = input.read(buffer)
+                        if (n < 0) break
+                        digest.update(buffer, 0, n)
+                    }
+                }
+                if (digest.digest().joinToString("") { "%02x".format(it) } != hash) {
+                    part.delete()
+                    throw IllegalStateException("Kontrollen af modellen fejlede. Hent modellen igen.")
+                }
                 if (!part.renameTo(target)) throw IllegalStateException("Kunne ikke gemme modellen")
                 notifyListeners("downloadProgress", JSObject().apply { put("bytes", target.length()); put("total", target.length()) })
                 call.resolve(JSObject().apply { put("bytes", target.length()) })

@@ -1311,7 +1311,6 @@ test('quick vision reads a photo locally and asks for review without a large mod
     localAi().labelPhoto = async () => ({ labels: ['Vehicle', 'Bicycle', 'Product', 'Wheel'] });
   });
   await page.locator('#file-camera').setInputFiles(await photo('quick'));
-  await page.locator('#btn-run').click();
   await page.locator('#c-name').waitFor({ timeout: 5000 });
   assert.match(await page.inputValue('#c-name'), /cykel/i);
   assert.equal(await page.evaluate(() => window.flow.calls.length), 0);
@@ -1325,9 +1324,118 @@ test('quick vision does not guess when labels disagree', async t => {
     localAi().labelPhoto = async () => ({ labels: ['Bicycle', 'Chair'] });
   });
   await page.locator('#file-gallery').setInputFiles(await photo('unclear'));
-  await page.locator('#btn-run').click();
+  await page.getByText('Vælg eller skriv varen selv').click({ timeout: 5000 });
   await page.locator('#manual-item').waitFor({ timeout: 5000 });
   assert.equal(await page.inputValue('#manual-item'), '');
+});
+
+test('auto mode prefers downloaded model over bag label and stops for review', async t => {
+  const page = await session(t, { settings: { quickVision: true, confirmFirst: false }, answer: 'Item: knife block' });
+  await page.waitForFunction(() => local.status);
+  await page.evaluate(() => { localAi().labelPhoto = async () => ({ labels: ['Bag'] }); });
+  await page.locator('#file-camera').setInputFiles(await photo('block'));
+  await page.locator('#c-name').waitFor({ timeout: 5000 });
+  assert.match(await page.inputValue('#c-name'), /knivblok/i);
+  assert.equal(await page.evaluate(() => window.flow.calls.length), 1);
+});
+
+test('generic bag label does not override a product code', async t => {
+  const page = await session(t, { settings: { quickVision: true }, ocr: [asLabels('Model: 1EAPG-500')] });
+  await page.waitForFunction(() => local.status);
+  await page.evaluate(() => {
+    local.status.downloaded = false;
+    localAi().labelPhoto = async () => ({ labels: ['Bag'] });
+  });
+  await page.locator('#file-camera').setInputFiles(await photo('ambiguous'));
+  await page.getByText('Vælg eller skriv varen selv').click({ timeout: 5000 });
+  await page.locator('#manual-item').waitFor({ timeout: 5000 });
+  assert.equal(await page.inputValue('#manual-item'), '');
+});
+
+test('an uncertain photo can be reframed and rescanned without changing the listing photo', async t => {
+  const page = await session(t, { settings: { quickVision: true } });
+  await page.waitForFunction(() => local.status);
+  await page.evaluate(() => {
+    local.status.downloaded = false;
+    localAi().labelPhoto = async () => ({ labels: window.flow.reads.length === 1 ? ['Bicycle', 'Chair'] : ['knife block'] });
+  });
+  await page.locator('#file-camera').setInputFiles(await photo('unclear', { width: 900, height: 1300 }));
+  await page.locator('#frame-item').click({ timeout: 5000 });
+  await page.locator('#cancel-selection').click();
+  assert.equal(await page.evaluate(() => window.flow.reads.length), 1);
+  await page.locator('#frame-item').click();
+  const original = await page.evaluate(() => state.photos[0].dataUrl);
+  const handle = await page.locator('[data-side="rb"]').boundingBox();
+  await page.mouse.move(handle.x + 20, handle.y + 20);
+  await page.mouse.down();
+  await page.mouse.move(handle.x - 26, handle.y - 36, { steps: 4 });
+  await page.mouse.up();
+  await page.locator('#scan-selection').click();
+  await page.locator('#c-name').waitFor({ timeout: 5000 });
+  assert.match(await page.inputValue('#c-name'), /knivblok/i);
+  assert.equal(await page.locator('#frame-item').isVisible(), false);
+  await page.getByText('Forkert vare?').click({ timeout: 3000 });
+  await page.getByRole('button', { name: 'knivsæt', exact: true }).click({ timeout: 3000 });
+  assert.equal(await page.inputValue('#c-name'), 'knivsæt');
+  assert.match(await page.inputValue('#c-query'), /knife set/);
+  assert.equal(await page.evaluate(() => state.photos[0].dataUrl), original);
+  const [first, second] = await page.evaluate(() => window.flow.reads);
+  assert.ok(second[0].w < first[0].w * .6 && second[0].h < first[0].h * .6);
+  assert.equal(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth), true);
+});
+
+test('an uncertain Google answer offers related items without preselecting a product', async t => {
+  const page = await session(t, { settings: { quickVision: true } });
+  await page.waitForFunction(() => local.status);
+  await page.evaluate(async () => {
+    localAi().labelPhoto = async () => ({ labels: [] });
+    account.request = async () => ({ available: true, labels: ['kitchen utensil'], entities: ['Kitchen', 'Japanese kitchen knife'] });
+    state.photos = [{ dataUrl: 'fixture', thumb: '' }];
+    state.stepSet = 'localSee';
+    try { await quickIdentification('fixture', null, true); } catch (e) { fail(e); }
+  });
+  assert.equal(await page.inputValue('#manual-item'), '');
+  await page.getByText('Vælg eller skriv varen selv').click({ timeout: 3000 });
+  await page.getByRole('button', { name: 'knivblok', exact: true }).click({ timeout: 3000 });
+  assert.equal(await page.inputValue('#c-name'), 'knivblok');
+  assert.match(await page.inputValue('#c-query'), /knife block/);
+});
+
+test('intro consent runs one clear photo through price and draft to a connected marketplace, never publishes', async t => {
+  const page = await session(t, {});
+  await page.waitForFunction(() => local.status);
+  await page.evaluate(words => {
+    relayReady = true;
+    localAi().labelPhoto = async () => ({ labels: [] });
+    LS.set('sr.market.dba', true);
+    window.flow.scans = 0;
+    quickIdentification = async (image, ocr, web) => {
+      if (!web) throw Error('missing consent');
+      window.flow.scans++;
+      return { ...normalizeIdent(words.shoes, 'Running shoes'), webMatch: true };
+    };
+    research = async () => ({ comps: [120,140,160].map((pris,i) => ({
+      pris, stand: 'brugt', valuta: 'DKK', match: 'similar', titel: 'Løbesko ' + i, kilde: 'DBA', type: 'udbudt',
+    })) });
+    render();
+  }, words);
+  await page.locator('#intro-search').click({ timeout: 3000 });
+  assert.equal(await page.locator('#intro-search').count(), 0);
+  assert.doesNotMatch(await page.innerText('body'), /cloudflare|900 opslag|google vision/i);
+  await page.locator('#file-camera').setInputFiles(await photo('front'));
+  await page.locator('#finish-photos').waitFor({ timeout: 3000 });
+  await page.locator('#file-gallery').setInputFiles([await photo('side'), await photo('label')]);
+  await page.locator('.collection .shot').nth(2).waitFor({ timeout: 3000 });
+  assert.equal(await page.evaluate(() => window.flow.exports.length), 0);
+  await page.getByRole('button', { name: 'Brug billede 2 som hovedfoto' }).click();
+  await page.locator('#finish-photos').click();
+  await page.waitForFunction(() => ['result','error','confirm'].includes(screen), null, {timeout: 5000});
+  await page.waitForFunction(() => window.flow.exports.length === 1, null, {timeout: 3000});
+  const result = await page.evaluate(() => [window.flow.scans, state.result.priceDkk > 0, window.flow.exports.length, window.flow.exports[0]?.title, screen]);
+  assert.deepEqual(result, [1,true,1,'DBA','result']);
+  assert.equal(await page.evaluate(() => publishData('dba').images.length), 3);
+  await page.evaluate(() => render());
+  assert.equal(await page.evaluate(() => flow.exports.length), 1);
 });
 
 test('Web Detection identifies a drive before local bag guesses and sends only one photo', async t => {
@@ -1343,4 +1451,31 @@ test('Web Detection identifies a drive before local bag guesses and sends only o
     return [ident.itemType, ident.vare, calls];
   });
   assert.deepEqual(result, ['electronics', 'ekstern harddisk', [['/v1/listings/web-labels', { image: 'fixture', consent: true }]]]);
+});
+
+test('Test update asks before downloading, supports later and distinguishes failure', async t => {
+  const page = await session(t, {});
+  await page.evaluate(async () => {
+    window.installs = [];
+    window.updater = {
+      checkRelease: async () => ({ available: true, version: 'test', code: 123 }),
+      installRelease: async item => window.installs.push(item.code),
+    };
+    await runUpdate(null, updater);
+  });
+  await page.getByText('Ny version tilgængelig').waitFor({ timeout: 5000 });
+  await page.getByRole('button', { name: 'Senere' }).click();
+  await page.locator('#release-dialog').waitFor({ state: 'detached' });
+  assert.deepEqual(await page.evaluate(() => installs), []);
+  await page.evaluate(() => runUpdate(null, updater));
+  await page.getByRole('button', { name: 'Opdater nu' }).click();
+  await page.locator('#release-dialog').waitFor({ state: 'detached' });
+  assert.deepEqual(await page.evaluate(() => installs), [123]);
+
+  await page.evaluate(async () => {
+    await runUpdate(document.createElement('button'), { checkRelease: async () => ({ available: false }) });
+  });
+  assert.match(await page.innerText('#toast'), /nyeste version/);
+  await page.evaluate(() => runUpdate(document.createElement('button'), { checkRelease: async () => { throw Error(); } }));
+  assert.match(await page.innerText('#toast'), /Kunne ikke/);
 });

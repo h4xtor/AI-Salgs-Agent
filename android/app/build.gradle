@@ -47,17 +47,23 @@ android {
     packagingOptions {
         jniLibs { useLegacyPackaging = true }
     }
+    def relay = providers.gradleProperty('salgsVisionRelay').getOrElse('')
+    if (relay && !(relay ==~ /https:\/\/aisalg-vision-test\.[a-z0-9-]+\.workers\.dev/)) {
+        throw new GradleException('Invalid test relay')
+    }
     flavorDimensions "audience"
     productFlavors {
         prod {
             dimension "audience"
             applicationId "dk.lense.salgsrobot"
+            buildConfigField 'String', 'VISION_RELAY', '""'
             manifestPlaceholders = [appLabel: "@string/app_name", activityLabel: "@string/title_activity_main"]
             buildConfigField 'String', 'SALGS_API_ORIGIN', "\"${prodApiOrigin}\""
         }
         preview {
             dimension "audience"
             applicationId "dk.lense.salgsrobot.preview"
+            buildConfigField 'String', 'VISION_RELAY', "\"$relay\""
             versionNameSuffix "-test"
             manifestPlaceholders = [appLabel: "aisalg test", activityLabel: "aisalg test"]
             buildConfigField 'String', 'SALGS_API_ORIGIN', "\"${testApiOrigin}\""

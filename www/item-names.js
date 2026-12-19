@@ -4,7 +4,8 @@
   'use strict';
 
   const ROWS = `
-kitchen|knivblok|knivblock|knife block, knife holder
+kitchen|knivblok|knivblock|knife block, knife holder, knife stand, knife storage block, knifeblock
+kitchen|knivsæt|knivset|knife set, kitchen knife set, knife block set
 kitchen|køkkenkniv|kökskniv|kitchen knife, chef's knife
 kitchen|gryde|kastrull|cooking pot, pot, saucepan, casserole
 kitchen|stegepande|stekpanna|frying pan, pan, skillet
@@ -76,7 +77,9 @@ decor|urtepotte|blomkruka|flower pot, planter, plant pot
 decor|potteplante|krukväxt|potted plant, plant, houseplant
 decor|kurv|korg|basket
 decor|opbevaringskasse|förvaringslåda|storage box, storage bin, plastic box
-electronics|ekstern harddisk|extern hårddisk|external hard drive, external hard disk, portable hard drive
+electronics|ekstern harddisk|extern hårddisk|external hard drive, external hard disk, portable hard drive, external hard disk drive, portable hard disk drive, external hdd
+electronics|ekstern SSD|extern SSD|external ssd, portable ssd, external solid state drive
+electronics|SSD|SSD|solid state drive, ssd
 electronics|harddisk|hårddisk|hard drive, hard disk, hdd
 electronics|mobiltelefon|mobiltelefon|smartphone, phone, mobile phone, cell phone
 electronics|tablet|surfplatta|tablet computer, tablet
