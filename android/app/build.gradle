@@ -94,6 +94,7 @@ dependencies {
     implementation "com.google.ai.edge.litertlm:litertlm-android:0.19.1"
     implementation "org.jetbrains.kotlinx:kotlinx-coroutines-android:1.11.0"
     // Tekstlæser (OCR) der kører offline på telefonen, model indbygget i appen
+    implementation "com.google.mlkit:image-labeling:17.0.9"
     implementation "com.google.mlkit:text-recognition:16.0.1"
     // Self-update: API stub everywhere, full SDK (download + install) ONLY in the Test app.
     implementation "com.google.firebase:firebase-appdistribution-api:16.0.0-beta19"

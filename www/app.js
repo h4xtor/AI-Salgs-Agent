@@ -942,7 +942,7 @@ function topBar({ title, left, right }) {
 
 /* ---------- forside ---------- */
 function viewHome() {
-  const needsKey = isLocal() ? !modelReady() : !settings[settings.provider].key;
+  const needsKey = isLocal() ? !modelReady() && !quickVision() : !settings[settings.provider].key;
   const out = [
     topBar({
       title: 'Salgsrobot',
@@ -959,6 +959,11 @@ function viewHome() {
       h('button', { class: 'btn small quiet', onclick: () => openModelScreen('home') }, 'Se modeller'),
       h('button', { class: 'btn small quiet', onclick: () => { settings.modelChosen = true; saveSettings(); render(); } }, 'Behold E4B')));
   }
+  if (quickVision()) body.append(h('div', { class: 'notice' },
+    h('strong', {}, account.server ? 'Google Web Detection' : 'Lokal analyse · ML Kit'),
+    account.server ? 'Vælg billedsøgning for at sende det første foto til Google.' : 'Web Detection er ikke tilsluttet. Ingen fotos sendes til Google ved lokal analyse.',
+    'Første foto giver et forslag til varetypen. Alle mærkater læses på telefonen. Tjek forslaget, før du fortsætter.',
+    h('button', { class: 'btn quiet small', onclick: () => openModelScreen('home') }, 'Se andre AI-modeller')));
   if (needsKey && isLocal()) {
     body.append(h('div', { class: 'notice warn' },
       h('strong', {}, local.downloading ? 'AI-modellen hentes' : 'Hent AI-modellen for at starte'),
@@ -994,8 +999,12 @@ function viewHome() {
       h('div', { class: 'field' },
         h('label', { for: 'f-notes' }, 'Noter til annoncen'),
         h('input', { type: 'text', id: 'f-notes', value: state.notes, placeholder: 'Fx: følger med strømkabel, aldrig brugt', oninput: (e) => { state.notes = e.target.value; saveDraftForm(); } })),
-      ...(account.server ? [visualChoice('home-visual')] : []),
-      h('button', { class: 'btn go', id: 'btn-run', onclick: runPipeline, disabled: needsKey }, 'Lav annonce'));
+      ...(!account.server && quickVision() ? [lensButton()] : []),
+      ...(account.server && quickVision() ? [
+        h('button', { class: 'btn go', id: 'web-detect', onclick: () => runPipeline({ web: true }) }, 'Send første foto til Google og genkend varen'),
+        h('p', { class: 'hint' }, 'Google kontrollerer billedet og søger efter varen. Mærkater læses lokalt.')
+      ] : account.server ? [visualChoice('home-visual')] : []),
+      h('button', { class: 'btn go', id: 'btn-run', onclick: runPipeline, disabled: needsKey }, quickVision() ? 'Analysér lokalt med ML Kit' : 'Lav annonce'));
   }
   out.push(body);
 
@@ -1363,7 +1372,7 @@ function fail(e) {
 let running = false;
 let runId = 0;
 function stopRun() { cancelLocalRequest(); runId++; running = false; toast('Stoppet'); go('home'); }
-async function runPipeline({ fromConfirm = false } = {}) {
+async function runPipeline({ fromConfirm = false, web = false } = {}) {
   await draftReady;
   if (running || !state.photos.length || !account.active || !onboarded) return;
   if (!fromConfirm) {
@@ -1373,7 +1382,7 @@ async function runPipeline({ fromConfirm = false } = {}) {
     state.visualRequested = !!$('#home-visual')?.checked;
   }
   if (!isLocal() && account.server && !window.confirm('Du bruger en AI i skyen. Salgsassistent sender varebillederne til Google til sikkerhedskontrol. Godkendte fotos sendes derefter til den AI-udbyder, du har valgt. Fortsæt?')) return;
-  if (isLocal()) return runLocalIdentify();
+  if (isLocal()) return runLocalIdentify(web === true && account.server && quickVision());
   running = true;
   const id = ++runId;
   state.steps = {};
@@ -1390,6 +1399,8 @@ async function runPipeline({ fromConfirm = false } = {}) {
     await checkImages(withCrop(images, ocr));
     if (id !== runId) return;
     const ident = await identify(images, ocr);
+    if (id !== runId) return;
+    await compareWeb(ident, images[0]);
     if (id !== runId) return;
     if (state.confirmOverrides) { applyConfirmOverrides(ident, state.confirmOverrides); state.confirmOverrides = null; }
     const force = state.forceConfirm; state.forceConfirm = false;
@@ -2165,7 +2176,53 @@ async function writeListingsLocal(ident, draft = state, seen = []) {
   }
 }
 
-async function runLocalIdentify() {
+function quickVision() {
+  return isLocal() && settings.quickVision === true && !!localAi()?.labelPhoto;
+}
+
+async function compareWeb(ident, image) {
+  if (!account.server || !state.visualRequested || ident.fieldSource?.model === 'label') return;
+  try {
+    const result = await account.request('/v1/listings/web-labels', { image, consent: true });
+    const suggestion = result.labels.map(label => window.ItemNames.find(label)).find(Boolean);
+    ident.webNote = !result.available ? 'Web Detection er ikke tilgængelig.' : suggestion
+      ? 'Google foreslår også at tjekke varetypen “' + suggestion.da + '”.'
+      : 'Google fandt ingen kendt varetype.';
+  } catch (error) {
+    if (error.status === 422 || error.code === 'restricted_image') throw new ApiError('restricted', 'Billedet kunne ikke godkendes.');
+    ident.webNote = 'Billedsøgning kunne ikke gennemføres.';
+  }
+}
+
+async function quickIdentification(image, ocr, web = false) {
+  let result;
+  if (web) {
+    try {
+      result = await account.request('/v1/listings/web-labels', { image, consent: true });
+    } catch (error) {
+      if (error.code === 'restricted_image') throw new ApiError('restricted', 'Billedet kunne ikke godkendes.');
+      throw new ApiError('manual', 'Google kunne ikke gennemføre opslaget. Billederne er bevaret.');
+    }
+    if (!result?.available) throw new ApiError('manual', 'Web Detection er ikke tilsluttet, eller månedens kvote er brugt.');
+  }
+  const { labels } = result || await localAi().labelPhoto({ image }).catch(() => ({ labels: [] }));
+  // ML Kit names visible parts too. A wheel alone is not evidence of alloy rims.
+  const items = labels.filter(label => !/^(wheel|rim|tire|tyre)$/i.test(label))
+    .map(label => window.ItemNames.find(label)).filter(Boolean);
+  const known = items[0];
+  if (!known || items.some(item => item.da !== known.da)) {
+    throw new ApiError('manual', web ? 'Google fandt ingen entydig varetype. Skriv navnet eller tilføj et mærkatfoto.' : 'Intet entydigt lokalt match. Prøv Google Lens eller skriv varenavnet.');
+  }
+  const raw = { product: known.en, product_da: known.da, product_type_da: known.da, item_type: known.type };
+  const guard = window.SaleGuard.check(raw);
+  if (!guard.allowed) throw new ApiError('restricted', guard.message);
+  const ident = applyLabelEvidence(Ocr.verify(normalizeIdent(raw, known.en), ocr), ocr);
+  if (web) ident.webNote = 'Google Web Detection foreslår varetypen. Kontrollér navnet.';
+  else ident.quickVision = true;
+  return ident;
+}
+
+async function runLocalIdentify(web = false) {
   running = true;
   const id = ++runId;
   state.steps = {};
@@ -2180,11 +2237,14 @@ async function runLocalIdentify() {
     if (id !== runId) return;
     setStep('ocr', ocr ? 'done' : 'skipped');
     setStep('load', 'active');
-    await ensureLocalLoaded(id);
+    const quick = quickVision();
+    if (!quick) await ensureLocalLoaded(id);
     if (id !== runId) return;
-    setStep('load', 'done');
+    setStep('load', quick ? 'skipped' : 'done');
     setStep('see', 'active');
-    const ident = await identifyLocal(images, ocr, id);
+    const ident = quick ? await quickIdentification(images[0], ocr, web) : await identifyLocal(images, ocr, id);
+    if (id !== runId) return;
+    await compareWeb(ident, images[0]);
     if (id !== runId) return;
     if (state.confirmOverrides) { applyConfirmOverrides(ident, state.confirmOverrides); state.confirmOverrides = null; }
     const force = state.forceConfirm; state.forceConfirm = false;
@@ -2250,7 +2310,7 @@ function reviewIdentification(ident) {
 
 // Skal brugeren se varen, før appen går videre? Aldrig et modelnummer, der ikke står på mærkaten, uden at spørge.
 function needsCheck(ident) {
-  if (settings.confirmFirst || ident.ocrIncomplete) return true;
+  if (ident.webNote || ident.quickVision || settings.confirmFirst || ident.ocrIncomplete) return true;
   if (!ident.model || ident.brandSuggestion || ident.nameUnknown) return true;
   if (ident.maerke && !['label', 'user'].includes(ident.fieldSource?.brand)) return true;
   if (ident.brandConflict || ident.modelUnverified || ident.lowResolutionLabel || ident.detailConflicts?.length || (ident.suggestedSize && !ident.details?.size)) return true;
@@ -2419,6 +2479,8 @@ function viewConfirm() {
         state.photos.some(p => canEnlarge(photoReads.get(p))) ?
           h('p', { class: 'hint' }, 'Prøv “Læs billeder igen” for at forstørre små fotos med svært læsbar tekst.') : null,
       ident.itemType === 'vehicle' ? h('div', { class: 'notice warn' }, h('strong', {}, 'Køretøjer'), 'Prisen afhænger især af årgang og kilometer. Skriv dem herunder. Appen udfylder ikke DBA Motor og Bilbasen endnu, men du får tekst og prisforslag.') : null,
+      ident.webNote ? h('p', { class: 'hint' }, ident.webNote) : null,
+      ident.quickVision ? h('p', { class: 'hint' }, 'Google ML Kit foreslår en varetype. Kontrollér navnet herunder.') : null,
       field('c-name', 'Varen', ident.vare, 'vare'),
       lensButton(),
       h('div', { class: 'field' },
@@ -2553,7 +2615,14 @@ function viewModel(intro = false) {
   }
   if (intro && !local.downloading) {
     const complete = () => { onboarded = true; LS.set('sr.onboarded', true); go('home'); };
+    if (localAi()?.labelPhoto && !modelReady()) body.prepend(h('button', { class: 'btn go', id: 'btn-quick-vision', onclick: () => {
+      settings.provider = 'local';
+      settings.quickVision = true;
+      saveSettings();
+      complete();
+    } }, 'Prøv gratis uden download · Google ML Kit'));
     if (modelReady()) body.append(h('button', { class: 'btn go', id: 'btn-onboard', onclick: () => {
+      settings.quickVision = false;
       settings.provider = 'local';
       saveSettings();
       complete();
@@ -3203,6 +3272,8 @@ function viewSettings() {
   if (p === 'local') {
     const m = currentModel();
     aiFields = [
+      localAi()?.labelPhoto ? h('label', { class: 'check' }, h('input', { type: 'checkbox', id: 's-quick-vision', checked: settings.quickVision,
+        onchange: e => { settings.quickVision = e.target.checked; saveSettings(); } }), 'Hurtigtest · Google ML Kit uden modeldownload') : null,
       h('button', { class: 'btn quiet', id: 'btn-model', onclick: () => openModelScreen('settings') }, modelReady() ? `AI-model: ${m.label} (klar)` : local.downloading ? 'AI-model: hentes…' : `Hent AI-model (${gb(m.size)})`),
       h('label', { class: 'check' }, h('input', { type: 'checkbox', id: 's-gpu', checked: settings.preferGpu !== false, onchange: async (e) => { settings.preferGpu = e.target.checked; saveSettings(); toast('Træder i kraft næste gang appen åbnes'); } }), 'Brug grafikchippen (hurtigere)'),
     ];
