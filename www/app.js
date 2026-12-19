@@ -200,7 +200,7 @@ let draftReady = Promise.resolve();
 let draftWrites = Promise.resolve();
 let draftRevision = 0;
 
-async function addFiles(fileList, { camera = false, rerun = false } = {}) {
+async function addFiles(fileList, { camera = false, rerun = false, lensCamera = false } = {}) {
   if (!account.active || !onboarded) return;
   const owner = account.id;
   // Camera providers can return a readable image without a MIME type.
@@ -234,7 +234,7 @@ async function addFiles(fileList, { camera = false, rerun = false } = {}) {
   // Nærbillede taget fra "Tjek modelnummeret": læs varen igen med det nye billede og bevar manuelle rettelser.
   if (rerun) return reanalyzeFromConfirm();
   if (screen === 'confirm') state.photosDirty = true;
-  if (screen === 'home' && quickVision() && !account.server) return runPipeline();
+  if (screen === 'home' && quickVision() && !account.server && camera && lensCamera && photos.length === 1) return launchLens();
   render();
 }
 function saveDraft() {
@@ -961,8 +961,8 @@ function viewHome() {
       h('button', { class: 'btn small quiet', onclick: () => { settings.modelChosen = true; saveSettings(); render(); } }, 'Behold E4B')));
   }
   if (quickVision()) body.append(h('div', { class: 'notice' },
-    h('strong', {}, 'Hurtigtest · Google ML Kit'),
-    'Første foto giver et forslag til varetypen. Alle mærkater læses på telefonen. Tjek forslaget, før du fortsætter.',
+    h('strong', {}, 'Google Lens · billedsøgning'), readerButton(),
+    'Vælg Lens for at sende det første foto til Google. Du kan også vælge lokal analyse uden upload.',
     h('button', { class: 'btn quiet small', onclick: () => openModelScreen('home') }, 'Se andre AI-modeller')));
   if (needsKey && isLocal()) {
     body.append(h('div', { class: 'notice warn' },
@@ -980,7 +980,11 @@ function viewHome() {
 
   if (!state.photos.length) {
     body.append(
-      h('button', { class: 'capture', id: 'btn-camera', onclick: () => $('#file-camera').click() },
+      quickVision() && !account.server ? h('button', { class: 'btn go', id: 'lens-camera', onclick: () => {
+        state.lensCamera = true;
+        $('#file-camera').click();
+      } }, 'Tag foto og søg med Google Lens') : null,
+      h('button', { class: 'capture', id: 'btn-camera', onclick: () => { state.lensCamera = false; $('#file-camera').click(); } },
         h('span', { svg: ICONS.camera }), h('strong', {}, 'Tag billede'), h('span', {}, 'Tag et billede af varen, så laver robotten resten')),
       h('button', { class: 'btn quiet', id: 'btn-gallery', onclick: () => $('#file-gallery').click() }, icon('image'), 'Vælg fra galleri'));
   } else {
@@ -989,7 +993,7 @@ function viewHome() {
         h('img', { src: p.thumb, alt: `Billede ${i + 1}` }),
         h('button', { 'aria-label': `Fjern billede ${i + 1}`, onclick: () => { state.photos.splice(i, 1); saveDraft(); render(); } }, '×'))),
       state.photos.length < 4 ? h('button', { class: 'shot-add', onclick: () => $('#file-camera').click() }, h('span', {}, icon('plus'), h('br'), 'Tag flere')) : null);
-    body.append(shots,
+    body.append(shots, quickVision() ? lensButton(true) : null,
       h('div', { class: 'row' },
         h('button', { class: 'btn quiet small', onclick: () => $('#file-gallery').click() }, icon('image'), 'Galleri')),
       h('div', { class: 'field' },
@@ -1000,7 +1004,7 @@ function viewHome() {
         h('label', { for: 'f-notes' }, 'Noter til annoncen'),
         h('input', { type: 'text', id: 'f-notes', value: state.notes, placeholder: 'Fx: følger med strømkabel, aldrig brugt', oninput: (e) => { state.notes = e.target.value; saveDraftForm(); } })),
       ...(account.server ? [visualChoice('home-visual')] : []),
-      h('button', { class: 'btn go', id: 'btn-run', onclick: runPipeline, disabled: needsKey }, 'Lav annonce'));
+      h('button', { class: 'btn go', id: 'btn-run', onclick: runPipeline, disabled: needsKey }, quickVision() ? 'Analysér lokalt med ML Kit' : 'Lav annonce'));
   }
   out.push(body);
 
@@ -2342,20 +2346,93 @@ function modelField(ident, hint, updateQueries, updateType) {
 }
 
 /* ---------- ret varen (lokal) ---------- */
-// Lens kan ikke sende svaret tilbage til appen, så sælgeren skriver selv navnet bagefter.
-function lensButton() {
-  if (!localAi()?.openLens || !state.photos.length) return null;
-  return h('div', { class: 'field' },
-    h('button', { class: 'btn quiet small', id: 'btn-lens', onclick: async () => {
-      try {
-        const { opened } = await localAi().openLens({ image: state.photos[0].dataUrl });
-        if (!opened) toast('Google Lens følger med Google-appen. Hent den i Play Butik, og prøv igen.');
-      }
-      catch (e) { logError('lens', e); toast('Google Lens kunne ikke åbnes. Skriv selv navnet på varen.'); }
-    } }, icon('image'), 'Find varen med Google Lens'),
-    h('span', { class: 'hint' }, 'Sender dit første billede til Google. Gå tilbage hertil, og skriv navnet, du fandt.'));
+// Lens opens externally. Accept only text the user explicitly shares or pastes.
+let readerAvailable = false;
+function readerButton() {
+  if (!readerAvailable) return null;
+  return h('button', { class: 'btn quiet small', id: 'lens-reader', onclick: async () => {
+    if (settings.readLens) { settings.readLens = false; saveSettings(); render(); return; }
+    if (!confirm('Tillad automatisk læsning af Lens? Androids tilgængelighedstjeneste giver adgang til skærmtekst. Når du åbner Lens herfra, læser testen synlige tekster i Google Lens i op til 30 sekunder for at finde et varenavn. Teksten behandles lokalt. Kun det navn du godkender, bruges i kladden og kan indgå i prisopslag. Ingen automatiske tryk. Du kan slå funktionen fra her eller i Android.')) return;
+    settings.readLens = true;
+    saveSettings();
+    render();
+    await localAi().lensReader({ settings: true });
+  } }, settings.readLens ? 'Slå automatisk Lens-læsning fra' : 'Aktivér automatisk Lens-læsning');
 }
-
+function lensSuggestions(titles) {
+  const box = $('#lens-text');
+  if (!settings.readLens || !box || box.value || lensPhoto !== state.photos[0] || Date.now() > lensUntil) return;
+  const matches = new Map();
+  for (const title of titles) {
+    if (typeof title !== 'string' || /https?:|@|www\./i.test(title)) continue;
+    const words = title.toLowerCase().replace(/[^\p{L}\p{N}-]+/gu, ' ').trim().split(' ');
+    for (let length = Math.min(5, words.length); length; length--) {
+      let found;
+      for (let i = 0; i + length <= words.length; i++) {
+        const part = words.slice(i, i + length).join(' ');
+        const item = window.ItemNames.find(part);
+        if (item && [item.da, item.en].includes(part)) { found = item.da; break; }
+      }
+      if (found) { matches.set(found, (matches.get(found) || 0) + 1); break; }
+    }
+  }
+  const ranked = [...matches].sort((a,b) => b[1] - a[1]);
+  if (ranked.length && ranked[0][1] > (ranked[1]?.[1] || 0)) receiveLensText(ranked[0][0]);
+}
+let lensPhoto, lensUntil = 0;
+function receiveLensText(text) {
+  const box = $('#lens-text');
+  if (!box || !account.active || lensPhoto !== state.photos[0] || Date.now() > lensUntil) return;
+  const name = String(text || '').replace(/(?:https?:\/\/|www\.)\S+/gi, ' ').replace(/\s+/g, ' ').trim();
+  if (!name || name.length > 80 || !/\p{L}/u.test(name)) {
+    toast('Kopiér selve varenavnet fra Lens, højst 80 tegn.');
+    return;
+  }
+  box.value = name;
+  box.scrollIntoView({ block: 'center' });
+}
+async function launchLens() {
+  const photo = state.photos[0];
+  if (!photo || !account.active) return;
+  lensPhoto = photo;
+  lensUntil = Date.now() + 600000;
+  render();
+  try {
+    const read = !!settings.readLens && readerAvailable;
+    if (read && !(await localAi().lensReader({})).enabled) {
+      toast('Aktivér aisalg Vision · Lens-læser i Tilgængelighed, eller brug Indsæt navn.');
+    }
+    const { opened } = await localAi().openLens({ image: photo.dataUrl, read });
+    if (!opened) toast('Google Lens følger med Google-appen. Hent den i Play Butik, og prøv igen.');
+  } catch { toast('Google Lens kunne ikke åbnes. Indsæt varenavnet her.'); }
+}
+function lensButton(primary = false) {
+  if (!localAi()?.openLens || !state.photos.length) return null;
+  const waiting = lensPhoto === state.photos[0] && Date.now() <= lensUntil;
+  return h('div', { class: 'field' },
+    h('button', { class: primary ? 'btn go' : 'btn quiet small', id: 'btn-lens', onclick: launchLens }, icon('image'), 'Find varen med Google Lens'),
+    h('span', { class: 'hint' }, settings.readLens ? 'Gå tilbage fra Lens, når resultaterne er vist. Tjek forslaget, eller indsæt navnet.' : 'Sender det første foto til Google. Del produktnavnet som tekst med aisalg Vision, eller kopiér det og vend tilbage.'),
+    waiting ? h('div', { class: 'stack' },
+      h('input', { id: 'lens-text', maxlength: 80, placeholder: 'Varenavn fra Lens', 'aria-label': 'Varenavn fra Lens' }),
+      h('div', { class: 'row' },
+        h('button', { class: 'btn quiet small', id: 'lens-paste', onclick: async () => {
+          try { receiveLensText(await navigator.clipboard.readText()); }
+          catch { toast('Hold fingeren på feltet, og vælg Indsæt.'); }
+        } }, 'Indsæt navn'),
+        h('button', { class: 'btn go small', id: 'lens-use', onclick: () => {
+          const name = $('#lens-text').value.trim();
+          if (!name || /https?:|www\./i.test(name)) return toast('Indsæt produktnavnet uden link.');
+          const field = $('#c-name');
+          if (field) {
+            field.value = name;
+            field.dispatchEvent(new Event('input'));
+            state.pendingIdent.quickVision = false;
+            state.pendingIdent.itemType = window.ItemNames.find(name)?.type || 'other';
+            state.pendingIdent.kategori = '';
+            render();
+          } else manualItem(name);
+        } }, 'Brug navn'))) : null);
+}
 function viewConfirm() {
   const ident = state.pendingIdent;
   if (!ident) return viewHome();
@@ -2605,7 +2682,7 @@ function viewModel(intro = false) {
       settings.quickVision = true;
       saveSettings();
       complete();
-    } }, 'Prøv gratis uden download · Google ML Kit'));
+    } }, 'Start med Google Lens eller lokal analyse'));
     if (modelReady()) body.append(h('button', { class: 'btn go', id: 'btn-onboard', onclick: () => {
       settings.quickVision = false;
       settings.provider = 'local';
@@ -2621,10 +2698,10 @@ function viewModel(intro = false) {
 function openModelScreen(from) { state.backFromModel = from; refreshLocalStatus().then(() => go('model')); }
 
 /* ---------- fejl ---------- */
-function manualItem() {
-  const name = $('#manual-item').value.trim();
+function manualItem(input) {
+  const name = typeof input === 'string' ? input : $('#manual-item').value.trim();
   if (!name) return toast('Skriv først, hvad varen er.');
-  const ident = normalizeIdent({ product_da: name, product_type_da: name }, name);
+  const ident = normalizeIdent({ product_da: name, product_type_da: name, item_type: window.ItemNames.find(name)?.type || 'other' }, name);
   const guard = window.SaleGuard.check(ident);
   if (!guard.allowed) return toast(guard.message);
   if (state.confirmOverrides) applyConfirmOverrides(ident, state.confirmOverrides);
@@ -3258,7 +3335,7 @@ function viewSettings() {
     const m = currentModel();
     aiFields = [
       localAi()?.labelPhoto ? h('label', { class: 'check' }, h('input', { type: 'checkbox', id: 's-quick-vision', checked: settings.quickVision,
-        onchange: e => { settings.quickVision = e.target.checked; saveSettings(); } }), 'Hurtigtest · Google ML Kit uden modeldownload') : null,
+        onchange: e => { settings.quickVision = e.target.checked; saveSettings(); } }), 'Google Lens og lokal hurtigtest') : null,
       h('button', { class: 'btn quiet', id: 'btn-model', onclick: () => openModelScreen('settings') }, modelReady() ? `AI-model: ${m.label} (klar)` : local.downloading ? 'AI-model: hentes…' : `Hent AI-model (${gb(m.size)})`),
       h('label', { class: 'check' }, h('input', { type: 'checkbox', id: 's-gpu', checked: settings.preferGpu !== false, onchange: async (e) => { settings.preferGpu = e.target.checked; saveSettings(); toast('Træder i kraft næste gang appen åbnes'); } }), 'Brug grafikchippen (hurtigere)'),
     ];
@@ -3326,12 +3403,21 @@ if (appUpdate) appUpdate.status().then((s) => {
 $('#file-camera').addEventListener('change', (e) => {
   const rerun = state.rerunAfterPhoto;
   state.rerunAfterPhoto = false;
-  addFiles(e.target.files, { camera: true, rerun });
+  const lensCamera = state.lensCamera; state.lensCamera = false;
+  addFiles(e.target.files, { camera: true, rerun, lensCamera });
   e.target.value = '';
 });
-$('#file-camera').addEventListener('cancel', () => { state.rerunAfterPhoto = false; });
+$('#file-camera').addEventListener('cancel', () => { state.rerunAfterPhoto = false; state.lensCamera = false; });
 $('#file-gallery').addEventListener('change', (e) => { addFiles(e.target.files); e.target.value = ''; });
 render();
+if (localAi()?.openLens && localAi()?.addListener) localAi().addListener('lensText', event => receiveLensText(event.text));
+if (localAi()?.lensReader && localAi()?.addListener) {
+  localAi().addListener('lensCandidates', event => lensSuggestions(event.titles));
+  localAi().lensReader({}).then(result => {
+    readerAvailable = result.available;
+    if (readerAvailable && screen === 'home' && !running && account.active && !state.photos.length) render();
+  }).catch(() => {});
+}
 account.initialize().then((ready) => {
   login.ready = ready;
   if (account.mode === 'local') onLogin(account.LOCAL_ACCOUNT); // lokal tilstand: intet login, appen åbner direkte

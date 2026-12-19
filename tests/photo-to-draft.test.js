@@ -1311,6 +1311,7 @@ test('quick vision reads a photo locally and asks for review without a large mod
     localAi().labelPhoto = async () => ({ labels: ['Vehicle', 'Bicycle', 'Product', 'Wheel'] });
   });
   await page.locator('#file-camera').setInputFiles(await photo('quick'));
+  await page.locator('#btn-run').click();
   await page.locator('#c-name').waitFor({ timeout: 5000 });
   assert.match(await page.inputValue('#c-name'), /cykel/i);
   assert.equal(await page.evaluate(() => window.flow.calls.length), 0);
@@ -1324,6 +1325,29 @@ test('quick vision does not guess when labels disagree', async t => {
     localAi().labelPhoto = async () => ({ labels: ['Bicycle', 'Chair'] });
   });
   await page.locator('#file-gallery').setInputFiles(await photo('unclear'));
+  await page.locator('#btn-run').click();
   await page.locator('#manual-item').waitFor({ timeout: 5000 });
   assert.equal(await page.inputValue('#manual-item'), '');
+});
+
+test('Lens camera sends one photo and only applies a reviewed name, never a link', async t => {
+  const page = await session(t, { settings: { quickVision: true } });
+  await page.evaluate(() => { localAi().labelPhoto = async () => ({ labels: ['Bag'] }); render(); });
+  const chooser = page.waitForEvent('filechooser', { timeout: 5000 });
+  await page.click('#lens-camera', { timeout: 5000 });
+  await (await chooser).setFiles(await photo('lens-camera'));
+  await page.waitForFunction(() => window.flow.lens?.length === 1, null, {timeout: 8000});
+  await page.evaluate(() => receiveLensText('https://example.org'));
+  assert.equal(await page.inputValue('#lens-text'), '');
+  await page.evaluate(() => {
+    settings.readLens = true;
+    lensSuggestions(['Seagate external hard drive', 'Seagate ekstern harddisk']);
+  });
+  assert.equal(await page.inputValue('#lens-text'), 'ekstern harddisk');
+  await page.evaluate(() => receiveLensText('Seagate ekstern harddisk https://example.org'));
+  assert.equal(await page.inputValue('#lens-text'), 'Seagate ekstern harddisk');
+  await page.click('#lens-use');
+  assert.equal(await page.inputValue('#c-name'), 'Seagate ekstern harddisk');
+  assert.equal(await page.inputValue('#c-type'), 'electronics');
+  assert.equal(await page.evaluate(() => window.flow.calls.length), 0);
 });

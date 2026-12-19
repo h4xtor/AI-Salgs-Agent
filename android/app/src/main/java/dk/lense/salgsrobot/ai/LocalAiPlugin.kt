@@ -1,5 +1,6 @@
 package dk.lense.salgsrobot.ai
 
+import dk.lense.salgsrobot.LensSession
 import android.annotation.SuppressLint
 import android.app.ActivityManager
 import android.content.Context
@@ -361,6 +362,26 @@ class LocalAiPlugin : Plugin() {
 
     // ---------------- Google Lens ----------------
     /** Deler ét varefoto med Google Lens, når sælgeren selv trykker. Lens giver ikke noget svar tilbage. */
+    override fun handleOnResume() {
+        super.handleOnResume()
+        LensSession.stop()
+    }
+
+    @PluginMethod
+    fun lensReader(call: PluginCall) {
+        val available = runCatching { Class.forName("dk.lense.salgsrobot.LensReader") }.isSuccess
+        if (available && call.getBoolean("settings", false) == true) {
+            activity.startActivity(android.content.Intent(android.provider.Settings.ACTION_ACCESSIBILITY_SETTINGS))
+        }
+        call.resolve(JSObject().apply { put("available", available); put("enabled", LensSession.connected) })
+    }
+
+    override fun handleOnNewIntent(intent: android.content.Intent) {
+        if (intent.action != android.content.Intent.ACTION_SEND || intent.type != "text/plain") return
+        val text = intent.getStringExtra(android.content.Intent.EXTRA_TEXT) ?: return
+        if (text.length <= 2048) notifyListeners("lensText", JSObject().apply { put("text", text) })
+    }
+
     @PluginMethod
     fun openLens(call: PluginCall) {
         val image = call.getString("image") ?: return call.reject("Mangler billede")
@@ -379,7 +400,13 @@ class LocalAiPlugin : Plugin() {
                 }
                 main.post {
                     try {
-                        try { activity.startActivity(intent); call.resolve(JSObject().put("opened", true)) }
+                        try {
+                            if (call.getBoolean("read", false) == true) LensSession.begin { titles ->
+                                notifyListeners("lensCandidates", JSObject().apply { put("titles", JSONArray(titles)) })
+                            }
+                            activity.startActivity(intent)
+                            call.resolve(JSObject().put("opened", true))
+                        }
                         catch (e: android.content.ActivityNotFoundException) {
                             activity.startActivity(android.content.Intent(android.content.Intent.ACTION_VIEW, android.net.Uri.parse("market://details?id=$google")))
                             call.resolve(JSObject().put("opened", false))

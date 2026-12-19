@@ -76,6 +76,8 @@ decor|urtepotte|blomkruka|flower pot, planter, plant pot
 decor|potteplante|krukväxt|potted plant, plant, houseplant
 decor|kurv|korg|basket
 decor|opbevaringskasse|förvaringslåda|storage box, storage bin, plastic box
+electronics|ekstern harddisk|extern hårddisk|external hard drive, external hard disk, portable hard drive
+electronics|harddisk|hårddisk|hard drive, hard disk, hdd
 electronics|mobiltelefon|mobiltelefon|smartphone, phone, mobile phone, cell phone
 electronics|tablet|surfplatta|tablet computer, tablet
 electronics|bærbar computer|bärbar dator|laptop, laptop computer, notebook computer
