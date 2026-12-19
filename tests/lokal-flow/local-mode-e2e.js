@@ -71,8 +71,11 @@ function phoneMock({ ident, listing, ebay, dba, downloaded, onboarded, legacy, c
     console.log('\n[L1] Lokal tilstand åbner uden login');
     let t = await mk({ onboarded: false, downloaded: false });
     await t.page.waitForSelector('#markets-continue', { timeout: 5000 });
-    ok(await t.page.locator('.market-row').count() === 4 && !await t.page.locator('#btn-camera').count(), 'fire salgssider vises før kameraet');
-    ok(await t.page.locator('.market-row input:checked').count() === 4, 'alle fire salgssider er tilvalgt fra start');
+    ok(await t.page.locator('.market-row').count() === 5 && !await t.page.locator('#btn-camera').count(), 'fem salgssider vises før kameraet');
+    ok(await t.page.locator('.market-row input:checked').count() === 4 && !await t.page.isChecked('#market-facebook input'), 'Facebook kræver et aktivt tilvalg');
+    await t.page.check('#market-facebook input');
+    ok(await t.page.locator('#market-login-facebook').count() === 1, 'Facebook Marketplace har sit eget login');
+    await t.page.uncheck('#market-facebook input');
     await t.page.click('#market-login-dba');
     await t.page.waitForFunction(() => window.__pubDone === 1);
     ok(await t.page.evaluate(() => {

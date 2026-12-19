@@ -1103,6 +1103,7 @@ test('eBay condition step waits for a chosen condition and never guesses one', a
 });
 
 for (const [site, path, currency, amount] of [
+  ['facebook', '/marketplace/create/item', 'DKK', 250],
   ['gul', '/annonce/opret', 'DKK', 250], ['dba', '/recommerce/create', 'DKK', 250],
   ['ebay', '/sl/list', 'USD', 35], ['tradera', '/selling/new', 'SEK', 370],
 ]) test(site + ' selects details and two photos, advances to review only and respects edits', async t => {
@@ -1125,7 +1126,7 @@ for (const [site, path, currency, amount] of [
     '<label>' + currency + '<input type=number id="' + (tradera ? 'openingBid' : 'price') + '"></label>' +
     '<input aria-label="Postnummer" required><button type="button" id="review">Forhåndsvis annonce</button>' +
     '<button type="button" id="pay">Betal</button><button type="submit">Udgiv</button></form>' }));
-  await page.goto(url() + path);
+  await page.goto((site === 'facebook' ? 'https://www.facebook.com' : url()) + path);
   await page.evaluate(() => {
     const timer = window.setTimeout;
     window.setTimeout = (cb, ms) => timer(cb, Math.min(ms, 20));
@@ -1436,6 +1437,35 @@ test('intro consent runs one clear photo through price and draft to a connected 
   assert.equal(await page.evaluate(() => publishData('dba').images.length), 3);
   await page.evaluate(() => render());
   assert.equal(await page.evaluate(() => flow.exports.length), 1);
+});
+
+test('Vision waits for both label photos before pricing a product, never a generic box', async t => {
+  const page = await session(t, { settings: { quickVision: true } });
+  const result = await page.evaluate(async () => {
+    const identify = async (label, photos) => {
+      account.request = async () => ({ available: true, labels: [label], entities: [] });
+      const lines = photos.flatMap((rows, img) => rows.map(text => ({ img, text, conf: 0.81 })));
+      const ocr = Promise.resolve({ lines, fullSize: photos.map(() => true), imageCount: photos.length });
+      try {
+        const id = await quickIdentification('fixture', ocr, true);
+        return [id.webMatch, id.searchQuery, id.searchQueryDa, id.model, danishDrafts(id, {}).dba];
+      } catch (e) { if (e.kind === 'manual') return 'manual'; throw e; }
+    };
+    const shots = [['Hub', 'SmartThings'], ['SmartThings Hub. It connects wirelessly with a wide']];
+    return [
+      await identify('cobalt blue', shots), await identify('box', [[],shots[1]]),
+      await identify('box', [['Works with SmartThings Hub']]), await identify('chair', shots),
+      await identify('blue sweater', [['TOMMY HILFIGER'], ['Size: M']]),
+    ];
+  });
+  for (const row of result.slice(0, 2)) {
+    assert.deepEqual(row.slice(0, 4), [true, 'SmartThings hub', 'SmartThings hub', '']);
+    assert.match(row[4].beskrivelse, /forbinder kompatible enheder/);
+    assert.doesNotMatch(row[4].beskrivelse, /kasse|stand|Samsung|blå/i);
+  }
+  assert.deepEqual(result.slice(2, 4), ['manual','manual']);
+  assert.equal(result[4][1], 'Tommy Hilfiger sweater');
+  assert.match(result[4][4].beskrivelse, /Tommy Hilfiger i størrelse M\. Farven er blå/);
 });
 
 test('Web Detection identifies a drive before local bag guesses and sends only one photo', async t => {

@@ -493,12 +493,13 @@ class LocalAiPlugin : Plugin() {
         val title = call.getString("title") ?: "Salgsside"
         val account = call.getString("account")?.takeIf { it.matches(Regex("a:[a-f0-9]{64}")) }
             ?: return call.reject("Log ind i appen først")
-        val allowed = listOf("https://www.ebay.com/", "https://www.dba.dk/", "https://www.guloggratis.dk/", "https://www.tradera.com/")
+        val allowed = listOf("https://www.ebay.com/", "https://www.dba.dk/", "https://www.guloggratis.dk/", "https://www.tradera.com/", "https://www.facebook.com/marketplace/")
         if (allowed.none { url.startsWith(it) }) return call.reject("Siden er ikke tilladt")
         val sellerHost = android.net.Uri.parse(url).host
         val isSellerPage: (String?) -> Boolean = { target ->
             val uri = android.net.Uri.parse(target ?: "")
-            uri.scheme == "https" && uri.host == sellerHost && (uri.port == -1 || uri.port == 443) && uri.userInfo == null
+            val hostMatches = uri.host == sellerHost || (sellerHost == "www.facebook.com" && uri.host == "m.facebook.com")
+            uri.scheme == "https" && hostMatches && (uri.port == -1 || uri.port == 443) && uri.userInfo == null
         }
         call.setKeepAlive(true)
         main.post {
@@ -579,11 +580,13 @@ class LocalAiPlugin : Plugin() {
             val authPath = Regex("/(auth|login|log-in|signin|sign-in|challenge|captcha|checkout|payment)(/|$)", RegexOption.IGNORE_CASE)
             var failed = false
             fun needsLogin(target: String?) = failed || !isSellerPage(target) ||
-                authPath.containsMatchIn(android.net.Uri.parse(target).path.orEmpty())
+                authPath.containsMatchIn(android.net.Uri.parse(target).path.orEmpty()) ||
+                (sellerHost == "www.facebook.com" && !android.net.Uri.parse(target).path.orEmpty().startsWith("/marketplace/"))
             fun canFill(): Boolean {
                 if (publisherWeb !== web || script.isEmpty() || needsLogin(web.url)) return false
                 val path = android.net.Uri.parse(web.url).path.orEmpty()
                 return when (sellerHost) {
+                    "www.facebook.com" -> path.trimEnd('/') == "/marketplace/create/item"
                     "www.dba.dk" -> Regex("^/(create-item/start|recommerce/(create|delivery))(/|$)").containsMatchIn(path)
                     "www.guloggratis.dk" -> Regex("^/annonce/opret(/|$)").containsMatchIn(path)
                     "www.tradera.com" -> Regex("^/selling/(new|draft)(/|$)").containsMatchIn(path)

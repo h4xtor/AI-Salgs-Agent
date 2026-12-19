@@ -90,6 +90,8 @@ electronics|tastatur|tangentbord|computer keyboard, keyboard
 electronics|computermus|datormus|computer mouse, mouse
 electronics|printer|skrivare|printer
 electronics|router|router|wifi router, router, modem
+electronics|hub|hubb|hub, smart home hub
+electronics|USB-hub|USB-hubb|USB hub
 electronics|fjernsyn|tv|television, tv
 electronics|fjernbetjening|fjärrkontroll|remote control
 electronics|hovedtelefoner|hörlurar|headphones, headset
@@ -286,7 +288,39 @@ other|saks|sax|scissors
     return null;
   }
 
-  const api = { find };
+  // Match whole product names, never a suffix of "compatible with ..." or an accessory.
+  const brands = ['SmartThings', 'Samsung', 'Philips', 'Logitech', 'Sony', 'Bosch', 'IKEA',
+    'Tommy Hilfiger', 'Hilfiger', 'Nike', 'Adidas', 'Puma', 'Ralph Lauren', 'Levi’s', 'Hummel'];
+  function printedProduct(lines) {
+    const rows = lines.filter(l => l.conf >= 0.7).map(l => ({
+      name: key(l.text.split(/[.!?](?:\s|$)/)[0]), img: l.img,
+    }));
+    const candidates = new Map();
+    for (const { name, img } of rows) {
+      const brand = brands.find(b => name.startsWith(key(b) + ' '));
+      const type = brand ? name.slice(key(brand).length + 1) : name;
+      const item = byName.get(type);
+      if (!item || ['kasse', 'pose'].includes(item.da)) continue;
+      const repeated = rows.some(r => r.img !== img && r.name === type);
+      if (brand || repeated) {
+        const old = candidates.get(item);
+        if (old && brand && old !== brand) return { conflict: true };
+        candidates.set(item, brand || old || '');
+      }
+    }
+    // Product family and type are often printed separately on the front.
+    for (const row of rows) {
+      if (row.name === 'smartthings' && rows.some(r => r.img === row.img && r.name === 'hub')) {
+        candidates.set(byName.get('hub'), 'SmartThings');
+      }
+    }
+    if (candidates.size > 1) return { conflict: true };
+    const [item, brand] = [...candidates][0] || [];
+    const logos = brands.filter(b => rows.some(r => r.name === key(b)));
+    return { item, brand: brand || (logos.length === 1 ? logos[0] : '') };
+  }
+
+  const api = { find, printedProduct };
   if (typeof module !== 'undefined' && module.exports) module.exports = api;
   else root.ItemNames = api;
 })(typeof window !== 'undefined' ? window : globalThis);

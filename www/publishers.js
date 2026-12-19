@@ -7,6 +7,7 @@
   'use strict';
 
   const SITES = {
+    facebook: { name: 'Facebook Marketplace', login: 'https://www.facebook.com/marketplace/', start: 'https://www.facebook.com/marketplace/create/item', lang: 'da' },
     dba: { name: 'DBA', login: 'https://www.dba.dk/auth/login?redirectUrl=https%3A%2F%2Fwww.dba.dk%2F', start: 'https://www.dba.dk/create-item/start', lang: 'da' },
     gul: { name: 'GulogGratis', login: 'https://www.guloggratis.dk/', start: 'https://www.guloggratis.dk/annonce/opret', lang: 'da' },
     ebay: { name: 'eBay', login: 'https://www.ebay.com/mys/home', start: 'https://www.ebay.com/sl/prelist/suggest', lang: 'en' },
@@ -15,6 +16,7 @@
 
   // Hele denne funktion sendes som tekst ind i salgssiden og køres dér.
   function SA_FILL(site, d) {
+    if (site === 'facebook' && !['https://www.facebook.com', 'https://m.facebook.com'].includes(location.origin)) return;
     if (window.__saRunning) return;
     window.__saRunning = true;
     const S = window.__saState = window.__saState || { done: {}, log: [] };
@@ -62,6 +64,8 @@
         !input.closest('nav,header,footer,[role=dialog],dialog') &&
         (!input.accept || /image\/|\.jpe?g/i.test(input.accept)) &&
         !/document|receipt|proof|kvittering|bilag|avatar|profile/i.test([input.name, input.id, input.getAttribute('aria-label')].join(' ')));
+      if (site === 'facebook' && ![...document.querySelectorAll('input,textarea')].some(el =>
+        visible(el) && names(el).some(name => /^(?:titel|title|listing title|beskrivelse|description)$/.test(name)))) return null;
       return inputs.length === 1 ? inputs[0] : null;
     }
     async function addPhotos(input) {
@@ -102,6 +106,7 @@
       [...document.querySelectorAll('dialog[open],[role=dialog],[aria-modal=true]')].some(el => visible(el) &&
         /samtykke|cookie|log ind|logga in|sign in|captcha|privatliv|mitid|verify yourself|betal/i.test(el.innerText));
     const pageForListing = () => ({
+      facebook: /^\/marketplace\/create\/item\/?$/,
       dba: /^\/recommerce\/(?:create|delivery)(?:\/|$)/, gul: /^\/annonce\/opret(?:\/|$)/,
       tradera: /^\/selling\/(?:new|draft)(?:\/|$)/, ebay: /^\/(?:sl|lstng|sell)\//,
     })[site]?.test(location.pathname) && !/\/(?:checkout|payment|auth|login|challenge|captcha|success|confirmation)(\/|$)/i.test(location.pathname);
@@ -109,7 +114,9 @@
     // Markedspladsens egne labels, også inde i Web Components.
     function names(el) {
       const host = el.getRootNode()?.host;
-      return [el.name, el.id, el.getAttribute('aria-label'), el.labels?.[0]?.childNodes[0]?.textContent,
+      const fbLabel = site === 'facebook' && ((el.hasAttribute('aria-labelledby') && document.getElementById(el.getAttribute('aria-labelledby'))?.textContent) ||
+        el.closest('label')?.querySelector('span')?.textContent);
+      return [fbLabel, el.name, el.id, el.getAttribute('aria-label'), el.labels?.[0]?.childNodes[0]?.textContent,
         el.placeholder, host?.getAttribute('label'), host?.getAttribute('aria-label'), host?.getAttribute('name'), el.closest('fieldset')?.querySelector('legend')?.textContent]
         .filter(Boolean).map(s => norm(s.replace(/([a-z])([A-Z])/g, '$1 $2')));
     }
@@ -268,7 +275,7 @@
       }
     }
     function priceMatchesCurrency(el) {
-      const expected = { ebay: 'USD', tradera: 'SEK', dba: 'DKK', gul: 'DKK' }[site];
+      const expected = { ebay: 'USD', tradera: 'SEK', dba: 'DKK', gul: 'DKK', facebook: 'DKK' }[site];
       const text = [el.dataset.currency, el.getAttribute('aria-label'), el.labels?.[0]?.innerText,
         el.parentElement?.tagName !== 'BODY' ? el.parentElement?.innerText : ''].join(' ');
       const currencies = text.toUpperCase().match(/\b(?:DKK|SEK|GBP|NOK|USD|EUR|AUD|CAD)\b|€|£/g) || [];
@@ -657,7 +664,34 @@
         }
       }, 500);
     }
-    const run = { dba, gul, ebay, tradera }[site];
+    async function facebook() {
+      if (!canEdit()) return;
+      const input = await waitFor(() => canEdit() && imageField(), 3500);
+      if (!canEdit()) return;
+      if (input) await addPhotos(input);
+      refillText();
+      completeDetails();
+      const groups = {
+        electronics: ['Elektronik', 'Electronics'], clothing: ['Tøj og tilbehør', 'Clothing & accessories'],
+        furniture: ['Møbler', 'Furniture'], kitchen: ['Køkkenudstyr', 'Kitchenware'],
+      };
+      for (const [key, labels, choices] of [
+        ['cat', ['Kategori', 'Category'], [d.productType, ...(groups[d.itemType] || [])]],
+        ['cond', ['Stand', 'Condition'], conditionLabels[d.condition] || []],
+      ]) {
+        if (S.done[key] || !canEdit() || !choices.some(Boolean)) continue;
+        const control = selectChoice([...document.querySelectorAll('[role=combobox][aria-expanded=false]')]
+          .filter(el => visible(el) && !edited(el) && !el.closest('nav,header,[role=search]') && !el.value), labels, el => el.innerText);
+        if (!control) continue;
+        control.click();
+        const option = await waitFor(() => selectChoice([...document.querySelectorAll('[role=listbox] [role=option]')].filter(visible), choices), 1100);
+        if (!canEdit() || !option || control.getAttribute('aria-expanded') !== 'true') break;
+        const value = labelOf(option);
+        option.click();
+        mark(key, !!(await waitFor(() => visible(control) && norm(control.innerText).includes(norm(value)), 800)), labels[0]);
+      }
+    }
+    const run = { dba, gul, ebay, tradera, facebook }[site];
     if (protectedPage()) {
       window.__saRunning = false;
       resumeAfterDialog();
