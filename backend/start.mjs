@@ -42,7 +42,7 @@ try {
     if ((ebayId || ebaySecret || ebayEnvironment) && !(ebayId && ebaySecret && ['sandbox', 'approved-production'].includes(ebayEnvironment)) ||
         Boolean(moderationKey) !== Boolean(moderationModel)) throw new Error('invalid provider configuration');
     assist = createListingProviders({ ebayId, ebaySecret, ebayEnvironment, moderationKey, moderationModel,
-      googleVisionKey: process.env.GOOGLE_WEB_DETECTION_KEY });
+      reserveWeb: mobile.reserveWeb, googleVisionKey: process.env.GOOGLE_WEB_DETECTION_KEY });
   }
   app = createApp({ verify, store, objects, mobile, assist, trustProxy: process.env.TRUSTED_PROXY || false });
   if (mobileLogin) {

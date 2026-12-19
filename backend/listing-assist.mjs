@@ -43,6 +43,12 @@ export function registerListingAssist(app, { mobile, assist, authenticate, reser
     return reply;
   });
 
+  app.post('/v1/listings/web-labels', { ...imageOptions, schema: { body: body(['image', 'consent'], { image, consent }) } }, async (request, reply) => {
+    const images = await checkedImages(request, reply, [request.body.image]);
+    if (!images) return reply;
+    return assist.webLabels(images[0]);
+  });
+
   app.post('/v1/listings/visual', { ...imageOptions, schema: { body: body(['image', 'consent'], {
     ...fields, image, consent,
   }) } }, async (request, reply) => {

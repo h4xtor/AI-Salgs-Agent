@@ -294,6 +294,35 @@ class LocalAiPlugin : Plugin() {
     }
 
     @PluginMethod
+    fun labelPhoto(call: PluginCall) {
+        val image = call.getString("image") ?: return call.reject("Mangler billede")
+        if (image.length > 2000000) return call.reject("For stort billede")
+        ocrThread.execute {
+            try {
+                val b = Base64.decode(image.substringAfter(","), Base64.DEFAULT)
+                val bounds = android.graphics.BitmapFactory.Options().apply { inJustDecodeBounds = true }
+                android.graphics.BitmapFactory.decodeByteArray(b, 0, b.size, bounds)
+                require(bounds.outWidth in 1..1280 && bounds.outHeight in 1..1280)
+                val bmp = android.graphics.BitmapFactory.decodeByteArray(b, 0, b.size) ?: error("Ugyldigt billede")
+                val labeler = com.google.mlkit.vision.label.ImageLabeling.getClient(
+                    com.google.mlkit.vision.label.defaults.ImageLabelerOptions.DEFAULT_OPTIONS)
+                try {
+                    val results = com.google.android.gms.tasks.Tasks.await(
+                        labeler.process(com.google.mlkit.vision.common.InputImage.fromBitmap(bmp, 0)),
+                        15, java.util.concurrent.TimeUnit.SECONDS)
+                    val labels = JSONArray()
+                    for (result in results) if (result.confidence >= 0.75f) labels.put(result.text)
+                    call.resolve(JSObject().apply { put("labels", labels) })
+                } finally {
+                    labeler.close()
+                }
+            } catch (e: Exception) {
+                call.reject("Kunne ikke genkende varen lokalt")
+            }
+        }
+    }
+
+    @PluginMethod
     fun ocr(call: PluginCall) {
         val imgs = call.getArray("images") ?: JSArrayEmpty()
         ocrThread.execute {

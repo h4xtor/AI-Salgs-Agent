@@ -1302,3 +1302,28 @@ test('confirm: conflicting OCR values offer one-tap choices and noprice guide le
   await page.locator('#btn-open-manual-comp').click();
   assert.equal(await page.locator('#manual-comp').evaluate((el) => el.open), true);
 });
+
+test('quick vision reads a photo locally and asks for review without a large model', async t => {
+  const page = await session(t, { settings: { quickVision: true } });
+  await page.waitForFunction(() => local.status);
+  await page.evaluate(() => {
+    local.status.downloaded = false;
+    localAi().labelPhoto = async () => ({ labels: ['Vehicle', 'Bicycle', 'Product', 'Wheel'] });
+  });
+  await page.locator('#file-camera').setInputFiles(await photo('quick'));
+  await page.locator('#c-name').waitFor({ timeout: 5000 });
+  assert.match(await page.inputValue('#c-name'), /cykel/i);
+  assert.equal(await page.evaluate(() => window.flow.calls.length), 0);
+});
+
+test('quick vision does not guess when labels disagree', async t => {
+  const page = await session(t, { settings: { quickVision: true } });
+  await page.waitForFunction(() => local.status);
+  await page.evaluate(() => {
+    local.status.downloaded = false;
+    localAi().labelPhoto = async () => ({ labels: ['Bicycle', 'Chair'] });
+  });
+  await page.locator('#file-gallery').setInputFiles(await photo('unclear'));
+  await page.locator('#manual-item').waitFor({ timeout: 5000 });
+  assert.equal(await page.inputValue('#manual-item'), '');
+});

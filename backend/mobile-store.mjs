@@ -14,6 +14,8 @@ export function createMobileStore(pool) {
   )).rowCount === 1;
 
   return {
+    // Shared across users and both Web Detection paths. Reserve before sending, even on failure.
+    reserveWeb: () => consume('web-detection:all', 30, 1),
     async allowLogin(ip) {
       const digest = createHash('sha256').update(ip).digest('hex');
       return await consume('login:' + digest, 20, 1) && await consume('login:all', 1000, 1);

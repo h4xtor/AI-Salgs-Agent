@@ -75,7 +75,7 @@ async function fetchJson(fetcher, url, options, timeout) {
   return res.json();
 }
 
-export function createListingProviders({ ebayId, ebaySecret, ebayEnvironment, moderationKey, moderationModel, googleVisionKey, fetcher = fetch }) {
+export function createListingProviders({ ebayId, ebaySecret, ebayEnvironment, moderationKey, moderationModel, googleVisionKey, reserveWeb, fetcher = fetch }) {
   if (moderationKey && !/^gemini-[a-z0-9.-]+$/.test(moderationModel ?? '')) throw new Error('invalid moderation model');
   let token, tokenRequest;
   const host = ebayEnvironment === 'sandbox' ? 'https://api.sandbox.ebay.com' : 'https://api.ebay.com';
@@ -95,17 +95,29 @@ export function createListingProviders({ ebayId, ebaySecret, ebayEnvironment, mo
     return tokenRequest;
   }
 
-  return {
-    async visual(input, image) {
-      const google = googleVisionKey ? fetchJson(fetcher, 'https://vision.googleapis.com/v1/images:annotate', {
+  async function webDetection(image) {
+    if (!googleVisionKey || !reserveWeb || !await reserveWeb()) return null;
+    const result = await fetchJson(fetcher, 'https://vision.googleapis.com/v1/images:annotate', {
         method: 'POST', headers: { 'x-goog-api-key': googleVisionKey, 'content-type': 'application/json' },
         body: JSON.stringify({ requests: [{
           image: { content: image.toString('base64') }, features: [{ type: 'WEB_DETECTION', maxResults: 20 }],
         }] }),
-      }, 4500).then((result) => {
-        if (result.responses?.[0]?.error || !result.responses?.[0]?.webDetection) throw new Error('web detection unavailable');
-        return matchingWebListings(result.responses[0].webDetection);
-      }) : Promise.resolve(null);
+      }, 4500);
+    const response = result.responses?.[0];
+    if (response?.error || !response?.webDetection) throw new Error('web detection unavailable');
+    return response.webDetection;
+  }
+
+  return {
+    async webLabels(image) {
+      const web = await webDetection(image);
+      if (!web) return { labels: [], available: false };
+      const labels = (web.bestGuessLabels || []).map(x => x.label)
+        .filter(x => typeof x === 'string' && x.length <= 80).slice(0, 3);
+      return { labels, available: true };
+    },
+    async visual(input, image) {
+      const google = webDetection(image).then(web => web ? matchingWebListings(web) : null);
       const [price, web] = await Promise.allSettled([this.search(input, { image }), google]);
       const ids = web.status === 'fulfilled' ? web.value : null;
       if (price.status === 'rejected' && !ids) throw price.reason;
