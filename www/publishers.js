@@ -96,11 +96,77 @@
     const norm = s => String(s || '').trim().toLowerCase().replace(/[\s_-]+/g, ' ').replace(/[:*]+$/, '').trim();
     const visible = el => el?.isConnected && !el.disabled && !el.closest('[hidden],[inert],[aria-hidden=true]') && el.getClientRects().length > 0;
     const labelOf = el => (el?.getAttribute('aria-label') || el?.labels?.[0]?.innerText || el?.textContent || '').trim();
+    /* Cookievalg: tryk ja/accepter, så udfyldningen kan fortsætte af sig selv.
+       Login, betaling, vilkår og captcha overlades fortsat til sælgeren. */
+    const cookieSelector = 'dialog[open],[role=dialog],[aria-modal=true],[id*="cookie" i],[class*="cookie" i],[id*="consent" i],[class*="consent" i],[id*="samtykke" i],[class*="samtykke" i]';
+    const cookieWord = /cookie|cookies|kakor|informasjonskapsler|samtykke|consent|personvern|privacy/i;
+    const cookieMark = /cookie|consent|samtykke|cookiebot|onetrust|cybot|sourcepoint|didomi|quantcast|usercentrics|gdpr/i;
+    const cookieUnsafe = /captcha|verify yourself|log ind|logga in|sign in|betal|\bpay\b|password|adgangskode|kortoplysning/i;
+    function cookieAcceptRank(el) {
+      const raw = norm(el.getAttribute('aria-label') || el.value || el.innerText || el.textContent || '');
+      if (!raw || raw.length > 48) return 0;
+      if (/afvis|reject|decline|avslå|avvisa|\bnej\b|\bno\b|indstilling|settings|tilpas|manage|konfigur|præferencer|preferences|detaljer|details|læs mere|learn more|vis mere|show|policy|vilkår|terms|customi[sz]e|necessary|nødvendige|nødvendig|\bkun\b|\bonly\b|valgte|selected|gem\b|save|fortsæt uden|continue without|skip/i.test(raw)) return 0;
+      const t = raw.replace(/[!.,;:]+$/g, '').trim();
+      if (/^(?:(?:ja|yes)[,\s]+)?(?:jeg\s+|jag\s+|i\s+)?(?:accept\w*|aksepter\w*|godk\w*|godta\w*|tillad\w*|tillåt\w*|allow\w*|agree\w*|consent\w*)(?:\s+(?:all\w*|alle|alla|alt|til|to|and continue|og fortsæt|och fortsätt|og luk|and close|cookies?|kakor|informasjonskapsler))*$/.test(t)) {
+        return /\b(?:all\w*|alle|alla|alt)\b/.test(t) ? 1 : 2;
+      }
+      return /^(?:(?:ja|yes)(?:\s+tak)?|ok(?:ay)?|got it|forstået)$/.test(t) ? 3 : 0;
+    }
+    function cookieBox(el) {
+      if (!el?.isConnected || !visible(el) || el === document.body || el === document.documentElement) return false;
+      if (el.matches('input,textarea,select,button,a') || el.querySelector('input[type=password],input[autocomplete=one-time-code]')) return false;
+      const text = el.innerText || '';
+      const marks = ((el.id || '') + ' ' + (typeof el.className === 'string' ? el.className : '') + ' ' + (el.getAttribute('aria-label') || '')).toLowerCase();
+      return (cookieWord.test(text) || cookieMark.test(marks)) && !cookieUnsafe.test(text);
+    }
+    function cookieAcceptButton(box) {
+      if (!box) return null;
+      let best = null, rank = 9;
+      for (const el of box.querySelectorAll('button,[role=button],input[type=button],input[type=submit]')) {
+        if (!visible(el) || el.disabled || el.getAttribute('aria-disabled') === 'true' || (el.form && el.type === 'submit')) continue;
+        const r = cookieAcceptRank(el);
+        if (r && r < rank) { best = el; rank = r; }
+      }
+      return best;
+    }
+    function cookieBoxes() {
+      const all = [...document.querySelectorAll(cookieSelector)].filter(cookieBox);
+      return all.filter(box => !all.some(other => other !== box && other.contains(box)));
+    }
+    async function dismissCookies() {
+      const clicked = S.cookieClicked ||= new WeakSet();
+      let press = 0;
+      for (const box of cookieBoxes()) {
+        const btn = cookieAcceptButton(box);
+        if (!btn || clicked.has(btn)) continue;
+        clicked.add(btn);
+        press++;
+        try { btn.click(); } catch (e) { /* ignorer */ }
+      }
+      if (!press) return 0;
+      if (cookieBoxes().some(box => cookieAcceptButton(box))) {
+        await waitFor(() => !cookieBoxes().some(box => cookieAcceptButton(box)), 1500);
+      }
+      return press;
+    }
+    function watchCookieChoice() {
+      if (S.cookieWatch) return;
+      S.cookieWatch = true;
+      let timer = null;
+      const observer = new MutationObserver(() => {
+        if (timer || !document.querySelector(cookieSelector)) return;
+        timer = setTimeout(() => { timer = null; if (cookieBoxes().some(box => cookieAcceptButton(box))) dismissCookies(); }, 250);
+      });
+      observer.observe(document.documentElement, { childList: true, subtree: true, attributes: true, attributeFilter: ['open', 'hidden', 'style', 'class', 'aria-hidden'] });
+      window.addEventListener('pagehide', () => { clearTimeout(timer); observer.disconnect(); S.cookieWatch = false; }, { once: true });
+    }
+    const blockedDialog = /log ind|logga in|sign in|captcha|mitid|verify yourself|betal/i;
+    const consentDialog = /samtykke|cookie|kakor|informasjonskapsler|privatliv|consent/i;
     const protectedPage = () => signedOut() || /captcha|security measure|verify yourself|bekræft din identitet/i.test(document.title) ||
       !!document.querySelector('input[type=password],input[autocomplete=one-time-code]') ||
       [...document.querySelectorAll('iframe')].some(el => visible(el) && /captcha|consent|samtykke/i.test(el.title)) ||
       [...document.querySelectorAll('dialog[open],[role=dialog],[aria-modal=true]')].some(el => visible(el) &&
-        /samtykke|cookie|log ind|logga in|sign in|captcha|privatliv|mitid|verify yourself|betal/i.test(el.innerText));
+        (blockedDialog.test(el.innerText) || (consentDialog.test(el.innerText) && !(cookieBox(el) && cookieAcceptButton(el)))));
     const pageForListing = () => ({
       dba: /^\/recommerce\/(?:create|delivery)(?:\/|$)/, gul: /^\/annonce\/opret(?:\/|$)/,
       tradera: /^\/selling\/(?:new|draft)(?:\/|$)/, ebay: /^\/(?:sl|lstng|sell)\//,
@@ -343,6 +409,7 @@
     // Fragttrinnet: vælg pakkestørrelse efter varens mål og vægt, som AI'en skønner ud fra fotoet. "Fortsæt" her accepterer vilkårene for Fiks færdig
     // og deler sælgerens adresse, så den knap trykker sælgeren altid selv på.
     async function dbaPackage() {
+      await dismissCookies();
       const kg = Number(d.weightKg) || 0;
       const pickup = 'Jeg kan ikke sende varen';
       const sides = [...(d.sizeCm || [])].map(cm => cm + 2).sort((a, b) => b - a); // plads til indpakning
@@ -369,6 +436,7 @@
       buttons[0].click();
     }
     async function dba() {
+      await dismissCookies();
       if (dbaDelivery()) return dbaPackage();
       if (location.pathname.startsWith('/create-item/start')) {
         // "Markedspladsen" er en formular i en indkapslet komponent. Den opretter kun en kladde.
@@ -484,6 +552,7 @@
       if (k <= 10) return '5 - 10 kg'; if (k <= 15) return '10 - 15 kg'; if (k <= 20) return '15 - 20 kg'; return '+20 kg';
     }
     async function gul() {
+      await dismissCookies();
       if (signedOut()) return banner('Log ind på GulogGratis. Så fortsætter jeg bagefter.');
       if (!/\/annonce\/opret/.test(location.pathname)) return;
       closeAdvert();
@@ -556,6 +625,7 @@
 
     /* ---------------- eBay (ikke afprøvet hele vejen) ---------------- */
     async function ebay() {
+      await dismissCookies();
       if (signedOut()) return banner('Log ind på eBay. Så fortsætter jeg bagefter.');
       if (/\/sl\/prelist\/suggest/.test(location.pathname)) {
         const kw = await waitFor(() => document.querySelector('input[aria-label*="selling" i], input.textbox__control'));
@@ -577,9 +647,12 @@
         return banner('Vælg den rigtige vare eller "Continue without match".');
       }
       // Trinnet før selve annoncen: eBay vil kun kende standen.
+      // Valgmulighederne kan komme lidt efter selve feltet. Vent derfor på et
+      // faktisk standvalg og prøv igen, indtil tiden er gået – også efter et
+      // forsøg uden match. Uden en stand er der intet at vælge.
       if (/\/sl\/prelist\/identify/.test(location.pathname)) {
-        await waitFor(() => { completeDetails(); return 'cond' in S.done; }, 8000);
-        const next = S.done.cond && await waitFor(() => stepButton(/^continue to listing$/), 4000);
+        const chose = d.condition ? await waitFor(() => { completeDetails(); return S.done.cond === true; }, 8000) : false;
+        const next = chose && await waitFor(() => stepButton(/^continue to listing$/), 4000);
         if (!next) return banner('Vælg varens stand, og tryk "Continue to listing". Så fortsætter jeg.');
         next.click();
         if (await waitFor(() => canEdit() && !/\/sl\/prelist\//.test(location.pathname), 8000)) await genericForm();
@@ -601,6 +674,7 @@
       return norm(el.innerText) === norm(text);
     }
     async function tradera() {
+      await dismissCookies();
       if (signedOut()) return banner('Log ind på Tradera. Så fortsætter jeg bagefter.');
       if (!/\/selling\/(new|draft)/.test(location.pathname)) return;
       const file = await waitFor(() => imageField() || document.getElementById('shortDescription'));
@@ -630,6 +704,7 @@
     }
 
     async function genericForm() {
+      await dismissCookies();
       const file = await waitFor(() => imageField() || document.querySelector('input[name=title],input#title'), 8000);
       if (!canEdit()) return;
       if (file?.type === 'file') await addPhotos(file);
@@ -658,12 +733,17 @@
       }, 500);
     }
     const run = { dba, gul, ebay, tradera }[site];
-    if (protectedPage()) {
-      window.__saRunning = false;
-      resumeAfterDialog();
-      return;
-    }
-    Promise.resolve(run ? run() : null)
+    watchCookieChoice();
+    Promise.resolve()
+      .then(() => dismissCookies())
+      .then(() => {
+        if (protectedPage()) {
+          window.__saRunning = false;
+          resumeAfterDialog();
+          return null;
+        }
+        return run ? run() : null;
+      })
       .then(() => {
         if (canEdit() && !dbaDelivery() && !/\/sl\/prelist\//.test(location.pathname)) {
           review();
