@@ -1330,24 +1330,17 @@ test('quick vision does not guess when labels disagree', async t => {
   assert.equal(await page.inputValue('#manual-item'), '');
 });
 
-test('Lens camera sends one photo and only applies a reviewed name, never a link', async t => {
+test('Web Detection identifies a drive before local bag guesses and sends only one photo', async t => {
   const page = await session(t, { settings: { quickVision: true } });
-  await page.evaluate(() => { localAi().labelPhoto = async () => ({ labels: ['Bag'] }); render(); });
-  const chooser = page.waitForEvent('filechooser', { timeout: 5000 });
-  await page.click('#lens-camera', { timeout: 5000 });
-  await (await chooser).setFiles(await photo('lens-camera'));
-  await page.waitForFunction(() => window.flow.lens?.length === 1, null, {timeout: 8000});
-  await page.evaluate(() => receiveLensText('https://example.org'));
-  assert.equal(await page.inputValue('#lens-text'), '');
-  await page.evaluate(() => {
-    settings.readLens = true;
-    lensSuggestions(['Seagate external hard drive', 'Seagate ekstern harddisk']);
+  const result = await page.evaluate(async () => {
+    const calls = [];
+    localAi().labelPhoto = async () => { throw Error('local guess must not run'); };
+    account.request = async (path, data) => {
+      calls.push([path, data]);
+      return { available: true, labels: ['external hard drive'] };
+    };
+    const ident = await quickIdentification('fixture', null, true);
+    return [ident.itemType, ident.vare, calls];
   });
-  assert.equal(await page.inputValue('#lens-text'), 'ekstern harddisk');
-  await page.evaluate(() => receiveLensText('Seagate ekstern harddisk https://example.org'));
-  assert.equal(await page.inputValue('#lens-text'), 'Seagate ekstern harddisk');
-  await page.click('#lens-use');
-  assert.equal(await page.inputValue('#c-name'), 'Seagate ekstern harddisk');
-  assert.equal(await page.inputValue('#c-type'), 'electronics');
-  assert.equal(await page.evaluate(() => window.flow.calls.length), 0);
+  assert.deepEqual(result, ['electronics', 'ekstern harddisk', [['/v1/listings/web-labels', { image: 'fixture', consent: true }]]]);
 });

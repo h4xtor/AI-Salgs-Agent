@@ -15,7 +15,14 @@ export function createMobileStore(pool) {
 
   return {
     // Shared across users and both Web Detection paths. Reserve before sending, even on failure.
-    reserveWeb: () => consume('web-detection:all', 30, 1),
+    async reserveWeb() {
+      const result = await query(
+        `INSERT INTO mobile_quota (quota_key, day, used)
+         VALUES ('web-detection:all', date_trunc('month', now() at time zone 'America/Los_Angeles')::date, 1)
+         ON CONFLICT (quota_key, day) DO UPDATE SET used = mobile_quota.used + 1
+         WHERE mobile_quota.used < 1000`);
+      return result.rowCount === 1;
+    },
     async allowLogin(ip) {
       const digest = createHash('sha256').update(ip).digest('hex');
       return await consume('login:' + digest, 20, 1) && await consume('login:all', 1000, 1);
@@ -59,7 +66,7 @@ export function createMobileStore(pool) {
         await consume(operation + ':all', operation === 'image' ? 400 : 600, amount);
     },
     async clean() {
-      await query("DELETE FROM mobile_sign_in WHERE expires_at <= now(); DELETE FROM mobile_sessions WHERE expires_at <= now(); DELETE FROM mobile_quota WHERE day < (now() at time zone 'utc')::date");
+      await query("DELETE FROM mobile_sign_in WHERE expires_at <= now(); DELETE FROM mobile_sessions WHERE expires_at <= now(); DELETE FROM mobile_quota WHERE quota_key <> 'web-detection:all' AND day < (now() at time zone 'utc')::date");
     },
   };
 }
