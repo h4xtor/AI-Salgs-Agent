@@ -1102,6 +1102,57 @@ test('eBay condition step waits for a chosen condition and never guesses one', a
   }
 });
 
+test('eBay condition step retries when the options arrive after the field', async t => {
+  const page = await browser.newPage();
+  t.after(() => page.close());
+  await page.route('**/*', route => route.fulfill({ contentType: 'text/html; charset=utf-8', body:
+    '<title>eBay</title>' +
+    '<form id="identify"><label>Condition<select required aria-label="Condition" id="condition"><option value="">Vælg</option></select></label>' +
+    '<button type="button" id="next">Continue to listing</button><button type="submit">Publish</button></form>' +
+    '<form id="listing" hidden><input type="file" multiple><div class="photo-preview"></div>' +
+    '<select required aria-label="Category level 1"><option value="">Vælg</option><option>Møbler</option></select>' +
+    '<select required aria-label="Category level 2"><option value="">Vælg</option><option>Kontorstole</option></select>' +
+    '<input aria-label="Title" id="title"><textarea aria-label="Description" id="description"></textarea>' +
+    '<input type="number" aria-label="Price" id="price"></form>' }));
+  await page.goto(url() + '/sl/prelist/identify');
+  await page.evaluate(() => {
+    const timer = window.setTimeout;
+    window.setTimeout = (cb, ms) => timer(cb, Math.min(ms, 20));
+    window.clicks = [];
+    window.published = false;
+    document.addEventListener('click', e => { if (e.target.matches('button')) window.clicks.push(e.target.innerText); });
+    document.getElementById('next').onclick = () => {
+      history.pushState({}, '', '/sl/list');
+      document.getElementById('identify').hidden = true;
+      document.getElementById('listing').hidden = false;
+    };
+    document.querySelector('input[type=file]').onchange = e => {
+      for (const file of e.target.files) {
+        const img = document.createElement('img');
+        img.src = 'data:image/gif;base64,R0lGODlhAQABAIAAAAAAAP///ywAAAAAAQABAAACAUwAOw==';
+        document.querySelector('.photo-preview').append(img);
+      }
+    };
+    for (const form of document.forms) form.onsubmit = e => { e.preventDefault(); window.published = true; };
+    // eBay viser feltet, før valgmulighederne er hentet.
+    timer(() => {
+      document.getElementById('condition').innerHTML = '<option value="">Vælg</option><option>Used - Good</option><option>Used - Acceptable</option>';
+    }, 60);
+  });
+  const data = { productType: 'Kontorstol', title: 'Min stol', description: 'En brugt stol', price: 250,
+    priceForeign: 35, condition: 'Brugt, god stand', images: ['data:image/jpeg;base64,QQ=='] };
+  await page.evaluate(require('../www/publishers').script('ebay', data));
+  await page.waitForFunction(() => window.__saRunning === false && window.__saState?.done?.price, null, { timeout: 10000 });
+  assert.equal(await page.inputValue('#condition'), 'Used - Good');
+  assert.equal(await page.evaluate(() => location.pathname), '/sl/list');
+  assert.deepEqual(await page.evaluate(() => [window.clicks, window.published]), [['Continue to listing'], false]);
+  assert.equal(await page.inputValue('#title'), 'Min stol');
+  assert.equal(await page.inputValue('#description'), 'En brugt stol');
+  assert.equal(await page.inputValue('#price'), '35');
+  assert.deepEqual(await page.locator('#listing select').evaluateAll(els => els.map(el => el.value)), ['Møbler', 'Kontorstole']);
+  assert.equal(await page.locator('input[type=file]').evaluate(el => el.files.length), 1);
+});
+
 for (const [site, path, currency, amount] of [
   ['gul', '/annonce/opret', 'DKK', 250], ['dba', '/recommerce/create', 'DKK', 250],
   ['ebay', '/sl/list', 'USD', 35], ['tradera', '/selling/new', 'SEK', 370],

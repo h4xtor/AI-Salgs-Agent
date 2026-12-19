@@ -577,9 +577,12 @@
         return banner('Vælg den rigtige vare eller "Continue without match".');
       }
       // Trinnet før selve annoncen: eBay vil kun kende standen.
+      // Valgmulighederne kan komme lidt efter selve feltet. Vent derfor på et
+      // faktisk standvalg og prøv igen, indtil tiden er gået – også efter et
+      // forsøg uden match. Uden en stand er der intet at vælge.
       if (/\/sl\/prelist\/identify/.test(location.pathname)) {
-        await waitFor(() => { completeDetails(); return 'cond' in S.done; }, 8000);
-        const next = S.done.cond && await waitFor(() => stepButton(/^continue to listing$/), 4000);
+        const chose = d.condition ? await waitFor(() => { completeDetails(); return S.done.cond === true; }, 8000) : false;
+        const next = chose && await waitFor(() => stepButton(/^continue to listing$/), 4000);
         if (!next) return banner('Vælg varens stand, og tryk "Continue to listing". Så fortsætter jeg.');
         next.click();
         if (await waitFor(() => canEdit() && !/\/sl\/prelist\//.test(location.pathname), 8000)) await genericForm();
