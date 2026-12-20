@@ -1100,6 +1100,104 @@ test('size and weight are read from the short photo answer', async t => {
   assert.deepEqual(await read('none', 'unknown'), [[], 0]);
 });
 
+test('Start forfra cancels a scan and clears just the active draft', async t => {
+  const page = await session(t, {});
+  await page.evaluate(() => {
+    state.photos = [{ dataUrl: 'fixture', thumb: 'fixture' }];
+    state.notes = 'LED';
+    state.pendingIdent = { vare: 'LED' };
+    running = true;
+    state.stepSet = 'localSee';
+    go('working');
+  });
+  page.once('dialog', d => d.dismiss());
+  await page.click('#btn-home');
+  assert.equal(await page.evaluate(() => running), true);
+  page.once('dialog', d => d.accept());
+  await page.click('#btn-home');
+  assert.deepEqual(await page.evaluate(() => [screen, state.photos.length, state.notes, running, state.pendingIdent]), ['home', 0, '', false, null]);
+});
+
+test('eBay recognises the LED category and continues to the condition without publishing', async t => {
+  const page = await browser.newPage();
+  t.after(() => page.close());
+  await page.route('**/*', route => route.fulfill({ contentType: 'text/html', body:
+    '<div role="dialog"><div class="category-picker__suggested-section"><button class="se-field-card__body">Home &amp; Garden &gt; Lamps, Lighting &amp; Ceiling Fans &gt; String Lights, Fairy Lights</button></div></div>' +
+    '<button type="button" id="skip">Continue without match</button><button type="submit" onclick="window.sent=true">List item</button>' }));
+  await page.goto('https://www.ebay.com/sl/prelist/identify');
+  await page.evaluate(() => {
+    document.querySelector('.se-field-card__body').onclick = () => document.querySelector('[role=dialog]').remove();
+    document.querySelector('#skip').onclick = () => {
+      document.body.insertAdjacentHTML('beforeend', '<label><input type="radio" name="condition">New</label><button type="button" onclick="window.next=true">Continue to listing</button>');
+    };
+  });
+  await page.evaluate(require('../www/publishers').script('ebay', { productType: 'LED-strip', condition: 'Ny' }));
+  await page.waitForFunction(() => window.next, null, {timeout: 5000});
+  assert.deepEqual(await page.evaluate(() => [document.querySelector('input').checked, !!window.sent]), [true, false]);
+});
+
+test('eBay AddItem populates the new draft, skips paid subtitle and protects revise mode', async t => {
+  const page = await browser.newPage();
+  t.after(() => page.close());
+  await page.route('**/*', route => route.fulfill({ contentType: 'text/html', body:
+    '<input name="title" value="Twinkly Line"><input name="subtitle"><input name="price" aria-label="Item price"><input type="file" accept="image/*" multiple>' +
+    '<button onclick="window.sent=true">List it</button>' }));
+  for (const mode of ['ReviseItem', 'AddItem']) {
+    await page.goto('https://www.ebay.com/lstng?draftId=4321&mode=' + mode);
+    await page.evaluate(require('../www/publishers').script('ebay', { title: 'Twinkly Line LED', searchQuery: 'Twinkly Line', priceForeign: 29,
+      images: ['data:image/jpeg;base64,QQ==', 'data:image/jpeg;base64,Qg=='] }));
+    await page.waitForFunction(() => !window.__saRunning);
+    assert.deepEqual(await page.evaluate(() => [...Array.from(document.querySelectorAll('input:not([type=file])'), e => e.value),
+      document.querySelector('[type=file]').files.length, !!window.sent]), mode === 'AddItem' ?
+      ['Twinkly Line LED', '', '29', 2, false] : ['Twinkly Line', '', '', 0, false]);
+  }
+});
+
+test('eBay fills Type, saves iframe text, guides missing fields and respects a manual price', async t => {
+  const page = await browser.newPage({ viewport: { width: 384, height: 660 } });
+  t.after(() => page.close());
+  await page.route('https://www.ebay.com/**', route => route.fulfill({ contentType: 'text/html; charset=utf-8', body:
+    '<input name=title value="Twinkly Line"><input name=price value="40.00"><button name="attributes.Type" type=button aria-expanded=false aria-controls=options aria-label=Type></button>' +
+    '<div id=options hidden><div role=menuitemradio>Garland</div><div role=menuitemradio>LED strip</div></div>' +
+    '<div class=summary__description><button aria-label="Edit Description">Edit</button><button aria-label="Description - edit">—</button></div>' +
+    '<div style="height:1500px"></div><input required aria-label="Postnummer"><div style="height:900px"></div><input required aria-label="Adresse">' +
+    '<button onclick="window.sent=true">List it</button>' }));
+  await page.goto('https://www.ebay.com/lstng?draftId=4321&mode=AddItem');
+  await page.evaluate(() => {
+    const type = document.querySelector('[name="attributes.Type"]');
+    type.onclick = () => { type.setAttribute('aria-expanded','true'); document.querySelector('#options').hidden = false; };
+    document.querySelector('#options').onclick = e => {
+      type.textContent = e.target.innerText;
+      type.setAttribute('aria-expanded','false');
+      document.querySelector('#options').hidden = true;
+    };
+    document.querySelector('[aria-label="Edit Description"]').onclick = () => {
+      const dialog = document.createElement('div');
+      dialog.setAttribute('role','dialog');
+      dialog.innerHTML = '<iframe id="se-rte-frame__sidepane" aria-label="Description"></iframe><button type=button>Done</button>';
+      document.body.append(dialog);
+      const frame = dialog.firstChild;
+      frame.contentDocument.body.innerHTML = '<div role=textbox aria-label="Description" contenteditable=true></div>';
+      dialog.lastChild.onclick = () => {
+        const text = frame.contentDocument.body.innerText;
+        dialog.remove();
+        const saved = document.createElement('iframe');
+        saved.id = 'se-rte-frame__summary';
+        document.querySelector('.summary__description').replaceChildren(saved);
+        saved.contentDocument.body.innerText = text;
+      };
+    };
+  });
+  await page.evaluate(require('../www/publishers').script('ebay', { productType: 'LED-strip', title: 'Twinkly Line LED', searchQuery: 'Twinkly Line', priceForeign: 29, description: 'LED light strip', images: [], compactGuide: true }));
+  await page.waitForFunction(() => !window.__saRunning && scrollY > 700, null, {timeout: 9500});
+  assert.equal(await page.inputValue('[name=price]'), '40.00');
+  assert.equal(await page.innerText('[name="attributes.Type"]'), 'LED strip');
+  assert.equal(await page.evaluate(() => window.__saState.done.desc), true);
+  await page.locator('#__sa_banner button').click();
+  await page.waitForFunction(() => scrollY > 1800, null, {timeout: 2500});
+  assert.equal(await page.evaluate(() => !!window.sent), false);
+});
+
 test('eBay condition step waits for a chosen condition and never guesses one', async t => {
   const page = await browser.newPage();
   t.after(() => page.close());

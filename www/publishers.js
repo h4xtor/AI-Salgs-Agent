@@ -106,12 +106,19 @@
       [...document.querySelectorAll('iframe')].some(el => visible(el) && /captcha|consent|samtykke/i.test(el.title)) ||
       [...document.querySelectorAll('dialog[open],[role=dialog],[aria-modal=true]')].some(el => visible(el) &&
         /samtykke|cookie|log ind|logga in|sign in|captcha|privatliv|mitid|verify yourself|betal/i.test(el.innerText));
-    const pageForListing = () => ({
+    function ebayDraft() {
+      const params = new URLSearchParams(location.search);
+      return site === 'ebay' && location.hostname === 'www.ebay.com' && location.pathname === '/lstng' &&
+        params.get('mode') === 'AddItem' && /^\d+$/.test(params.get('draftId')) &&
+        (!S.draftId || params.get('draftId') === S.draftId);
+    }
+    const pageForListing = () => ebayDraft() || ({
       facebook: /^\/marketplace\/(?:create|selling)\/item\/?$/,
       dba: /^\/recommerce\/(?:create|delivery)(?:\/|$)/, gul: /^\/annonce\/opret(?:\/|$)/,
       tradera: /^\/selling\/(?:new|draft)(?:\/|$)/, ebay: /^\/(?:sl|lstng|sell)\//,
     })[site]?.test(location.pathname) && !/\/(?:checkout|payment|auth|login|challenge|captcha|success|confirmation)(\/|$)/i.test(location.pathname);
-    const canEdit = () => pageForListing() && !protectedPage();
+    const canEdit = () => pageForListing() && !protectedPage() &&
+      !(site === 'ebay' && /your listing is now live|your item has been listed/i.test(document.body.innerText.slice(0, 500)));
     // Markedspladsens egne labels, også inde i Web Components.
     function names(el) {
       const host = el.getRootNode()?.host;
@@ -163,6 +170,9 @@
     }
     if (!S.listening) {
       S.listening = true;
+      document.addEventListener('pointerdown', e => {
+        if (e.isTrusted && !e.target.closest?.('#__sa_banner')) S.userActive = true;
+      }, true);
       for (const ev of ['input', 'change']) document.addEventListener(ev, rememberEdit, true);
     }
     const edited = el => S.edited.has(el) || names(el).some(name => S.edited.has(name));
@@ -216,6 +226,10 @@
     const previewSelector = '[data-testid="image-preview"] img,[data-testid="photo-preview"] img,.image-preview img,.photo-preview img,[data-uploaded="true"] img,button[aria-label^="Rediger billede"] img,' +
       '[aria-roledescription=sortable][style*="https:"]'; // GulogGratis viser fotos som baggrund
     function photoCount() {
+      if (ebayDraft()) {
+        const n = document.querySelector('.uploader-thumbnails-ux__header__photo-count')?.innerText.match(/^\s*(\d+)\s*\//);
+        if (n) return Number(n[1]);
+      }
       if (mobileFacebook()) {
         const photos = [...mobileFacebook().querySelectorAll('img')].filter(el => visible(el) && el.complete && el.naturalWidth > 0 && el.width > 48);
         return new Set(photos.map(el => el.currentSrc || el.src)).size;
@@ -223,11 +237,54 @@
       const previews = deepAll(previewSelector);
       return previews.filter(el => visible(el) && (el.tagName !== 'IMG' || (el.complete && el.naturalWidth > 0))).length;
     }
-    function missingFields() {
-      const missing = deepAll('input,select,textarea,[aria-required=true]').filter(el => visible(el) &&
+    function missingControls() {
+      return deepAll('input,select,textarea,[aria-required=true],button[name^="attributes."][aria-invalid=true]').filter(el => visible(el) &&
+        !el.closest('nav,header,footer,[role=search],#__sa_banner') &&
         (el.getAttribute('aria-invalid') === 'true' || el.validity?.valid === false ||
           (el.getAttribute('aria-required') === 'true' && !(el.value || el.innerText || '').trim())));
+    }
+    function missingFields() {
+      const missing = missingControls();
       return [...new Set(missing.map(el => (el.labels?.[0]?.innerText || el.getAttribute('aria-label') || el.name || 'Påkrævet felt').trim().slice(0, 40)))];
+    }
+    function guideTargets() {
+      const targets = missingControls();
+      const add = selector => {
+        const el = [...document.querySelectorAll(selector)].find(visible);
+        if (el && !targets.includes(el)) targets.push(el);
+      };
+      if (ebayDraft()) {
+        for (const field of ['Type', 'Brand']) {
+          const selector = 'button[name="attributes.' + field + '"]';
+          if (!document.querySelector(selector)?.innerText.trim()) add(selector);
+        }
+        if (!document.querySelector('input[name=title]')?.value) add('input[name=title]');
+        if (!document.querySelector('input[name=price]')?.value) add('input[name=price]');
+        if (document.querySelector('button[aria-label="Description - edit"]')?.innerText.trim() === '—') add('button[aria-label="Edit Description"]');
+      }
+      return targets;
+    }
+    function guideForm(manual = false) {
+      if (!canEdit() || site === 'tradera' || (!manual && S.guided) ||
+          document.querySelector('[aria-expanded=true][name^="attributes."]') ||
+          [...document.querySelectorAll('[role=dialog],dialog[open]')].some(visible)) return;
+      const targets = guideTargets();
+      let target = targets[(targets.indexOf(S.lastTarget) + 1) % targets.length];
+      if (!target && S.done.title && S.done.desc && S.done.img && S.done.price) {
+        const end = deepAll('button,w-button,[role=button]').filter(el => visible(el) &&
+          !el.closest('#__sa_banner') && /^(?:list it|list item|list your item|preview|preview listing|udgiv|offentliggør|publish|fortsæt|gå til forhåndsvisning)$/i.test(el.innerText.trim()));
+        target = end.find(e => /preview|forhåndsvis/i.test(e.innerText)) || end[0];
+      }
+      if (!target || (!manual && S.userActive)) return;
+      if (!targets.length && d.compactGuide && !mobileFacebook()) {
+        const notice = document.getElementById('__sa_banner');
+        if (notice) { notice.style.bottom = 'auto'; notice.style.top = '8px'; }
+      }
+      S.guided = true;
+      S.lastTarget = target;
+      target.scrollIntoView({ block: 'center', behavior: matchMedia('(prefers-reduced-motion: reduce)').matches ? 'instant' : 'smooth' });
+      if (targets.length) target.animate([{ outline: '3px solid #197451', outlineOffset: '4px' },
+        { outline: '3px solid transparent', outlineOffset: '4px' }], { duration: 2300 });
     }
     // Tryk kun på en entydig intern trin-knap. Ingen formular-submit,
     // aftaler, samtykke, tilkøb eller offentliggørelse.
@@ -288,10 +345,13 @@
       refillText();
       const missing = missingFields();
       const count = photoCount();
+      if (!missing.length) {
+        delete S.done.required;
+        S.log = S.log.filter(item => item.key !== 'required');
+      }
       if (count) mark('img', S.photosSent && count === d.images.length, count + ' af ' + d.images.length + ' fotos vises');
       else mark('img', false, S.photosSent ? 'Ingen fotos bekræftet endnu. Tjek siden, før du prøver igen.' : 'Kontrollér billederne på siden');
       if (missing.length) mark('required', false, missing.join(', '));
-      else S.log = S.log.filter(item => item.key !== 'required');
       const step = stepButton(/^(?:gå til forhåndsvisning|forhåndsvis annonce|preview listing|förhandsgranska|fortsæt til gennemgang|review listing)$/);
       if (step && !S.done.review && !missing.length && !S.log.some(item => !item.ok) &&
           S.done.title && S.done.desc && S.done.price && count === d.images.length && count > 0 && (S.done.cat || S.done.sub)) {
@@ -301,6 +361,7 @@
       if (site === 'dba' && d.categoryPath && !missing.length && S.log.every(item => item.ok) && count === d.images?.length && count > 0 &&
           ['main', 'sub', 'title', 'desc', 'price', 'cond'].every(key => S.done[key])) dbaNextStep();
       banner(missing.length ? 'Udfyld de markerede felter på siden.' : 'Kontrollér felterne og billederne inden udgivelse.');
+      guideForm();
     }
 
     function refillText() {
@@ -317,10 +378,11 @@
         if (!matches.length) continue;
         if (matches.length > 1 || !value) { mark(key, false, title); continue; }
         const el = matches[0];
-        if (edited(el)) { mark(key, false, title + ' ændret på siden'); continue; }
+        if (edited(el)) { mark(key, !!(el.value || el.innerText || '').trim(), title + ' ændret på siden'); continue; }
         if (key === 'price' && !priceMatchesCurrency(el)) { mark(key, false, 'Kontrollér valutaen'); continue; }
         const text = el.isContentEditable ? el.innerText : el.value;
-        const ok = text === String(value) || (!text && (el.isContentEditable ? setRich(el, value) : setVal(el, value)));
+        const ok = text === String(value) || (key === 'price' && !!text && Number(text) === Number(value)) ||
+          (!text && (el.isContentEditable ? setRich(el, value) : setVal(el, value)));
         mark(key, ok, title);
       }
     }
@@ -349,7 +411,11 @@
         if (location.pathname !== route || passes >= 8) { stop(); return; }
         if (!canEdit()) { stop(); resumeAfterDialog(); return; }
         const selector = 'input,textarea,select,option,[role=checkbox],[role=switch],[contenteditable=true],w-textfield,w-textarea,w-radio,button[type=button],img';
-        if (!records.some(r => [...r.addedNodes].some(n => n.nodeType === 1 && (n.matches(selector) || n.querySelector(selector))))) return;
+        if (records.some(r => r.type === 'attributes' && r.target.getAttribute('aria-invalid') === 'true')) {
+          S.guided = false;
+          S.lastTarget = null;
+          S.userActive = false;
+        } else if (!records.some(r => r.type === 'attributes' || [...r.addedNodes].some(n => n.nodeType === 1 && (n.matches(selector) || n.querySelector(selector))))) return;
         schedule();
       });
       function onField(e) {
@@ -368,13 +434,21 @@
       S.stopWatching = stop;
       for (const event of ['load', 'error', 'input', 'change']) document.addEventListener(event, onField, true);
       S.observer = observer;
-      observer.observe(document.body, { childList: true, subtree: true });
+      observer.observe(document.body, { childList: true, subtree: true, attributes: true, attributeFilter: ['aria-invalid'] });
       window.addEventListener('pagehide', stop, { once: true });
     }
     function byLabel(re) {
       return [...document.querySelectorAll('input,textarea,select')].find((e) => e.labels && e.labels[0] && re.test(e.labels[0].innerText.trim()));
     }
-    function mark(key, ok, text) { S.done[key] = !!ok; S.log = S.log.filter((l) => l.key !== key); S.log.push({ key, ok: !!ok, text }); }
+    function mark(key, ok, text) {
+      S.done[key] = !!ok;
+      S.log = S.log.filter(l => l.key !== key);
+      S.log.push({ key, ok: !!ok, text });
+      const fields = ['title', 'desc', 'price', 'img'];
+      if (ebayDraft() && document.querySelector('button[name="attributes.Type"]')) fields.push('ptype');
+      const filled = fields.filter(k => S.done[k] && (k !== 'img' || photoCount() === d.images?.length)).length;
+      S.progress = Math.min(S.done.required === false ? 95 : 100, 20 + Math.round(80 * filled / fields.length));
+    }
     function banner(extra) {
       if (S.bannerDismissed) return;
       S.bannerNote = extra;
@@ -391,7 +465,7 @@
         b.setAttribute('role', 'button');
         b.tabIndex = 0;
         b.addEventListener('click', dismiss);
-        b.addEventListener('keydown', e => { if (e.key === 'Enter' || e.key === ' ') dismiss(e); });
+        b.addEventListener('keydown', e => { if (e.target === b && (e.key === 'Enter' || e.key === ' ')) dismiss(e); });
         document.documentElement.appendChild(b);
       }
       b.style.maxHeight = '38vh';
@@ -400,9 +474,21 @@
       const lines = S.log.map((l) => (l.ok ? '✓ ' : '• Tjek: ') + l.text);
       b.innerHTML = '';
       const h = document.createElement('b'); h.textContent = 'Salgsagenten'; b.appendChild(h);
-      for (const t of lines.concat(extra ? [extra] : [])) { const p = document.createElement('div'); p.textContent = t; b.appendChild(p); }
+      const targets = guideTargets();
+      if (targets.length && site !== 'tradera') {
+        const next = document.createElement('button');
+        next.type = 'button';
+        next.innerText = targets.length > 1 ? 'Næste felt (' + targets.length + ')' : 'Vis felt';
+        next.style.cssText = 'float:right;background:white;color:#16213a;border:0;border-radius:12px;padding:12px;font-weight:bold';
+        next.onclick = event => { event.stopPropagation(); guideForm(true); };
+        b.appendChild(next);
+      }
+      const compact = d.compactGuide && !dbaDelivery() && !/\/sl\/prelist\//.test(location.pathname) && S.log.length > 0;
+      const messages = compact ? (targets.length ? ['Tjek det markerede felt.'] :
+        [S.log.find(l => !l.ok)?.text || extra]) : lines.concat(extra ? [extra] : []);
+      for (const t of messages.filter(Boolean)) { const p = document.createElement('div'); p.textContent = t; b.appendChild(p); }
       const f = document.createElement('div'); f.style.opacity = '.75'; f.style.marginTop = '4px';
-      f.textContent = 'Tjek annoncen og tryk selv på udgiv. Tryk her for at skjule.'; b.appendChild(f);
+      f.textContent = compact ? 'Tryk for at skjule' : 'Tjek annoncen og tryk selv på udgiv. Tryk her for at skjule.'; b.appendChild(f);
     }
     const signedOut = () => /log ind|login|sign in|logga in/i.test(document.title) || /\/login|signin\./i.test(location.pathname);
 
@@ -629,7 +715,104 @@
       banner('Tjek annoncen og tryk Opret annonce.');
     }
 
-    /* ---------------- eBay (ikke afprøvet hele vejen) ---------------- */
+    /* ---------------- eBay ---------------- */
+    async function ebaySpecific(field, value, key, label) {
+      if (!value || !ebayDraft() || !canEdit()) return;
+      const control = () => document.querySelector('button[type=button][name="attributes.' + field + '"]');
+      const button = control();
+      if (!visible(button) || button.innerText.trim() || button.getAttribute('aria-expanded') !== 'false') return;
+      const url = location.href;
+      button.click();
+      const option = await waitFor(() => {
+        if (!canEdit() || location.href !== url || button.innerText.trim() || button.getAttribute('aria-expanded') !== 'true') return null;
+        const menu = document.getElementById(button.getAttribute('aria-controls'));
+        // eBay viser samme værdi både under Suggested og All options.
+        return [...(menu?.querySelectorAll('[role=menuitemradio]') || [])].find(el =>
+          visible(el) && el.getAttribute('aria-disabled') !== 'true' && norm(el.innerText) === norm(value));
+      }, 1800);
+      if (!canEdit() || location.href !== url || !button.isConnected || button.innerText.trim()) return;
+      if (!option) {
+        if (button.getAttribute('aria-expanded') === 'true') button.click();
+        mark(key, false, 'Vælg ' + label.toLowerCase() + ' på eBay');
+        return;
+      }
+      option.click();
+      const ok = await waitFor(() => norm(control()?.innerText) === norm(value), 2000);
+      mark(key, !!ok, label);
+    }
+
+    function ebayDescriptionSaved() {
+      const text = document.querySelector('iframe#se-rte-frame__summary')?.contentDocument?.body?.innerText;
+      return !!text && norm(text) === norm(d.description);
+    }
+
+    async function ebayDescription() {
+      if (ebayDescriptionSaved()) return mark('desc', true, 'Beskrivelse');
+      const summary = () => document.querySelector('.summary__description button[aria-label="Description - edit"]');
+      const current = summary()?.innerText.trim();
+      if (!current || !d.description || !canEdit() || !ebayDraft()) return;
+      if (current !== '—') {
+        mark('desc', norm(current) === norm(d.description), 'Beskrivelse');
+        return;
+      }
+      const path = location.href;
+      const active = () => canEdit() && ebayDraft() && location.href === path;
+      const edit = document.querySelector('button[aria-label="Edit Description"]');
+      if (!visible(edit)) return;
+      edit.click();
+      const editor = await waitFor(() => active() && document.querySelector('iframe#se-rte-frame__sidepane[aria-label="Description"]')
+        ?.contentDocument?.querySelector('[contenteditable=true][role=textbox][aria-label="Description"]'), 4000);
+      if (!editor || !active() || editor.innerText.trim()) return;
+      editor.focus();
+      const doc = editor.ownerDocument;
+      doc.execCommand('insertText', false, d.description);
+      if (!active() || norm(editor.innerText) !== norm(d.description)) return;
+      const panel = doc.defaultView.frameElement.closest('[role=dialog]');
+      const done = [...(panel?.querySelectorAll('button[type=button]') || [])].filter(b => visible(b) && b.innerText.trim() === 'Done');
+      if (done.length !== 1) return;
+      done[0].click();
+      const saved = await waitFor(() => active() && (ebayDescriptionSaved() ||
+        norm(summary()?.innerText) === norm(d.description)), 4000);
+      mark('desc', !!saved, 'Beskrivelse');
+    }
+    async function ebayListing() {
+      S.draftId = new URLSearchParams(location.search).get('draftId');
+      const title = await waitFor(() => canEdit() && ebayDraft() && document.querySelector('input[name=title]'), 6000);
+      if (!title || !canEdit() || !ebayDraft()) return;
+      const url = location.href;
+      const active = () => location.href === url && canEdit() && ebayDraft();
+      const field = name => document.querySelector('button[name="attributes.' + name + '"]');
+      // Vent på eBays formular, da upload og redigering af teksten begge opdaterer siden.
+      if (document.querySelector('.summary__description')) {
+        await waitFor(() => visible(document.querySelector('button[aria-label="Edit Description"]')), 3500);
+      }
+      if (!active()) return;
+      if (!edited(title) && d.title && d.searchQuery && title.value.trim() === d.searchQuery) {
+        setVal(title, d.title);
+        title.blur();
+      }
+      mark('title', title.value === d.title, 'Overskrift');
+      await ebaySpecific('Brand', d.brand, 'brand', 'Mærke');
+      if (!active()) return;
+      await ebaySpecific('Type', d.productType, 'ptype', 'Varetype');
+      if (!active()) return;
+      if (field('Type')) mark('ptype', !!field('Type').innerText.trim(), 'Varetype');
+      await ebayDescription();
+      if (!active()) return;
+      const input = imageField();
+      if (input) await addPhotos(input);
+      if (S.photosSent && document.querySelector('.uploader-ui')) await waitFor(() => !active() || photoCount() === d.images?.length, 8000);
+      if (!active()) return;
+      if (!S.done.desc && !document.querySelector('iframe#se-rte-frame__sidepane')) await ebayDescription();
+      if (!active()) return;
+      const price = document.querySelector('input[name=price]');
+      if (visible(price) && !price.value && !edited(price) && d.priceForeign > 0 && priceMatchesCurrency(price)) {
+        setVal(price, d.priceForeign);
+        price.blur();
+      }
+      refillText();
+      if (field('Type') && !field('Type').innerText.trim()) mark('ptype', false, 'Vælg varetype på eBay');
+    }
     async function ebay() {
       if (signedOut()) return banner('Log ind på eBay. Så fortsætter jeg bagefter.');
       if (/\/sl\/prelist\/suggest/.test(location.pathname)) {
@@ -653,13 +836,35 @@
       }
       // Trinnet før selve annoncen: eBay vil kun kende standen.
       if (/\/sl\/prelist\/identify/.test(location.pathname)) {
-        await waitFor(() => { completeDetails(); return 'cond' in S.done; }, 8000);
+        const category = '[role=dialog] .category-picker__suggested-section button.se-field-card__body';
+        const phase = await waitFor(() => canEdit() && (document.querySelector('input[name=condition]') ||
+          [...document.querySelectorAll(category)].some(visible) || stepButton(/^continue without match$/)), 6000);
+        if (!phase || !canEdit()) return banner('Tjek kategori og stand på eBay.');
+        const choices = [...document.querySelectorAll(category)].filter(b => visible(b) && !b.form);
+        if (choices.length) {
+          const known = {
+            'led strip': 'Home & Garden > Lamps, Lighting & Ceiling Fans > String Lights, Fairy Lights',
+            'smartphone': 'Cell Phones & Accessories > Cell Phones & Smartphones',
+            'mobiltelefon': 'Cell Phones & Accessories > Cell Phones & Smartphones',
+          }[norm(d.productType)];
+          const pick = known ? selectChoice(choices, [known], b => b.innerText) : matchingCategory(choices, b => b.innerText);
+          if (pick) pick.click();
+          else banner('Vælg en kategori på eBay. Jeg fortsætter bagefter.');
+          if (!await waitFor(() => canEdit() && ![...document.querySelectorAll(category)].some(visible), 45000)) return;
+          mark('cat', true, 'Kategori');
+        }
+        if (!document.querySelector('input[name=condition]')) {
+          const skip = await waitFor(() => stepButton(/^continue without match$/), 3500);
+          if (skip && !S.done.skip) { S.done.skip = true; skip.click(); }
+        }
+        await waitFor(() => { if (!canEdit()) return false; completeDetails(); return 'cond' in S.done; }, 8000);
         const next = S.done.cond && await waitFor(() => stepButton(/^continue to listing$/), 4000);
         if (!next) return banner('Vælg varens stand, og tryk "Continue to listing". Så fortsætter jeg.');
         next.click();
         if (await waitFor(() => canEdit() && !/\/sl\/prelist\//.test(location.pathname), 8000)) await genericForm();
         return;
       }
+      if (ebayDraft()) return ebayListing();
       if (/^\/(sl|lstng|sell)\//.test(location.pathname)) await genericForm('eBay');
     }
 
