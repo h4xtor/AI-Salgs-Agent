@@ -240,8 +240,50 @@
           [el.id, el.name, el.value, el.getAttribute('aria-label'), el.title, el.dataset.action].join(' ')));
       return options.length === 1 ? options[0] : null;
     }
+    function shippingEnabled(option) {
+      if (option.type === 'checkbox') return option.checked;
+      if (option.getAttribute('aria-checked') === 'true') return true;
+      // Facebook Mobile can leave aria-checked at false when the thumb moves right.
+      if (mobileFacebook() && option.getAttribute('role') === 'switch') {
+        const [track, thumb] = [...option.children].slice(-2).map(el => el.getBoundingClientRect());
+        if (thumb && track.width > thumb.width + 3 && thumb.width > 0 &&
+            Math.abs(track.top - thumb.top) < 1 && Math.abs(track.height - thumb.height) < 1 &&
+            Math.abs(track.right - thumb.right) < 1) return true;
+      }
+      return false;
+    }
+    function offerShipping() {
+      if (site === 'tradera' || S.shippingTried || !canEdit() || d.pickupOnly) return;
+      const options = [...document.querySelectorAll('input[type=checkbox],[role=checkbox],[role=switch]')]
+        .filter(el => visible(el) && !edited(el) && !el.closest('nav,header,footer,button,a,dialog,[role=dialog]') &&
+          el.getAttribute('aria-disabled') !== 'true' &&
+          [el.getAttribute('aria-label'), el.labels?.[0]?.innerText, el.innerText, document.getElementById(el.getAttribute('aria-labelledby'))?.innerText]
+            .some(label => /^(?:tilbyd(?:er)? forsendelse|offer shipping|erbjud frakt)$/i.test(norm(label))));
+      if (options.length !== 1) return;
+      const option = options[0];
+      if (option.type !== 'checkbox' && !['true', 'false'].includes(option.getAttribute('aria-checked'))) return;
+      S.shippingTried = true;
+      if (!shippingEnabled(option)) option.click();
+      mark('offerShipping', shippingEnabled(option), 'Tilbyder forsendelse');
+      if (!S.done.offerShipping && mobileFacebook()) {
+        const label = option.getAttribute('aria-label');
+        const path = location.pathname;
+        const refresh = () => {
+          if (S.done.offerShipping || !canEdit() || path !== location.pathname || S !== window.__saState) return;
+          const current = [...document.querySelectorAll('[role=switch]')].filter(el =>
+            visible(el) && label && el.getAttribute('aria-label') === label);
+          if (current.length === 1 && shippingEnabled(current[0])) {
+            mark('offerShipping', true, 'Tilbyder forsendelse');
+            if (document.getElementById('__sa_banner')) banner(S.bannerNote);
+          }
+        };
+        setTimeout(refresh, 450);
+        setTimeout(refresh, 1400);
+      }
+    }
     function review() {
       if (!canEdit()) return;
+      offerShipping();
       completeDetails();
       refillText();
       const missing = missingFields();
@@ -306,7 +348,7 @@
       const observer = new MutationObserver(records => {
         if (location.pathname !== route || passes >= 8) { stop(); return; }
         if (!canEdit()) { stop(); resumeAfterDialog(); return; }
-        const selector = 'input,textarea,select,option,[contenteditable=true],w-textfield,w-textarea,w-radio,button[type=button],img';
+        const selector = 'input,textarea,select,option,[role=checkbox],[role=switch],[contenteditable=true],w-textfield,w-textarea,w-radio,button[type=button],img';
         if (!records.some(r => [...r.addedNodes].some(n => n.nodeType === 1 && (n.matches(selector) || n.querySelector(selector))))) return;
         schedule();
       });
@@ -334,11 +376,22 @@
     }
     function mark(key, ok, text) { S.done[key] = !!ok; S.log = S.log.filter((l) => l.key !== key); S.log.push({ key, ok: !!ok, text }); }
     function banner(extra) {
+      if (S.bannerDismissed) return;
+      S.bannerNote = extra;
       let b = document.getElementById('__sa_banner');
       if (!b) {
         b = document.createElement('div'); b.id = '__sa_banner';
         b.style.cssText = 'position:fixed;left:8px;right:8px;bottom:8px;z-index:2147483647;background:#16213a;color:#fff;font:15px/1.4 system-ui,sans-serif;padding:12px 14px;border-radius:12px;box-shadow:0 4px 16px rgba(0,0,0,.3)';
-        b.addEventListener('click', () => { b.style.display = 'none'; });
+        const dismiss = e => {
+          e.preventDefault();
+          e.stopPropagation();
+          S.bannerDismissed = true;
+          b.remove();
+        };
+        b.setAttribute('role', 'button');
+        b.tabIndex = 0;
+        b.addEventListener('click', dismiss);
+        b.addEventListener('keydown', e => { if (e.key === 'Enter' || e.key === ' ') dismiss(e); });
         document.documentElement.appendChild(b);
       }
       b.style.maxHeight = '38vh';
@@ -369,9 +422,13 @@
       const title = r => document.getElementById(r.getAttribute('aria-labelledby'))?.innerText || r.closest('w-card')?.querySelector('h3')?.innerText;
       const radios = await waitFor(() => { const all = [...document.querySelectorAll('w-radio[name=package-size]')]; return all.length ? all : null; });
       const chosen = r => r.checked || r.hasAttribute('checked') || !!r.shadowRoot?.querySelector('input')?.checked;
-      const pick = (radios || []).find(chosen) || (wanted && (radios || []).find(r => norm(title(r)) === norm(wanted)));
+      const current = (radios || []).find(chosen);
+      const desired = !d.manualParcel && (d.parcelSize || wanted);
+      const target = desired && (radios || []).find(r => norm(title(r)) === norm(desired));
+      const pick = d.parcelSize && !S.parcelApplied ? target : current || target;
+      if (pick) S.parcelApplied = true;
       if (pick && !chosen(pick) && canEdit()) { (pick.shadowRoot?.querySelector('input') || pick).click(); await sleep(500); }
-      const estimate = packed ? ' · ' + sides.join(' × ') + ' cm, ' + kg.toLocaleString('da-DK') + ' kg (skøn, tjek størrelsen)' :
+      const estimate = d.parcelSize ? '' : packed ? ' · ' + sides.join(' × ') + ' cm, ' + kg.toLocaleString('da-DK') + ' kg (skøn, tjek størrelsen)' :
         d.weightEstimated ? ' (skøn, tjek størrelsen)' : '';
       if (pick && chosen(pick)) mark('ship', !estimate, 'Pakke · ' + title(pick).trim() + estimate);
       else mark('ship', false, 'Vælg pakkestørrelse');

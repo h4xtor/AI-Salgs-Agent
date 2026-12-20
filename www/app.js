@@ -3466,6 +3466,41 @@ async function openPublisher(pf, site, d, hasNext) {
   return ai.openPublisher({ url: site.start, title: site.name, script: window.Publishers.script(pf, d), account: account.id, hasNext });
 }
 
+function askParcel(pf, d) {
+  const size = pf === 'dba';
+  const choices = size ? [
+    ['Ekstra lille', 3, 45, 30, 15], ['Lille', 5, 50, 40, 20], ['Mellem', 10, 50, 40, 20],
+    ['Stor', 15, 80, 50, 30], ['Ekstra stor', 20, 100, 50, 40],
+  ] : [['Op til 1 kg', 1], ['1 – 2 kg', 2], ['2 – 3 kg', 3], ['3 – 5 kg', 5], ['5 – 10 kg', 10], ['10 – 15 kg', 15], ['15 – 20 kg', 20], ['Over 20 kg', 21]];
+  const sides = [...(d.packedSizeCm || d.sizeCm.map(cm => cm + 2))].sort((a,b) => b - a);
+  const suggested = d.weightKg > 0 && !(size && !sides.length && d.itemType === 'furniture') &&
+    choices.find(([, kg, ...box]) => (d.weightKg <= kg || kg === 21) && (!size || sides.every((cm, i) => cm <= box[i])));
+  return new Promise(resolve => {
+    const dialog = h('dialog', { class: 'quick-question', id: 'parcel-dialog', 'aria-labelledby': 'parcel-question' },
+      h('div', { class: 'stack' },
+        h('strong', { id: 'parcel-question' }, size ? 'Hvilken pakkestørrelse skal jeg vælge på DBA?' : 'Hvad vejer pakken til GulogGratis?'),
+        h('p', { class: 'hint' }, size ? 'Tjek mål og vægt med emballage. Så udfylder jeg resten.' : 'Vælg vægten med emballage. Så udfylder jeg resten.'),
+        h('select', { id: 'parcel-choice', 'aria-label': size ? 'Pakkestørrelse' : 'Pakkens vægt',
+          onchange: () => { dialog.querySelector('#parcel-use').disabled = false; } },
+          !suggested && h('option', { value: '', selected: true, disabled: true }, 'Vælg her'),
+          choices.map((row, i) => h('option', { value: String(i), selected: row === suggested },
+            row[0] + (size ? ' · ' + row.slice(2).join(' × ') + ' cm · ' + row[1] + ' kg' : '') + (row === suggested ? ' (forslag)' : '')))),
+        h('button', { class: 'btn go', id: 'parcel-use', disabled: !suggested, onclick: () => {
+          const value = dialog.querySelector('select').value;
+          if (value !== '') dialog.close(value);
+          else dialog.querySelector('select').focus();
+        } }, 'Brug mit valg'),
+        h('button', { class: 'btn quiet', onclick: () => dialog.close('manual') }, 'Vælg på salgssiden')));
+    dialog.addEventListener('close', () => {
+      dialog.remove();
+      const row = choices[dialog.returnValue];
+      resolve(row ? (size ? row[0] : row[1]) : dialog.returnValue);
+    }, { once: true });
+    document.body.append(dialog);
+    dialog.showModal();
+  });
+}
+
 async function publish(sites) {
   if (demo) return toast('Upload er slået fra i prøvetilstand.');
   const r = state.result;
@@ -3510,7 +3545,7 @@ async function publish(sites) {
     await checkImages(images);
     if (account.id !== owner || state.result !== r) return;
     // Arbejd videre på telefonen mens den første salgsside er åben.
-    const parcel = sites.includes('dba') ? estimateParcel(r, images[0], owner) : null;
+    const parcel = sites.includes('dba') && !r.parcelChoices?.dba ? estimateParcel(r, images[0], owner) : null;
     for (const [index, { pf, site, d }] of data.entries()) {
       if (account.id !== owner || state.result !== r) return;
       if (pf === 'dba' && parcel) {
@@ -3521,6 +3556,21 @@ async function publish(sites) {
           d.packedSizeCm = estimate.cm;
           d.weightKg = r.packageWeightKg || estimate.kg;
           d.weightEstimated = !r.packageWeightKg;
+        }
+      }
+      if (pf === 'dba' || (pf === 'gul' && !r.packageWeightKg)) {
+        r.parcelChoices ||= {};
+        const choice = r.parcelChoices[pf] || await askParcel(pf, d);
+        if (!choice || account.id !== owner || state.result !== r) return;
+        if (choice === 'manual') {
+          d.manualParcel = true;
+          if (pf === 'gul') d.weightKg = 0;
+        } else {
+          r.parcelChoices[pf] = choice;
+          if (pf === state.tab) $('#change-parcel')?.removeAttribute('hidden');
+          if (pf === 'dba') d.parcelSize = choice;
+          else { d.weightKg = choice; d.weightEstimated = false; }
+          persistResult(r);
         }
       }
       await account.check();
@@ -3586,8 +3636,20 @@ function listingPanel(pf) {
             return;
           }
           r.packageWeightKg = weight;
+          delete r.parcelChoices;
+          $('#change-parcel')?.setAttribute('hidden', '');
           persistResult(r);
         } }),
+      ['dba', 'gul'].includes(pf) && h('button', { id: 'change-parcel', class: 'btn quiet small',
+        hidden: !r.parcelChoices?.[pf], onclick: async () => {
+          if (publishing) return;
+          const choice = await askParcel(pf, publishData(pf));
+          if (!choice || r !== state.result) return;
+          if (choice === 'manual') delete r.parcelChoices[pf];
+          else r.parcelChoices[pf] = choice;
+          persistResult(r);
+          render();
+        } }, pf === 'dba' ? 'Skift pakkestørrelse' : 'Skift vægtinterval'),
       h('p', { class: 'hint', id: 'shipping-summary' },
         (SHIPPING[r.shipping] || SHIPPING.koeber) + '.',
         r.ident.weightKg > 0 ? ` Anslået varevægt: ${Number(r.ident.weightKg).toLocaleString('da-DK')} kg. Salgssiden beregner portobeløbet, hvor den understøtter det.` : '')) : null,
