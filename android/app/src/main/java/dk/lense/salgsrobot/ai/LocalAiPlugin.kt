@@ -4,6 +4,7 @@ import android.annotation.SuppressLint
 import android.app.ActivityManager
 import android.content.Context
 import android.graphics.Color
+import dk.lense.salgsrobot.R
 import android.os.Handler
 import android.os.Looper
 import android.os.StatFs
@@ -546,43 +547,76 @@ class LocalAiPlugin : Plugin() {
                 fitsSystemWindows = true
                 isClickable = true
             }
+            val ink = Color.parseColor("#16213A")
             val bar = android.widget.LinearLayout(act).apply {
                 orientation = android.widget.LinearLayout.HORIZONTAL
-                setBackgroundColor(Color.parseColor("#16213A"))
                 gravity = android.view.Gravity.CENTER_VERTICAL
-                setPadding(dp(8), dp(6), dp(8), dp(6))
+                setPadding(dp(10), dp(9), dp(10), dp(9))
+                setBackgroundColor(Color.WHITE)
+                elevation = dp(2).toFloat()
             }
-            fun barButton(text: String) = android.widget.Button(act).apply {
-                this.text = text; isAllCaps = false; textSize = 14f
-                setTextColor(Color.parseColor("#16213A")); setBackgroundColor(Color.parseColor("#FFC72C"))
-                minWidth = 0; minimumWidth = 0; minHeight = dp(44); setPadding(dp(10), 0, dp(10), 0)
-            }
-            val close = barButton("Luk")
+            fun action(text: String, description: String, icon: Int, primary: Boolean = false) =
+                android.widget.Button(act).apply {
+                    this.text = text
+                    contentDescription = description
+                    if (text.isEmpty()) tooltipText = description
+                    isAllCaps = false
+                    textSize = 14f
+                    typeface = android.graphics.Typeface.create("sans-serif-medium", android.graphics.Typeface.NORMAL)
+                    setTextColor(if (primary) Color.WHITE else ink)
+                    minWidth = dp(48)
+                    minimumWidth = dp(48)
+                    minHeight = dp(48)
+                    minimumHeight = dp(48)
+                    maxWidth = dp(136)
+                    setPadding(dp(12), dp(5), dp(12), dp(5))
+                    stateListAnimator = null
+                    backgroundTintList = null
+                    val shape = android.graphics.drawable.GradientDrawable().apply {
+                        cornerRadius = dp(16).toFloat()
+                        setColor(Color.parseColor(if (primary) "#197451" else "#F1F4F8"))
+                        if (!primary) setStroke(dp(1), Color.parseColor("#DFE5ED"))
+                    }
+                    background = android.graphics.drawable.RippleDrawable(
+                        android.content.res.ColorStateList.valueOf(0x22000000), shape, null)
+                    if (icon != 0) {
+                        val image = act.getDrawable(icon)?.mutate()
+                        image?.setTint(if (primary) Color.WHITE else ink)
+                        compoundDrawablePadding = if (text.isEmpty()) 0 else dp(6)
+                        setCompoundDrawablesRelativeWithIntrinsicBounds(if (primary) null else image, null,
+                            if (primary) image else null, null)
+                    }
+                    layoutParams = android.widget.LinearLayout.LayoutParams(
+                        if (text.isEmpty()) dp(48) else ViewGroup.LayoutParams.WRAP_CONTENT,
+                        ViewGroup.LayoutParams.WRAP_CONTENT)
+                }
+            val close = action("", "Luk", R.drawable.market_close)
             val label = android.widget.TextView(act).apply {
-                text = title; textSize = 17f; setTextColor(Color.WHITE)
-                setPadding(dp(12), 0, dp(12), 0)
-                layoutParams = android.widget.LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f)
+                text = if (sellerHost == "www.facebook.com") "Facebook" else title
+                textSize = 17f
+                setTextColor(ink)
+                typeface = android.graphics.Typeface.DEFAULT_BOLD
             }
-            val refill = barButton("Udfyld igen").apply { visibility = if (setup) View.GONE else View.VISIBLE }
-            val confirm = barButton("Jeg er logget ind").apply { isEnabled = false }
-            bar.addView(close); bar.addView(label)
-            if (setup) bar.addView(confirm)
-            else if (hasNext) bar.addView(barButton("Gå til næste markedsplads").apply {
-                maxWidth = dp(160)
+            val origin = android.widget.TextView(act).apply {
+                textSize = 12f
+                setTextColor(Color.parseColor("#47566E"))
+            }
+            val identity = android.widget.LinearLayout(act).apply {
+                orientation = android.widget.LinearLayout.VERTICAL
+                setPadding(dp(10), 0, dp(8), 0)
+                addView(label)
+                addView(origin)
+            }
+            val compact = hasNext || act.resources.configuration.screenWidthDp < 360
+            val refill = action(if (compact) "" else "Udfyld igen", "Udfyld igen", R.drawable.market_refresh)
+            val confirm = action("Jeg er logget ind", "Jeg er logget ind", 0, true).apply { isEnabled = false }
+            bar.addView(close)
+            bar.addView(identity, android.widget.LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f))
+            if (setup) bar.addView(confirm) else bar.addView(refill)
+            if (hasNext) bar.addView(action("Næste", "Gå til næste markedsplads", R.drawable.market_next, true).apply {
+                (layoutParams as android.widget.LinearLayout.LayoutParams).marginStart = dp(8)
                 setOnClickListener { closePublisher(true, next = true) }
             })
-            if (!hasNext && !setup) bar.addView(refill)
-            val origin = android.widget.TextView(act).apply {
-                textSize = 13f; setTextColor(Color.WHITE)
-                setPadding(dp(12), dp(4), dp(8), dp(6))
-                layoutParams = android.widget.LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f)
-            }
-            val info = android.widget.LinearLayout(act).apply {
-                setBackgroundColor(Color.parseColor("#16213A"))
-                gravity = android.view.Gravity.CENTER_VERTICAL
-                addView(origin)
-                if (hasNext) addView(refill)
-            }
             val web = WebView(act)
             // Let the phone's password manager handle sign-in on the site's own form.
             web.importantForAutofill = android.view.View.IMPORTANT_FOR_AUTOFILL_YES
@@ -679,7 +713,6 @@ class LocalAiPlugin : Plugin() {
             }
             web.webChromeClient = android.webkit.WebChromeClient()
             container.addView(bar, android.widget.LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT))
-            container.addView(info, android.widget.LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT))
             container.addView(web, android.widget.LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, 0, 1f))
             close.setOnClickListener { closePublisher(true) }
             confirm.setOnClickListener {
@@ -687,7 +720,7 @@ class LocalAiPlugin : Plugin() {
             }
             refill.setOnClickListener {
                 if (canFill()) {
-                    web.evaluateJavascript("if(!window.__saRunning && window.__saState){window.__saState.manualRetry=true;window.__saState.done={};window.__saState.log=[];}", null)
+                    web.evaluateJavascript("if(!window.__saRunning && window.__saState){window.__saState.manualRetry=true;window.__saState.bannerDismissed=false;window.__saState.done={};window.__saState.log=[];}", null)
                     runFill.run()
                 }
             }

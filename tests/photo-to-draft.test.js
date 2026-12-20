@@ -115,6 +115,9 @@ test('sharp label gives a copy-ready grounded draft and protects edits and price
   await page.getByRole('button', { name: 'Kopiér opslag', exact: true }).click();
   assert.equal((await page.evaluate(() => navigator.clipboard.readText())).replace(/\r\n/g, '\n'), 'Min egen titel\n\nMin egen tekst med kvittering.');
   await page.locator('#btn-publish').click(); // Only the local fixture records the draft payload.
+  await page.locator('#parcel-choice').selectOption('1', { timeout: 3000 });
+  await page.locator('#parcel-use').click();
+  await page.waitForFunction(() => window.flow.exports.length === 1);
   const exports = await page.evaluate(() => window.flow.exports);
   assert.equal(exports.length, 1);
   assert.match(exports[0].script, /Min egen titel/);
@@ -365,6 +368,7 @@ test('overview shows honest opened/draft status and items can be removed', async
   await page.locator('#l-title').waitFor();
   await page.getByRole('button', { name: 'God tid' }).click();
   await page.locator('#btn-publish').click();
+  await page.locator('#parcel-dialog .quiet').click({ timeout: 3000 });
   await page.waitForFunction(() => window.flow.exports.length === 1);
   // Forsiden → overblik: DBA er åbnet (ikke "udgivet" - det ved appen ikke).
   await page.locator('#btn-home').click();
@@ -517,6 +521,7 @@ test('publish blocks over-long title and empty description until the seller fixe
   // Når felterne er gyldige, åbnes salgssiden som før.
   await page.locator('#l-desc').fill('Min egen tekst med kvittering.');
   await page.locator('#btn-publish').click();
+  await page.locator('#parcel-dialog .quiet').click({ timeout: 3000 });
   await page.waitForFunction(() => window.flow.exports.length === 1);
   const exports = await page.evaluate(() => window.flow.exports);
   assert.match(exports[0].script, /Min egen titel/);
@@ -1059,6 +1064,8 @@ test('DBA shipping step takes the smallest box that fits and leaves the terms to
     '<w-button type="submit" role="button">Fortsæt</w-button></form>' }));
   for (const [d, wanted] of [
     [{ weightKg: 0.5, sizeCm: [20, 20, 10] }, 'Ekstra lille'],
+    [{ weightKg: 0.5, parcelSize: 'Mellem' }, 'Mellem'],
+    [{ weightKg: 0.5, manualParcel: true }, ''],
     [{ weightKg: 0.5, packedSizeCm: [15, 30, 45] }, 'Ekstra lille'],
     [{ weightKg: 0.5, packedSizeCm: [25, 16, 29] }, 'Lille'],
     [{ weightKg: 6, packedSizeCm: [25, 15, 10] }, 'Mellem'],
@@ -1163,6 +1170,21 @@ for (const english of [false, true]) test('Facebook A36 ' + (english ? 'EN' : 'D
     translate();
     new MutationObserver(translate).observe(document.body, { childList: true, subtree: true });
   });
+  await page.evaluate(en => {
+    const label = document.createElement('div');
+    label.innerHTML = en ? '<div role="switch" aria-checked="false" aria-label="Offer shipping" id="offer">Offer shipping</div>' :
+      '<label><input type="checkbox" id="offer">Tilbyder forsendelse</label>';
+    if (en) {
+      const el = label.firstChild;
+      el.style.position = 'relative';
+      el.innerHTML = '<div>Offer shipping</div><div style="width:32px;height:21px"></div><div style="width:22px;height:21px;margin-top:-21px"></div>';
+      el.onclick = () => setTimeout(() => {
+        el.lastChild.style.marginLeft = el.lastChild.offsetLeft ? '0px' : '10px';
+      }, 50);
+    }
+    label.insertAdjacentHTML('beforeend', '<label><input type="checkbox" id="unrelated">Gratis forsendelse</label>');
+    document.getElementById('composer').append(label);
+  }, english);
   const script = require('../www/publishers').script('facebook', {
     title: 'SmartThings Hub', productType: 'hub', itemType: 'electronics', price: 190, condition: 'Brugt, god stand',
     description: 'En hub til hjemmet.', images: ['data:image/jpeg;base64,QQ==', 'data:image/jpeg;base64,Qg=='],
@@ -1174,6 +1196,19 @@ for (const english of [false, true]) test('Facebook A36 ' + (english ? 'EN' : 'D
   assert.equal(await page.innerText('#category'), english ? 'Electronics & computers' : 'Elektronik og computere');
   assert.equal(await page.innerText('#condition'), english ? 'Used - Good' : 'Brugt – god');
   assert.equal(await page.inputValue('input[aria-label^="Pri"]'), '190');
+  const offered = () => page.evaluate(() => {
+    const el = document.getElementById('offer');
+    return el.checked || el.lastChild?.offsetLeft === 10;
+  });
+  await page.waitForFunction(() => window.__saState.done.offerShipping, null, { timeout: 2500 });
+  assert.equal(await offered(), true);
+  assert.equal(await page.isChecked('#unrelated'), false);
+  await page.locator('#__sa_banner b').click();
+  await page.click('#offer');
+  await page.evaluate(() => document.body.append(document.createElement('input')));
+  await page.waitForTimeout(650);
+  assert.equal(await page.locator('#__sa_banner').count(), 0);
+  assert.equal(await offered(), false);
 });
 
 test('Facebook mobile item form uses the Danish fields only on creation, never publishes or touches location', async t => {
@@ -1571,7 +1606,10 @@ test('intro consent automatically runs photos through price and draft to a conne
   assert.equal(await page.evaluate(() => window.flow.exports.length), 0);
   await page.getByRole('button', { name: 'Brug billede 2 som hovedfoto' }).click();
   await page.waitForFunction(() => ['result','error','confirm'].includes(screen), null, {timeout: 8000});
+  await page.locator('#parcel-choice').selectOption('1', { timeout: 3000 });
+  await page.locator('#parcel-use').click();
   await page.waitForFunction(() => window.flow.exports.length === 1, null, {timeout: 3000});
+  assert.equal(await page.evaluate(() => state.result.parcelChoices.dba), 'Lille');
   const result = await page.evaluate(() => [window.flow.scans, state.result.priceDkk > 0, window.flow.exports.length, window.flow.exports[0]?.title, screen]);
   assert.deepEqual(result, [1,true,1,'DBA','result']);
   assert.equal(await page.evaluate(() => publishData('dba').images.length), 3);

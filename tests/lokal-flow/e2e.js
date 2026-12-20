@@ -200,6 +200,9 @@ function mockScript({ ident, listing, ebay, dba, mode, downloaded, ocr }) {
   const draftTitle = await t.page.inputValue('#l-title');
   await t.page.fill('#l-package-weight', '1.25');
   await t.page.click('#btn-publish');
+  await t.page.selectOption('#parcel-choice', '1');
+  await t.page.click('#parcel-use');
+  await t.page.waitForFunction(() => window.__pub?.length === 1);
   let pub = await t.page.evaluate(() => window.__pub);
   ok(pub.length === 1 && pub[0].url === 'https://www.dba.dk/create-item/start' && pub[0].title === 'DBA', 'DBA-opslag åbner DBAs opret-side i appen');
   ok(/Allied Telesis/.test(draftTitle) && /AT-FS750\/48/.test(draftTitle) && pub[0].script.includes('"title":' + JSON.stringify(draftTitle)) && pub[0].script.includes('"price":670') && pub[0].script.includes('data:image/jpeg;base64,'), 'udfylderen får udkastets titel, den valgte pris og billedet i fuld størrelse');

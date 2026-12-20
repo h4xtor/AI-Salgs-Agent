@@ -131,6 +131,8 @@ function phoneMock({ ident, listing, ebay, dba, downloaded, onboarded, legacy, c
     console.log('\n[L3] Salgssiderne åbner med den lokale konto');
     await t.page.click('.tabs button:has-text("DBA")');
     await t.page.click('#btn-publish');
+    await t.page.selectOption('#parcel-choice', '1');
+    await t.page.click('#parcel-use');
     await t.page.waitForFunction(() => window.__pubDone === 1, null, { timeout: 10000 });
     let pub = await t.page.evaluate(() => window.__pub);
     ok(pub.length === 1 && pub[0].url === 'https://www.dba.dk/create-item/start', 'DBA-opslag åbner DBAs opret-side');
@@ -143,7 +145,10 @@ function phoneMock({ ident, listing, ebay, dba, downloaded, onboarded, legacy, c
     await t.page.evaluate(() => { window.__stop = false; });
     await t.page.evaluate(() => { window.__pub = []; window.__pubDone = 0; });
     await t.page.click('#btn-publish-all');
+    await t.page.selectOption('#parcel-choice', '2');
+    await t.page.click('#parcel-use');
     await t.page.waitForFunction(() => window.__pubDone === 4, null, { timeout: 15000 });
+    ok(await t.page.evaluate(() => window.__pub[0].script.includes('"parcelSize":"Lille"') && window.__pub[1].script.includes('"weightKg":3')), 'DBA husker størrelsen, GulogGratis får vægtintervallet');
     pub = await t.page.evaluate(() => window.__pub.map((p) => p.title));
     ok(JSON.stringify(pub) === '["DBA","GulogGratis","Tradera","eBay"]', 'Lav opslag på alle: én side ad gangen ' + JSON.stringify(pub));
     await t.page.uncheck('#upload-tradera');
