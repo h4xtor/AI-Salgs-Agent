@@ -1159,7 +1159,7 @@ function photoCollection() {
         h('button', { 'aria-label': 'Fjern billede ' + (i + 1), onclick: () => {
           pauseAutoDraft(); photos.splice(i, 1); saveDraft(); render(); if (photos.length) startPhotoSearch();
         } }, '×')))),
-    h('p', { class: 'hint', id: 'photo-search' }, photos.length > 1 ? 'Tryk på et foto for at vælge hovedfoto.' : 'Tilføj gerne en anden vinkel eller et mærkat.'),
+    h('p', { class: 'hint', id: 'photo-search' }, photos.length > 1 ? 'Tryk på et foto for at vælge hovedfoto.' : 'Tag gerne et nærbillede af mærket eller vis varen fra en anden vinkel.'),
     photos.length < 4 ? h('div', { class: 'row' },
       h('button', { class: 'btn quiet small', id: 'btn-camera', onclick: () => $('#file-camera').click() }, icon('camera'), 'Tag et mere'),
       h('button', { class: 'btn quiet small', id: 'btn-gallery', onclick: () => $('#file-gallery').click() }, icon('image'), 'Galleri')) : null,
@@ -1214,7 +1214,7 @@ function viewHome() {
     body.append(
       h('button', { class: 'capture', id: 'btn-camera', onclick: () => $('#file-camera').click() },
         h('span', { class: 'viewfinder', svg: ICONS.camera }), h('strong', {}, 'Tag billede'),
-        h('span', {}, quickVision() && !account.server ? 'Vis hele varen først. Du kan tilføje flere fotos.' : 'Få hele varen med på det første foto.')),
+        h('span', {}, 'Ét billede af hele varen er nok. Med 2–3 skarpe billeder kan vi skrive en bedre annonce.')),
       h('button', { class: 'btn quiet', id: 'btn-gallery', onclick: () => $('#file-gallery').click() }, icon('image'), 'Vælg fra galleri'));
   } else {
     const shots = h('div', { class: 'shots' },
