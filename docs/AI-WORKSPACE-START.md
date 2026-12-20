@@ -1,5 +1,14 @@
 # Workspace-start for alle AI'er (online og offline, uanset model)
 
+> **TIL ALLE AI'ER – LÆS FØRST · Vision Test 17 og frem**
+>
+> Start hver opgave i en ny, egen branch fra `origin/test/vision-stable`. Den fælles kode starter ved A36-build 17 (`96808e9`). Denne regel erstatter tidligere startvejledninger. Kun en ny testet efterfølger godkendt af Lennart må flytte den fælles branch fremad.
+>
+> Hent først `git fetch origin test/vision-stable`. Kør `git merge-base --is-ancestor 96808e9 origin/test/vision-stable` og stop ved fejl. Opret din egen mappe med `git worktree add ../AI-OPGAVE -b ai/opgave origin/test/vision-stable` med dit eget navn og opgave. Kør `git branch --unset-upstream` i den nye mappe før arbejdet. Push kun til din egen branch med `git push -u origin HEAD`.
+>
+> Ingen gamle arbejdsmapper, merges, filkopier eller cherry-picks fra tidligere versioner. Brug aldrig main eller develop som startpunkt. Før aflevering skal `git merge-base --is-ancestor origin/test/vision-stable HEAD` lykkes efter en ny fetch. Hvis grundlaget er rykket, skal du tage udgangspunkt i den nye version og kun genanvende dit eget nye arbejde. Åbn en draft-PR mod `test/vision-stable`. Lad Lennart beslutte integration, installation og udgivelse.
+
+
 > Denne tekst ligger også som `AGENTS.md`, `CLAUDE.md`, `GEMINI.md` og `QWEN.md` i `C:\Users\Lenna\Documents\AI-Salgs-Agent-Test\andre-ai-branches` (lokalt, uden for Git), så AI'er, der startes dér, læser den automatisk. Lennart vælger altid `andre-ai-branches` som workspace.
 
 Du er startet i mappen `C:\Users\Lenna\Documents\AI-Salgs-Agent-Test\andre-ai-branches`. Det er IKKE din egen arbejdsmappe og ikke en branch. Ret ingen filer her. Svar og skriv PR-tekster på dansk, kort og i almindeligt sprog. Ejeren Lennart skriver ikke kode selv.
@@ -20,10 +29,10 @@ gh pr list --state open -R h4xtor/AI-Salgs-Agent
 - Har du allerede en mappe/branch med dit navn (`<ai>/...` eller en mappe `<ai>-...` her)? Så fortsæt der, og læs først din seneste commit og PR.
 - Ellers opret (ret `<ai>` og `<opgave>`; `<opgave>` er en kort beskrivelse, små bogstaver, bindestreger):
 ```powershell
-git -C C:\Users\Lenna\Documents\AI-Salgs-Agent-Test worktree add .\andre-ai-branches\<ai>-<opgave> -b <ai>/<opgave> origin/develop
+git -C C:\Users\Lenna\Documents\AI-Salgs-Agent-Test worktree add .\andre-ai-branches\<ai>-<opgave> -b <ai>/<opgave> origin/test/vision-stable
 git -C C:\Users\Lenna\Documents\AI-Salgs-Agent-Test\andre-ai-branches\<ai>-<opgave> branch --unset-upstream <ai>/<opgave>
 ```
-- Gå derefter ind i `C:\Users\Lenna\Documents\AI-Salgs-Agent-Test\andre-ai-branches\<ai>-<opgave>` og lav ALT arbejde dér. Skift aldrig til `develop` eller `main`.
+- Gå derefter ind i `C:\Users\Lenna\Documents\AI-Salgs-Agent-Test\andre-ai-branches\<ai>-<opgave>` og lav ALT arbejde dér. Skift aldrig til `test/vision-stable` eller `main`.
 
 ## Trin 3 – find din opgave
 1. Har Lennart givet dig en opgave i chatten, så brug den.
@@ -40,12 +49,11 @@ git -C C:\Users\Lenna\Documents\AI-Salgs-Agent-Test\andre-ai-branches\<ai>-<opga
 - Kør `npm ci`, derefter `npm test` og `node tools/verify-android-variants.mjs` før PR, og skriv præcist hvad der blev kørt.
 
 ## Flowet (altid)
-din branch → **pull request til `develop`** (åbn den som draft tidligt) → grøn CI → Lennarts godkendelse → merge til `develop` → Lennart tester **TestSalgsrobot** → pull request `develop` → `main` → Lennarts godkendelse → Prod.
+din branch → **pull request til `test/vision-stable`** (åbn den som draft tidligt) → grøn CI → Lennarts godkendelse → merge til `test/vision-stable` → Lennart tester **TestSalgsrobot** → pull request `develop` → `main` → Lennarts godkendelse → Prod.
 
 ## Forbudt
 - Arbejde i `C:\Users\Lenna\Documents\AI-Salgs-Agent` (Prod) eller i Test-roden `C:\Users\Lenna\Documents\AI-Salgs-Agent-Test` (det er `develop`).
-- Skrive i en anden AI's branch eller mappe. Du må læse og `cherry-pick` idéer ind i din egen branch (nævn kilden i PR'en).
-- Push direkte til `develop` eller `main`, force-push, eller merge uden Lennarts ja.
+- Push direkte til `test/vision-stable` eller `main`, force-push, eller merge uden Lennarts ja.
 - Secrets, nøgler, passwords eller `.apk`-filer i Git, chat eller logs. Du bygger ikke APK'er; det gør orkestratorerne (Claude og Codex).
 - Slette filer, branches eller data uden at spørge. Rigtige betalinger. Genstart af Windows.
 - Opfundne priser, modelnumre eller testresultater. Skriv aldrig at noget virker uden at have kørt det.
@@ -53,10 +61,9 @@ din branch → **pull request til `develop`** (åbn den som draft tidligt) → g
 ## Hvis du arbejder direkte fra GitHub (ingen lokale mapper)
 Gælder cloud-AI'er og web-AI'er, der kloner repoet i stedet for at bruge Lennarts mapper. Når Lennart siger "arbejd på test", så gør du dette:
 1. Hent repoet og se, hvad andre laver: `gh repo clone h4xtor/AI-Salgs-Agent`, derefter `git fetch --all --prune`, `git branch -r` og `gh pr list --state open`.
-2. Har du allerede en branch `<ai>/...`? Fortsæt der. Ellers opret din egen ud fra `develop`: `git switch -c <ai>/<opgave> origin/develop`. Du har ikke brug for en worktree.
 3. Arbejd og commit kun på din egen branch (mærket med navn og model, regel 12). Skift aldrig til at committe på `develop` eller `main`.
-4. Push din branch: `git push -u origin <ai>/<opgave>`, og åbn en draft-PR mod `develop`: `gh pr create --draft --base develop`. Brug PR-skabelonen.
-5. Kan du kun redigere via GitHubs webside: opret først branchen `<ai>/<opgave>` ud fra `develop` dér, og åbn derefter en PR. Rediger aldrig direkte på `develop` eller `main`.
+4. Push din branch: `git push -u origin <ai>/<opgave>`, og åbn en draft-PR mod `test/vision-stable`: `gh pr create --draft --base develop`. Brug PR-skabelonen.
+5. Kan du kun redigere via GitHubs webside: opret først branchen `<ai>/<opgave>` ud fra `test/vision-stable` dér, og åbn derefter en PR. Rediger aldrig direkte på `develop` eller `main`.
 6. Kør `npm ci`, `npm test` og `node tools/verify-android-variants.mjs`, hvis du kan, og skriv i PR'en hvad der faktisk blev kørt. Kan du ikke køre dem, så skriv det.
 7. Ord som "test" betyder udviklingsflowet (`develop` og TestSalgsrobot). Prod/`main` ændres kun af en PR `develop` → `main`, som Lennart godkender.
 

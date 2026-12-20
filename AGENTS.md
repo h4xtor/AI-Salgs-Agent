@@ -1,6 +1,14 @@
 # AGENTS.md — AI Salgs Agent / Salgsassistent
 
-> **TIL ALLE AI'ER – LÆS FØRST:** Når Lennart beder dig "arbejde på test", "udvikle", "starte" eller lignende, skal du selv åbne `docs/AI-START-PROMPT.md` og følge den, uden at han indsætter den: **Prompt 1** hvis du kører lokalt i Lennarts mapper, **Prompt 3** hvis du kører i skyen eller i en frisk `git clone`. Det betyder altid: egen branch `<ai>/<opgave>` fra `develop`, find selv det næste lille skridt der mangler, lån gerne fra andre, draft-PR til `develop`. Push aldrig til `develop` eller `main`.
+> **TIL ALLE AI'ER – LÆS FØRST · Vision Test 17 og frem**
+>
+> Start hver opgave i en ny, egen branch fra `origin/test/vision-stable`. Den fælles kode starter ved A36-build 17 (`96808e9`). Denne regel erstatter tidligere startvejledninger. Kun en ny testet efterfølger godkendt af Lennart må flytte den fælles branch fremad.
+>
+> Hent først `git fetch origin test/vision-stable`. Kør `git merge-base --is-ancestor 96808e9 origin/test/vision-stable` og stop ved fejl. Opret din egen mappe med `git worktree add ../AI-OPGAVE -b ai/opgave origin/test/vision-stable` med dit eget navn og opgave. Kør `git branch --unset-upstream` i den nye mappe før arbejdet. Push kun til din egen branch med `git push -u origin HEAD`.
+>
+> Ingen gamle arbejdsmapper, merges, filkopier eller cherry-picks fra tidligere versioner. Brug aldrig main eller develop som startpunkt. Før aflevering skal `git merge-base --is-ancestor origin/test/vision-stable HEAD` lykkes efter en ny fetch. Hvis grundlaget er rykket, skal du tage udgangspunkt i den nye version og kun genanvende dit eget nye arbejde. Åbn en draft-PR mod `test/vision-stable`. Lad Lennart beslutte integration, installation og udgivelse.
+
+
 
 ## Mission
 Ship a reliable premium photo-to-listing resale app with a secure owner-only admin portal. Follow the authoritative current P0 handoff at `docs/CODEX-CLAUDE-P0-HANDOFF-2026-11-17.md` and GitHub issue #1.
@@ -21,19 +29,18 @@ Målet er én fælles app, som Lennart kan bygge som to apps side om side: **Sal
 Opret din worktree fra Test-mappen (ret `<ai>` og `<opgave>`):
 ```powershell
 git -C C:\Users\Lenna\Documents\AI-Salgs-Agent-Test fetch --all --prune
-git -C C:\Users\Lenna\Documents\AI-Salgs-Agent-Test worktree add .\andre-ai-branches\<ai>-<opgave> -b <ai>/<opgave> origin/develop
+git -C C:\Users\Lenna\Documents\AI-Salgs-Agent-Test worktree add .\andre-ai-branches\<ai>-<opgave> -b <ai>/<opgave> origin/test/vision-stable
 ```
 
 ### Flowet
-`din branch` → **pull request til `develop`** → CI-test (grøn) → Lennarts godkendelse → merge → `develop` bygger **aisalg test** → Lennart tester → **pull request `develop` → `main`** → godkendelse → Prod.
+`din branch` → **pull request til `test/vision-stable`** → CI-test (grøn) → Lennarts godkendelse → merge → `develop` bygger **aisalg test** → Lennart tester → **pull request `develop` → `main`** → godkendelse → Prod.
 
 1. **Egen branch pr. AI og opgave:** `claude/<opgave>`, `codex/<opgave>`, `kurt/<opgave>` (Muse), `gemini/<opgave>`, `opencode/<opgave>`, `freebuff/<opgave>`, `qwen/<opgave>`, `ollie/<opgave>`, `antigravity/<opgave>`, `zcode/<opgave>`. Nye AI'er bruger deres eget navn som præfiks.
-2. **Skriv aldrig til en anden AI's branch, og push aldrig direkte til `develop` eller `main`.** Kun pull requests.
+2. **Skriv aldrig til en anden AI's branch, og push aldrig direkte til `test/vision-stable` eller `main`.** Kun pull requests.
 3. **Forstå eksisterende arbejde først:** kør `gh pr list --state open`, `git branch -r` og læs åbne PR'er/branches og dette dokument. Undgå at lave det samme som en anden. Hvis din opgave overlapper, så skriv en kommentar i den andres PR i stedet for at lave en konkurrerende ændring.
-4. **Du må gerne få ideer fra andre AI'ers udvikling** for at gøre appen bedre og mere stabil: læs deres branch (`git diff origin/develop...origin/<ai>/<opgave>`), og hent enkelte commits ind i *din egen* branch med `git cherry-pick <sha>`, eller genskab idéen. Nævn kilden (branch + commit) i din PR-beskrivelse. Ret aldrig i deres branch.
-5. **Åbn en draft pull request til `develop` så tidligt som muligt** med en kort beskrivelse af opgaven, så alle andre kan se, hvad du arbejder på. Hold PR'er små og afgrænsede.
+5. **Åbn en draft pull request til `test/vision-stable` så tidligt som muligt** med en kort beskrivelse af opgaven, så alle andre kan se, hvad du arbejder på. Hold PR'er små og afgrænsede.
 6. **Bevar alle eksisterende funktioner** (Capacitor, JavaScript, Kotlin, lokal AI/OCR). Fjern ikke funktioner, UI eller modeller for at gøre noget lettere.
-7. **Kun orkestratorerne Claude og ChatGPT/Codex bygger og leverer APK'er til Lennart.** Andre AI'er leverer kode i deres branch; CI bygger test-APK'en, når PR'en er merget til `develop`.
+7. **Kun orkestratorerne Claude og ChatGPT/Codex bygger og leverer APK'er til Lennart.** Andre AI'er leverer kode i deres branch; CI bygger test-APK'en, når PR'en er merget til `test/vision-stable`.
 8. **Ingen secrets** i Git, prompts, logs eller chat: ingen signeringsnøgler, passwords, tokens eller `.jks/.p12`. Aldrig `*.apk` i Git.
 9. Før PR: kør `npm test` (eller mindst `npm run test:unit`) og `node tools/verify-android-variants.mjs`, og beskriv hvad der faktisk blev kørt.
 10. **Review og afsluttende test: Claude og ChatGPT/Codex er begge afsluttende testere/orkestratorer.** Hver PR bør have mindst ét AI-review fra en af dem. Hvis Codex' brugsgrænse er opbrugt (ingen automatisk Codex-review), træder Claude ind som reviewer og afsluttende tester i stedet, indtil Codex igen har brugsgrænse og overtager. Er begge tilgængelige, må de gerne reviewe hver for sig. AI-review erstatter ikke Lennarts godkendelse før merge.
@@ -47,7 +54,6 @@ git -C C:\Users\Lenna\Documents\AI-Salgs-Agent-Test worktree add .\andre-ai-bran
     - **PR-beskrivelsen** starter med AI-navn + model og hvilke idéer der er hentet fra andre (branch + commit).
     - Mangler en AI sin model, skal den spørge Lennart i stedet for at gætte. Skriv aldrig en anden AI's navn på dit arbejde.
 13. **Fælles workspace:** Lennart starter alle AI'er (online og offline) med workspace `C:\Users\Lenna\Documents\AI-Salgs-Agent-Test\andre-ai-branches`. Er du startet dér, så arbejd ikke i den mappe: opret eller fortsæt din egen worktree og branch `<ai>/<opgave>` som beskrevet i `docs/AI-WORKSPACE-START.md`, og arbejd kun dér. Opgavefiler kan ligge i `andre-ai-branches\opgaver\` (lokalt, uden for Git).
-14. **Arbejder du ud fra GitHub** (cloud-AI, web-AI eller en frisk `git clone` uden Lennarts lokale mapper), og Lennart siger "arbejd på test" (eller Test, TestSalgsrobot, `develop`), så betyder det altid: opret din EGEN branch `<ai>/<opgave>` ud fra `develop`, arbejd og commit kun dér, push den, og åbn en draft-PR mod `develop`. Commit aldrig direkte på `develop` eller `main`. Et ønske om "prod" eller "main" giver dig aldrig lov til at ændre `main`: `main` ændres kun ved PR `develop` → `main`, som Lennart selv godkender. Se `docs/AI-WORKSPACE-START.md`, afsnittet om GitHub.
 
 > **Håndhævelse:** Windows-mapperne kan ikke afgøre, *hvilken* AI der kører, hvis alle bruger samme Windows- og GitHub-konto. Reglerne ovenfor er derfor aftaler, understøttet af CI, signeringsjobbet (kun `main`/`develop`) og gennemgang af hver PR. Se `docs/WORKFLOW-AND-ROLLBACK.md` for hvad GitHub kan og ikke kan låse på dette abonnement.
 
