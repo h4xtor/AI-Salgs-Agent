@@ -109,6 +109,60 @@ public class VisionTestPlugin extends Plugin {
         });
     }
 
+    // Tradera runs as its own worker next to the Vision relay, on the same Cloudflare subdomain.
+    private static String traderaRelay() {
+        return BuildConfig.VISION_RELAY.replaceFirst("^https://aisalg-vision-test\\.", "https://aisalg-tradera-test.");
+    }
+
+    /** Signed JSON call to the Tradera relay. The App Key and the seller's token stay on the server. */
+    @PluginMethod
+    public void tradera(PluginCall call) {
+        String path = call.getString("path", "");
+        JSObject data = call.getObject("data", new JSObject());
+        if (!enabled() || !path.matches("^(start|status|categories|conditions|prepare|publish)$")) {
+            call.reject("Tradera er ikke slået til i denne version", "OFF"); return;
+        }
+        io.execute(() -> {
+            HttpURLConnection conn = null;
+            try {
+                byte[] body = data.toString().getBytes(StandardCharsets.UTF_8);
+                KeyStore store = keyStore();
+                String time = Long.toString(System.currentTimeMillis());
+                Signature sig = Signature.getInstance("SHA256withRSA");
+                sig.initSign((PrivateKey) store.getKey(ALIAS, null));
+                sig.update(time.getBytes(StandardCharsets.US_ASCII));
+                sig.update(body);
+                conn = (HttpURLConnection) new URL(traderaRelay() + "/tradera/" + path).openConnection();
+                conn.setInstanceFollowRedirects(false);
+                conn.setConnectTimeout(10000);
+                conn.setReadTimeout(90000);
+                conn.setRequestMethod("POST");
+                conn.setDoOutput(true);
+                conn.setFixedLengthStreamingMode(body.length);
+                conn.setRequestProperty("Content-Type", "application/json");
+                conn.setRequestProperty("X-Device", deviceId(store.getCertificate(ALIAS).getPublicKey().getEncoded()));
+                conn.setRequestProperty("X-Time", time);
+                conn.setRequestProperty("X-Proof", Base64.encodeToString(sig.sign(), Base64.NO_WRAP));
+                try (OutputStream out = conn.getOutputStream()) { out.write(body); }
+                int status = conn.getResponseCode();
+                InputStream stream = status < 400 ? conn.getInputStream() : conn.getErrorStream();
+                ByteArrayOutputStream out = new ByteArrayOutputStream();
+                if (stream != null) try (InputStream input = stream) {
+                    byte[] buf = new byte[4096];
+                    int n;
+                    while ((n = input.read(buf)) != -1) {
+                        if (out.size() + n > 262144) throw new IllegalStateException();
+                        out.write(buf, 0, n);
+                    }
+                }
+                JSObject result = out.size() > 0 ? new JSObject(out.toString("UTF-8")) : new JSObject();
+                if (status == 200) call.resolve(result);
+                else call.reject(result.optString("detail", ""), result.optString("error", Integer.toString(status)));
+            } catch (Exception e) { call.reject("Ingen forbindelse til Tradera-serveren", "NETWORK"); }
+            finally { if (conn != null) conn.disconnect(); }
+        });
+    }
+
     @Override
     protected void handleOnDestroy() { io.shutdownNow(); }
 }
