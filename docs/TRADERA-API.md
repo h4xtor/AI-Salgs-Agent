@@ -3,7 +3,7 @@
 ## Forløb i appen
 
 1. Sælgeren trykker Udgiv med Tradera valgt.
-2. Første gang åbner Traderas login (`api.tradera.com/token-login`) i browseren. Sælgeren logger selv ind med Google og godkender, at appen må oprette annoncer. Siden viser "Tradera er forbundet". X fører tilbage til appen.
+2. Første gang åbner Traderas login (`api.tradera.com/token-login`) i browseren. Sælgeren logger selv ind med den metode, Tradera tilbyder (Google, e-mail m.fl.), og godkender, at appen må oprette annoncer. Siden viser "Tradera er forbundet". X fører tilbage til appen.
 3. Appen foreslår kategori og skick. Sælgeren kan rette begge.
 4. Serveren opretter annoncen med `autoCommit: false`: fast pris i SEK i 30 dage, svensk titel og beskrivelse og billederne. Annoncen er ikke udgivet.
 5. Kun sælgerens tryk på **Udgiv på Tradera** udgiver (`commit`). **Ikke nu** udgiver aldrig. Appen og testene trykker aldrig selv.
@@ -22,12 +22,12 @@ Kører serveren ikke, bruger appen den tidligere vej med browseren og udklipshol
 Opsætning, når Vision-relayets konto og D1-navn kendes:
 
 1. `npx wrangler login` (ejeren, samme Cloudflare-konto som Vision).
-2. `npx wrangler d1 execute <D1-navn> --remote --file backend/tradera-test/schema.sql` (opretter kun nye `tradera_`-tabeller).
-3. Deploy `backend/tradera-test/worker.mjs` som `aisalg-tradera-test` med D1-bindingen `DB` og variablerne ovenfor.
+2. `npx wrangler d1 execute aisalg-vision-test --remote --file backend/tradera-test/schema.sql` (opretter kun nye `tradera_`-tabeller).
+3. `npx wrangler deploy` i `backend/tradera-test` (bruger `wrangler.jsonc`).
 4. `npx wrangler secret put TRADERA_APP_KEY --name aisalg-tradera-test` (ejeren skriver nøglen).
 5. Hos Tradera (udviklerens app-indstillinger):
-   - Accept Return URL: `https://aisalg-tradera-test.<underdomæne>.workers.dev/tradera/accept`
-   - Reject Return URL: `https://aisalg-tradera-test.<underdomæne>.workers.dev/tradera/reject`
+   - Accept Return URL: `https://aisalg-tradera-test.ingolfstar-ba5.workers.dev/tradera/accept`
+   - Reject Return URL: `https://aisalg-tradera-test.ingolfstar-ba5.workers.dev/tradera/reject`
    - Display token on return URL: **fra**
 
 ## Begrænsninger

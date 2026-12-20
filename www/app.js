@@ -3533,7 +3533,7 @@ async function traderaByApi(relay, d, hasNext) {
   try {
     if (!connected) {
       const { url } = await call('start');
-      window.alert('Tradera åbner i browseren. Log ind med Google, og godkend at Salgsassistent må oprette annoncer for dig. Tryk på X, når der står "Tradera er forbundet".');
+      window.alert('Tradera åbner i browseren. Log ind, som du plejer (fx Google eller e-mail), og godkend at Salgsassistent må oprette annoncer for dig. Tryk på X, når der står "Tradera er forbundet".');
       await localAi().traderaWindow({ url });
       if (!(await call('status')).connected) { toast('Tradera blev ikke forbundet. Prøv igen.'); return { next: false }; }
     }

@@ -589,7 +589,7 @@ test('Tradera API prepares two photos, Swedish text and SEK price and publishes 
   assert.equal(prep.images.length, 2);
   assert.ok(prep.images.every(s => s.startsWith('/9j/')), 'raw JPEG base64 without data-URL prefix');
   assert.ok(!read.flow.api.some(c => c.path === 'publish'), 'nothing is published before the tap');
-  assert.match(dialogs.join('\n'), /Log ind med Google/);
+  assert.match(dialogs.join('\n'), /Log ind, som du plejer \(fx Google eller e-mail\)/);
   await page.locator('#tradera-later').click();
   await page.waitForFunction(() => !document.querySelector('#tradera-ready'));
   assert.ok(!(await page.evaluate(() => flow.api.some(c => c.path === 'publish'))), '"Ikke nu" never publishes');
