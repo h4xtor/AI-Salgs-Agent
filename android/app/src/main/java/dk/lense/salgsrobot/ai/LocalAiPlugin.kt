@@ -562,6 +562,8 @@ class LocalAiPlugin : Plugin() {
                 if (hasNext) addView(refill)
             }
             val web = WebView(act)
+            // Let the phone's password manager handle sign-in on the site's own form.
+            web.importantForAutofill = android.view.View.IMPORTANT_FOR_AUTOFILL_YES
             publisherCookies = if (multiProfile) {
                 WebViewCompat.setProfile(web, "market-" + account.substring(2))
                 WebViewCompat.getProfile(web).cookieManager
@@ -577,7 +579,7 @@ class LocalAiPlugin : Plugin() {
             web.settings.domStorageEnabled = true
             web.settings.setSupportMultipleWindows(false)
             web.settings.javaScriptCanOpenWindowsAutomatically = false
-            val authPath = Regex("/(auth|login|log-in|signin|sign-in|challenge|captcha|checkout|payment)(/|$)", RegexOption.IGNORE_CASE)
+            val authPath = Regex("/(auth|login|log-in|signin|sign-in|challenge|checkpoint|captcha|checkout|payment)(/|$)", RegexOption.IGNORE_CASE)
             var failed = false
             fun needsLogin(target: String?) = failed || !isSellerPage(target) ||
                 authPath.containsMatchIn(android.net.Uri.parse(target).path.orEmpty()) ||
@@ -586,7 +588,7 @@ class LocalAiPlugin : Plugin() {
                 if (publisherWeb !== web || script.isEmpty() || needsLogin(web.url)) return false
                 val path = android.net.Uri.parse(web.url).path.orEmpty()
                 return when (sellerHost) {
-                    "www.facebook.com" -> path.trimEnd('/') == "/marketplace/create/item"
+                    "www.facebook.com" -> path.removeSuffix("/") in setOf("/marketplace/create/item", "/marketplace/selling/item")
                     "www.dba.dk" -> Regex("^/(create-item/start|recommerce/(create|delivery))(/|$)").containsMatchIn(path)
                     "www.guloggratis.dk" -> Regex("^/annonce/opret(/|$)").containsMatchIn(path)
                     "www.tradera.com" -> Regex("^/selling/(new|draft)(/|$)").containsMatchIn(path)
@@ -623,13 +625,17 @@ class LocalAiPlugin : Plugin() {
                 }
                 override fun onPageFinished(view: WebView, finishedUrl: String) {
                     if (publisherWeb !== web || web.url != finishedUrl) return
-                    loginRequired = needsLogin(finishedUrl)
-                    confirm.isEnabled = setup && !loginRequired
+                    // A photo editor, consent screen or temporary network error is not a logout.
+                    val blocked = needsLogin(finishedUrl)
+                    loginRequired = isSellerPage(finishedUrl) &&
+                        authPath.containsMatchIn(android.net.Uri.parse(finishedUrl).path.orEmpty()) &&
+                        !Regex("/(checkout|payment)(/|$)").containsMatchIn(android.net.Uri.parse(finishedUrl).path.orEmpty())
+                    confirm.isEnabled = setup && !blocked
                     refill.isEnabled = canFill()
                     origin.text = android.net.Uri.parse(finishedUrl).host.orEmpty() +
                         when {
                             failed -> " · Siden kunne ikke åbnes. Luk og prøv igen."
-                            loginRequired -> " · Fortsæt på siden"
+                            blocked -> " · Fortsæt på siden"
                             setup -> " · Vælg Log ind på siden"
                             else -> ""
                         }

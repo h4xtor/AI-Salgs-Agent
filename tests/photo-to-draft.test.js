@@ -1059,6 +1059,10 @@ test('DBA shipping step takes the smallest box that fits and leaves the terms to
     '<w-button type="submit" role="button">Fortsæt</w-button></form>' }));
   for (const [d, wanted] of [
     [{ weightKg: 0.5, sizeCm: [20, 20, 10] }, 'Ekstra lille'],
+    [{ weightKg: 0.5, packedSizeCm: [15, 30, 45] }, 'Ekstra lille'],
+    [{ weightKg: 0.5, packedSizeCm: [25, 16, 29] }, 'Lille'],
+    [{ weightKg: 6, packedSizeCm: [25, 15, 10] }, 'Mellem'],
+    [{ weightKg: 0.5, packedSizeCm: [120, 35, 40] }, ''],
     [{ weightKg: 1.5, sizeCm: [30, 20, 25] }, 'Stor'],
     [{ weightKg: 12 }, 'Stor'],
     [{ weightKg: 2, sizeCm: [120, 30, 60] }, 'Jeg kan ikke sende varen'],
@@ -1081,6 +1085,9 @@ test('DBA shipping step takes the smallest box that fits and leaves the terms to
 test('size and weight are read from the short photo answer', async t => {
   if (baseline) return;
   const page = await session(t, {});
+  assert.deepEqual(await page.evaluate(() => readParcel('Size: 25 x 15 x 10 cm\nWeight: 0.5 kg')), {cm:[25,15,10],kg:0.5});
+  assert.deepEqual(await page.evaluate(() => readParcel('Size: 25,1 × 10 × 12 cm\nWeight: 550 g')), {cm:[26,10,12],kg:0.55});
+  assert.equal(await page.evaluate(() => readParcel('Size: 25 x 15 x 10 mm\nWeight: 0.5 kg')), null);
   const read = (size, weight) => page.evaluate(([s, w]) => { const r = readShortAnswer(`Item: mug\nSize: ${s}\nWeight: ${w}`); return [r.size_cm, r.weight_kg]; }, [size, weight]);
   assert.deepEqual(await read('15 x 10,5 x 10 cm', '350 g'), [[15, 10.5, 10], 0.35]);
   assert.deepEqual(await read('none', 'unknown'), [[], 0]);
@@ -1099,6 +1106,111 @@ test('eBay condition step waits for a chosen condition and never guesses one', a
     await page.waitForFunction(() => window.__saRunning === false, null, { timeout: 20000 });
     assert.equal(await page.locator('input:checked').count(), checked);
     assert.equal(await page.evaluate(() => window.clicks), clicks);
+  }
+});
+
+for (const english of [false, true]) test('Facebook A36 ' + (english ? 'EN' : 'DA') + ' chooses category, condition and saves two individual photo previews without publishing', async t => {
+  const page = await browser.newPage();
+  t.after(() => page.close());
+  await page.route('**/*', route => route.fulfill({ contentType: 'text/html; charset=utf-8', body:
+    '<input type=file><div data-type=container id=composer>' +
+    '<div>Kategori</div><div><div data-action-id id=category><span>Vælg</span></div></div>' +
+    '<div>Stand</div><div><div data-action-id id=condition><span>Vælg</span></div></div>' +
+    '<input aria-label="Hvad sælger du?"><input aria-label="Pris (kr.)"><textarea aria-label="Beskrivelse"></textarea>' +
+    '<div data-action-id id=add><span>Tilføj billeder</span></div>' +
+    '<button onclick="window.submitted=true">Offentliggør</button></div><div id=dialog></div>' }));
+  await page.goto('https://www.facebook.com/marketplace/selling/item/');
+  await page.evaluate(() => {
+    const form = document.getElementById('composer');
+    const overlay = document.getElementById('dialog');
+    const file = document.querySelector('input[type=file]');
+    const show = (name, action) => {
+      overlay.innerHTML = '<div data-action-id><span>' + name + '</span></div>';
+      overlay.firstChild.onclick = () => { overlay.innerHTML = ''; action(); };
+    };
+    for (const [id, label] of [['category', 'Elektronik og computere'], ['condition', 'Brugt – god']]) {
+      const el = document.getElementById(id);
+      el.onclick = () => {
+        show(label, () => { el.textContent = label; history.replaceState({}, '', '/marketplace/selling/item/'); });
+        if (id === 'category') { history.replaceState({}, '', '/'); overlay.prepend('Skift kategori'); }
+      };
+    }
+    document.getElementById('add').onclick = () => show('Overfør billede', () => { file.accept = 'image/*'; file.value = ''; });
+    window.sent = [];
+    file.onchange = () => {
+      window.sent.push([file.files.length, file.files[0].name]);
+      history.replaceState({}, '', '/');
+      form.remove();
+      overlay.innerHTML = '<img width=120><div role=button>Gem</div>';
+      const photo = overlay.firstChild;
+      photo.src = 'data:image/gif;base64,R0lGODlhAQABAIAAAAAAAP///ywAAAAAAQABAAACAUwAOw==#' + window.sent.length;
+      overlay.lastChild.onclick = () => {
+        history.replaceState({}, '', '/marketplace/selling/item/');
+        form.append(photo); overlay.innerHTML = ''; document.body.append(form);
+      };
+    };
+  });
+  if (english) await page.evaluate(() => {
+    const translations = { 'Kategori':'Category', 'Stand':'Condition', 'Vælg':'Select', 'Skift kategori':'Change Category',
+      'Tilføj billeder':'Add photos', 'Overfør billede':'Upload photo', 'Gem':'Save', 'Brugt – god':'Used - Good',
+      'Elektronik og computere':'Electronics & computers', 'Hvad sælger du?':'What are you selling?', 'Pris (kr.)':'Price (kr.)', 'Beskrivelse':'Description' };
+    const translate = () => {
+      for (const e of document.querySelectorAll('div,span,input,textarea')) {
+        if (translations[e.ariaLabel]) e.ariaLabel = translations[e.ariaLabel];
+        for (const node of e.childNodes) if (node.nodeType === 3 && translations[node.nodeValue]) node.nodeValue = translations[node.nodeValue];
+      }
+    };
+    translate();
+    new MutationObserver(translate).observe(document.body, { childList: true, subtree: true });
+  });
+  const script = require('../www/publishers').script('facebook', {
+    title: 'SmartThings Hub', productType: 'hub', itemType: 'electronics', price: 190, condition: 'Brugt, god stand',
+    description: 'En hub til hjemmet.', images: ['data:image/jpeg;base64,QQ==', 'data:image/jpeg;base64,Qg=='],
+  });
+  await page.evaluate(script);
+  await page.waitForFunction(() => window.__saRunning === false, null, {timeout: 11000});
+  assert.deepEqual(await page.evaluate(() => [window.sent, !!window.submitted, window.__saState.done.img, document.images.length]),
+    [[[1,'vare-1.jpg'],[1,'vare-2.jpg']], false, true, 2]);
+  assert.equal(await page.innerText('#category'), english ? 'Electronics & computers' : 'Elektronik og computere');
+  assert.equal(await page.innerText('#condition'), english ? 'Used - Good' : 'Brugt – god');
+  assert.equal(await page.inputValue('input[aria-label^="Pri"]'), '190');
+});
+
+test('Facebook mobile item form uses the Danish fields only on creation, never publishes or touches location', async t => {
+  const page = await browser.newPage();
+  t.after(() => page.close());
+  const data = { title: 'SmartThings Hub', price: 190, description: 'En hub til hjemmet.',
+    itemType: 'electronics', images: ['data:image/jpeg;base64,QQ==', 'data:image/jpeg;base64,Qg=='] };
+  await page.route('**/*', route => route.fulfill({ contentType: 'text/html; charset=utf-8', body:
+    '<input type=file style="display:none"><div role=button>Offentliggør</div>' +
+    '<input type=text aria-label="Hvad sælger du?"><input type=text aria-label="Pris (kr.)">' +
+    '<input type=text value="Lokation"><textarea aria-label="Beskrivelse"></textarea>' +
+    '<div class="photo-preview"></div><button>Offentliggør</button>' }));
+  const script = require('../www/publishers').script('facebook', data);
+  for (const path of ['selling/item/42', 'selling/item/']) {
+    await page.goto('https://www.facebook.com/marketplace/' + path);
+    await page.evaluate(() => {
+      window.sent = [];
+      window.clicks = 0;
+      document.addEventListener('click', () => window.clicks++);
+      document.querySelector('input[type=file]').onchange = e => {
+        window.sent.push(...Array.from(e.target.files, f => f.name));
+        for (const f of e.target.files) {
+          const img = document.createElement('img');
+          img.src = 'data:image/gif;base64,R0lGODlhAQABAIAAAAAAAP///ywAAAAAAQABAAACAUwAOw==';
+          document.querySelector('.photo-preview').append(img);
+        }
+      };
+    });
+    await page.evaluate(script);
+    await page.waitForFunction(() => !window.__saRunning, null, {timeout: 6000});
+    const active = path.endsWith('/');
+    assert.equal(await page.inputValue('[aria-label="Hvad sælger du?"]'), active ? data.title : '');
+    assert.equal(await page.inputValue('[aria-label="Pris (kr.)"]'), active ? '190' : '');
+    assert.equal(await page.inputValue('textarea'), active ? data.description : '');
+    assert.equal(await page.inputValue('[value="Lokation"]'), 'Lokation');
+    assert.deepEqual(await page.evaluate(() => window.sent), active ? ['vare-1.jpg','vare-2.jpg'] : []);
+    assert.equal(await page.evaluate(() => window.clicks), 0);
   }
 });
 

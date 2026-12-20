@@ -106,6 +106,9 @@ function phoneMock({ ident, listing, ebay, dba, downloaded, onboarded, legacy, c
     await t.page.reload();
     await t.page.click('[aria-label="Indstillinger"]');
     ok(!await t.page.isChecked('#market-ebay input') && (await t.page.innerText('#market-dba')).includes('Bekræftet af dig'), 'valg og egen bekræftelse huskes i Indstillinger');
+    ok((await t.page.innerText('#market-accounts')).includes('1 af 3 bekræftet') &&
+      await t.page.locator('#market-accounts input:not([type=checkbox])').count() === 0,
+    'Mine login husker valgene og beder aldrig selv om adgangskoden');
     ok(t.errors.length === 0, 'ingen JS-fejl' + (t.errors.length ? ': ' + t.errors.join(' | ') : ''));
     await t.ctx.close();
 

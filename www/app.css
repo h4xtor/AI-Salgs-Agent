@@ -189,8 +189,13 @@ button, input, select, textarea { font: inherit; color: inherit; }
 .market-intro h1 { margin: 0; font-size: 1.65rem; line-height: 1.15; letter-spacing: -.03em; }
 .market-intro p { margin: 10px 0 0; color: #e2e8f4; }
 .market-list { display: grid; gap: 10px; }
+.account-heading { display: flex; align-items: center; justify-content: space-between; gap: 8px; flex-wrap: wrap; }
+.account-heading .section-title { margin: 0; }
+.account-heading small { border-radius: 20px; padding: 5px 10px; background: #d7eee3; color: #15583d; font-weight: 650; }
+.market-row.confirmed small:first-of-type { color: #15583d; }
+.market-row.confirmed small:first-of-type::before { content: '✓ '; }
 .market-row { display: flex; gap: 6px; align-items: center; padding: 10px 12px; background: var(--card); border: 1px solid var(--line); border-radius: var(--radius); }
-.market-row:has(:checked) { border-color: #8ebba7; }
+.market-row.confirmed { border-color: #8ebba7; }
 .market-row label { display: flex; flex: 1; align-items: center; gap: 10px; cursor: pointer; min-height: 50px; }
 .market-row input[type=checkbox] { width: 21px; height: 21px; flex: none; margin: 0; accent-color: var(--go); }
 .market-row small { display: block; font-size: .82rem; color: var(--ink-soft); }
