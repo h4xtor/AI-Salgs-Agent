@@ -648,12 +648,72 @@ class LocalAiPlugin : Plugin() {
                     "www.dba.dk" -> Regex("^/(create-item/start|recommerce/(create|delivery))(/|$)").containsMatchIn(path)
                     "www.guloggratis.dk" -> Regex("^/annonce/opret(/|$)").containsMatchIn(path)
                     "www.tradera.com" -> Regex("^/selling/(new|draft)(/|$)").containsMatchIn(path)
-                    "www.ebay.com" -> Regex("^/(sl|lstng|sell)/").containsMatchIn(path)
+                    "www.ebay.com" -> Regex("^/(sl|lstng|sell)/").containsMatchIn(path) ||
+                        (path == "/lstng" && android.net.Uri.parse(web.url).let {
+                            it.getQueryParameter("mode") == "AddItem" &&
+                                it.getQueryParameter("draftId").orEmpty().matches(Regex("[0-9]+"))
+                        })
                     else -> false
                 }
             }
-            val runFill = Runnable { if (canFill()) web.evaluateJavascript(script, null) }
-            cancelFill = { main.removeCallbacks(runFill) }
+            val status = android.widget.TextView(act).apply {
+                textSize = 14f
+                setTextColor(ink)
+                typeface = android.graphics.Typeface.DEFAULT_BOLD
+                text = "Åbner salgssiden…"
+            }
+            val progress = android.widget.ProgressBar(act, null, android.R.attr.progressBarStyleHorizontal).apply {
+                max = 100
+                progressTintList = android.content.res.ColorStateList.valueOf(Color.parseColor("#197451"))
+                progressBackgroundTintList = android.content.res.ColorStateList.valueOf(Color.parseColor("#DEEAE5"))
+            }
+            val controls = android.widget.LinearLayout(act).apply {
+                gravity = android.view.Gravity.CENTER_VERTICAL
+                setPadding(dp(12), dp(3), dp(10), dp(4))
+                val detail = android.widget.LinearLayout(act).apply {
+                    orientation = android.widget.LinearLayout.VERTICAL
+                    setPadding(0, 0, dp(14), 0)
+                    addView(status)
+                    addView(progress, android.widget.LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, dp(12)))
+                }
+                addView(detail, android.widget.LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f))
+                addView(action("Start forfra", "Start forfra", 0).apply {
+                    setOnClickListener {
+                        android.app.AlertDialog.Builder(act)
+                            .setTitle("Start forfra?")
+                            .setMessage("Salgssiden lukker. Din annonce er gemt i Mine opslag.")
+                            .setNegativeButton("Bliv her", null)
+                            .setPositiveButton("Start forfra") { _, _ ->
+                                if (publisherWeb === web) closePublisher(true, restart = true)
+                            }.show()
+                    }
+                })
+            }
+            val update = object : Runnable {
+                override fun run() {
+                    if (!canFill()) return
+                    web.evaluateJavascript("window.__saRunning ? (window.__saState?.progress || 10) : -(window.__saState?.progress || 10)") { value ->
+                        if (!canFill()) return@evaluateJavascript
+                        val raw = value?.toIntOrNull() ?: return@evaluateJavascript
+                        val percent = kotlin.math.abs(raw.coerceIn(-100, 100))
+                        progress.setProgress(percent, true)
+                        status.text = when {
+                            percent == 100 -> "100 % · Tjek annoncen"
+                            raw < 0 -> "$percent % · Tjek felterne"
+                            else -> "$percent % · Udfylder…"
+                        }
+                        if (raw > 0 || percent < 100) main.postDelayed(this, if (raw > 0) 400L else 1500L)
+                    }
+                }
+            }
+            val runFill = Runnable {
+                if (canFill()) {
+                    main.removeCallbacks(update)
+                    web.evaluateJavascript(script, null)
+                    main.postDelayed(update, 100)
+                }
+            }
+            cancelFill = { main.removeCallbacks(runFill); main.removeCallbacks(update) }
             fun unsupportedSignIn(uri: android.net.Uri): Boolean {
                 if (sellerHost != "www.tradera.com" || uri.host != "accounts.google.com") return false
                 origin.text = "Gå tilbage og vælg Google under Tradera."
@@ -674,6 +734,9 @@ class LocalAiPlugin : Plugin() {
                 override fun onPageStarted(view: WebView, url: String, favicon: android.graphics.Bitmap?) {
                     if (publisherWeb !== web) return
                     main.removeCallbacks(runFill)
+                    main.removeCallbacks(update)
+                    status.text = "Åbner salgssiden…"
+                    progress.progress = 0
                     if (unsupportedSignIn(android.net.Uri.parse(url))) {
                         view.stopLoading()
                         view.loadUrl("https://www.tradera.com/login")
@@ -699,6 +762,7 @@ class LocalAiPlugin : Plugin() {
                         !Regex("/(checkout|payment)(/|$)").containsMatchIn(android.net.Uri.parse(finishedUrl).path.orEmpty())
                     confirm.isEnabled = setup && !blocked
                     refill.isEnabled = canFill()
+                    status.text = if (canFill()) "Forbereder…" else "Fortsæt på siden"
                     origin.text = android.net.Uri.parse(finishedUrl).host.orEmpty() +
                         when {
                             failed -> " · Siden kunne ikke åbnes. Luk og prøv igen."
@@ -713,6 +777,7 @@ class LocalAiPlugin : Plugin() {
             }
             web.webChromeClient = android.webkit.WebChromeClient()
             container.addView(bar, android.widget.LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT))
+            if (!setup) container.addView(controls)
             container.addView(web, android.widget.LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, 0, 1f))
             close.setOnClickListener { closePublisher(true) }
             confirm.setOnClickListener {
@@ -738,7 +803,7 @@ class LocalAiPlugin : Plugin() {
     @PluginMethod
     fun closePublisherWindow(call: PluginCall) { main.post { closePublisher(true); call.resolve() } }
 
-    private fun closePublisher(notify: Boolean, next: Boolean = false, confirmed: Boolean = false) {
+    private fun closePublisher(notify: Boolean, next: Boolean = false, confirmed: Boolean = false, restart: Boolean = false) {
         cancelFill?.invoke(); cancelFill = null
         backCallback?.remove(); backCallback = null
         publisherWeb?.let { try { publisherCookies?.flush(); it.stopLoading(); (it.parent as? ViewGroup)?.removeView(it); it.destroy() } catch (_: Throwable) {} }
@@ -747,7 +812,7 @@ class LocalAiPlugin : Plugin() {
         publisherCookies = null
         publisherCall?.let {
             if (notify) it.resolve(JSObject().apply {
-                put("closed", true); put("next", next); put("confirmed", confirmed); put("loginRequired", loginRequired)
+                put("closed", true); put("next", next); put("confirmed", confirmed); put("loginRequired", loginRequired); put("restart", restart)
             })
             bridge.releaseCall(it)
         }

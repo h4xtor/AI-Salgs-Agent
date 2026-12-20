@@ -1110,6 +1110,27 @@ function render() {
   app.replaceChildren(...view);
 }
 
+function startOver() {
+  const unsaved = state.photos.length || state.notes?.trim();
+  const saved = screen === 'result' && state.result && state.photosFor === state.result.id && !state.photosDirty && !running;
+  if (unsaved && !saved && !window.confirm('Start forfra med en ny vare? De aktuelle fotos og noter fjernes fra kladden. Gemte annoncer bevares.')) return;
+  pauseAutoDraft();
+  runId++;
+  cancelLocalRequest();
+  running = false;
+  flushSaveHistory();
+  Object.assign(state, { photos: [], notes: '', stand: '', result: null, pendingIdent: null,
+    steps: {}, error: null, forceConfirm: false, confirmOverrides: null, photosDirty: false, visualRequested: false });
+  saveDraftForm();
+  saveDraft();
+  go('home');
+}
+
+function restartButton() {
+  return h('button', { class: 'restart', id: 'btn-home', onclick: startOver },
+    h('span', { 'aria-hidden': 'true' }, '↺'), 'Start forfra');
+}
+
 function topBar({ title, left, right }) {
   return h('header', { class: 'bar' }, left || h('span', { class: 'brand' }, title), right || h('span'));
 }
@@ -1138,7 +1159,7 @@ function photoCollection() {
         h('button', { 'aria-label': 'Fjern billede ' + (i + 1), onclick: () => {
           pauseAutoDraft(); photos.splice(i, 1); saveDraft(); render(); if (photos.length) startPhotoSearch();
         } }, '×')))),
-    h('p', { class: 'hint', id: 'photo-search' }, photos.length > 1 ? 'Tryk på et foto for at vælge hovedfoto.' : 'Tilføj gerne en anden vinkel eller et mærkat.'),
+    h('p', { class: 'hint', id: 'photo-search' }, photos.length > 1 ? 'Tryk på et foto for at vælge hovedfoto.' : 'Tag gerne et nærbillede af mærket eller vis varen fra en anden vinkel.'),
     photos.length < 4 ? h('div', { class: 'row' },
       h('button', { class: 'btn quiet small', id: 'btn-camera', onclick: () => $('#file-camera').click() }, icon('camera'), 'Tag et mere'),
       h('button', { class: 'btn quiet small', id: 'btn-gallery', onclick: () => $('#file-gallery').click() }, icon('image'), 'Galleri')) : null,
@@ -1159,6 +1180,7 @@ function viewHome() {
     }),
   ];
   const body = h('div', { class: 'stack' });
+  if (state.photos.length || state.notes?.trim()) body.append(restartButton());
 
   if (demo) body.append(h('div', { class: 'notice' }, h('strong', {}, 'Prøvetilstand · ingen upload'),
     h('button', { class: 'btn quiet small', onclick: () => { showMarkets = true; render(); } }, 'Vælg salgssider')));
@@ -1192,7 +1214,7 @@ function viewHome() {
     body.append(
       h('button', { class: 'capture', id: 'btn-camera', onclick: () => $('#file-camera').click() },
         h('span', { class: 'viewfinder', svg: ICONS.camera }), h('strong', {}, 'Tag billede'),
-        h('span', {}, quickVision() && !account.server ? 'Vis hele varen først. Du kan tilføje flere fotos.' : 'Få hele varen med på det første foto.')),
+        h('span', {}, 'Ét billede af hele varen er nok. Med 2–3 skarpe billeder kan vi skrive en bedre annonce.')),
       h('button', { class: 'btn quiet', id: 'btn-gallery', onclick: () => $('#file-gallery').click() }, icon('image'), 'Vælg fra galleri'));
   } else {
     const shots = h('div', { class: 'shots' },
@@ -1357,11 +1379,12 @@ function viewWorking() {
   progressClock = setInterval(updateProgress, 1000);
   queueMicrotask(updateProgress);
   const phoneSearch = !account.server && !!(localAi() && localAi().fetchPage);
-  const steps = state.stepSet === 'localFull' ? [...STEP_DEFS.localSee, ...STEP_DEFS.localPrice] : STEP_DEFS[state.stepSet || 'cloud'];
+  const full = state.stepSet === 'localFull' || (state.stepSet === 'localSee' && state.usingWeb && autoWeb() && !settings.confirmFirst);
+  const steps = full ? [...STEP_DEFS.localSee, ...STEP_DEFS.localPrice] : STEP_DEFS[state.stepSet || 'cloud'];
   const web = state.stepSet === 'localSee' && state.usingWeb;
   const defs = steps.map((d) => web && d[0] === 'see' ? ['see', 'Finder varen', 'Sammenligner med lignende varer'] : d[0] === 'price' && phoneSearch ? ['price', 'Søger priser på eBay, DBA og GulogGratis', 'Sammenligner aktive annoncer'] : d);
   return [
-    topBar({ title: 'Arbejder' }),
+    topBar({ left: restartButton(), right: h('strong', {}, 'Arbejder') }),
     h('div', { class: 'job-status' }, h('strong', { id: 'job-count' }),
       h('div', { class: 'progress', id: 'job-progress', role: 'progressbar', 'aria-label': 'Fremdrift', 'aria-valuemin': '0', 'aria-valuemax': '100' },
         h('div', { class: 'progress-bar' })),
@@ -2883,7 +2906,8 @@ function viewConfirm() {
     ident.model ? ' Model: ' + endDot(ident.model) : '',
   ].join('');
   return [
-    topBar({ left: h('button', { class: 'icon-btn', 'aria-label': 'Tilbage', onclick: () => go('home') }, icon('back'), 'Tilbage'), right: h('span', { class: 'bar-title' }, 'Er det rigtigt?') }),
+    topBar({ left: h('button', { class: 'icon-btn', 'aria-label': 'Tilbage', onclick: () => go('home') }, icon('back'), 'Tilbage'), right: restartButton() }),
+    h('h1', { class: 'item-name' }, 'Er det rigtigt?'),
     h('div', { class: 'stack' },
       quickVision() ? photoSteps(1) : null,
       h('div', { class: 'notice', id: 'confirm-summary' },
@@ -3094,7 +3118,7 @@ function viewError() {
   const restricted = e.kind === 'restricted';
   const uncertain = e.kind === 'manual' && state.stepSet === 'localSee' && quickVision() && state.photos.length > 0;
   return [
-    topBar({ title: e.suggestion ? 'Tjek varen' : 'Det lykkedes ikke', left: h('button', { class: 'icon-btn', 'aria-label': 'Tilbage', onclick: () => go('home') }, icon('back'), 'Tilbage') }),
+    topBar({ left: h('button', { class: 'icon-btn', 'aria-label': 'Tilbage', onclick: () => go('home') }, icon('back'), 'Tilbage'), right: restartButton() }),
     h('div', { class: 'stack' },
       uncertain ? h('img', { class: 'uncertain-image', alt: 'Dit varefoto', src: analysisPhoto(state.photos[0]).dataUrl }) : null,
       e.alternatives ? h('div', { class: 'notice' }, h('strong', {}, 'Varen er svær at genkende'),
@@ -3182,7 +3206,7 @@ function viewResult() {
   const r = state.result;
   const out = [
     topBar({
-      left: h('button', { class: 'icon-btn', id: 'btn-home', 'aria-label': 'Tilbage til forsiden', onclick: () => { state.photos = []; state.stand = ''; state.notes = ''; saveDraftForm(); saveDraft(); go('home'); } }, icon('back'), 'Ny vare'),
+      left: restartButton(),
       right: h('button', { class: 'icon-btn', 'aria-label': 'Indstillinger', onclick: () => go('settings') }, icon('gear')),
     }),
   ];
@@ -3393,6 +3417,7 @@ function publishData(pf) {
   const images = state.photos.length && state.photosFor === r.id ? state.photos.map((p) => p.dataUrl) : listingThumbs(r);
   return {
     title: l.titel,
+    compactGuide: pf !== 'tradera',
     description: l.beskrivelse,
     price: r.priceDkk || 0,
     priceSek: convertedPrice('tradera', r.priceDkk),
@@ -3577,6 +3602,7 @@ async function publish(sites) {
       if (account.id !== owner || state.result !== r) return;
       const result = await openPublisher(pf, site, d, index < data.length - 1);
       if (account.id !== owner || state.result !== r) return;
+      if (result?.restart) { startOver(); return; }
       if (result?.loginRequired) LS.set('sr.market.' + pf, false);
       // Faktisk status: salgssiden blev åbnet med kladden. Om brugeren selv udgiver,
       // ved appen ikke - overblikket viser derfor "åbnet", aldrig "udgivet".

@@ -45,6 +45,10 @@ body { padding: env(safe-area-inset-top) env(safe-area-inset-right) env(safe-are
 .quick-question { width: min(90vw, 420px); margin: auto; }
 .quick-question::backdrop { background: #10193380; }
 .job-status { display: grid; gap: 10px; padding: 16px; background: var(--card); border: 1px solid var(--line); border-radius: 18px; margin-bottom: 12px; }
+.restart { display: inline-flex; gap: 9px; align-items: center; border: 1px solid #b9c9d6; border-radius: 15px; background: white; color: var(--ink); padding: 0 16px; min-height: 48px; font: inherit; font-weight: 700; }
+.restart span { font-size: 24px; color: var(--go); }
+.restart:active { background: #e2f5eb; }
+.job-status #job-count { font-size: 1.12rem; }
 .job-status .hint { margin: 0; font-variant-numeric: tabular-nums; }
 .upload-choices { display: grid; grid-template-columns: repeat(auto-fit, minmax(138px, 1fr)); gap: 8px; margin: 22px 0 12px; }
 .upload-choices legend { font-weight: 700; padding: 0 5px; }
@@ -99,6 +103,7 @@ button, input, select, textarea { font: inherit; color: inherit; }
 .capture svg { width: 48px; height: 48px; }
 .capture strong { font-size: 1.6rem; font-weight: 800; letter-spacing: -.025em; }
 .capture > span:last-child { color: #d3e2fb; font-size: .94rem; max-width: 26ch; }
+#btn-camera.capture > span:last-child { max-width: 36ch; line-height: 1.4; text-wrap: balance; }
 .viewfinder {
   position: relative; width: 84px; height: 76px; display: grid; place-items: center; margin-bottom: 5px;
   border: 2px solid #78f3d9; border-radius: 21px; box-shadow: inset 0 0 22px #48fddb30;
