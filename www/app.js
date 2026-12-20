@@ -898,16 +898,15 @@ async function setupMarket(key) {
     if (account.id !== owner) return;
     const google = key === 'tradera' && localAi().traderaWindow &&
       window.confirm('Bruger du Google til Tradera? Tryk OK for Google eller Annuller for e-mail. Ved Google-login skal du selv indsætte kladden på Tradera.');
-    let result;
-    if (google) {
+    let result = google ? null : await localAi().openPublisher({ account: owner, url: site.login, title: site.name, setup: true });
+    const viaGoogle = google || (key === 'tradera' && result?.google === true && !!localAi().traderaWindow);
+    if (viaGoogle) {
       await localAi().traderaWindow({ listing: false });
       if (account.id !== owner) return;
       result = { confirmed: window.confirm('Er du logget ind på Tradera med Google?') };
-    } else {
-      result = await localAi().openPublisher({ account: owner, url: site.login, title: site.name, setup: true });
     }
     if (account.id !== owner) return;
-    if (key === 'tradera' && result?.confirmed) LS.set('sr.market.tradera.google', !!google);
+    if (key === 'tradera' && result?.confirmed) LS.set('sr.market.tradera.google', viaGoogle);
     // Det er en personlig huskeseddel. Den giver aldrig adgang til en konto.
     if (result?.confirmed || result?.loginRequired) {
       LS.set('sr.market.' + key, result?.confirmed === true);
@@ -3449,21 +3448,40 @@ async function estimateParcel(r, photo, owner) {
 
 let publishing = false;
 
+// Google-login virker kun i browseren, og appen må ikke læse browserens login. Derfor udfylder
+// sælgeren selv: fotos ligger øverst i billedvælgeren og pris, beskrivelse og titel i udklipsholderen.
+async function traderaByGoogle(ai, d, hasNext) {
+  LS.set('sr.market.tradera.google', true);
+  let saved = 0;
+  try { saved = (await ai.savePhotos?.({ images: d.images }))?.saved || 0; } catch { /* forklares nedenfor */ }
+  let copied = true;
+  try {
+    for (const text of [String(d.priceSek || ''), d.description, d.title].filter(Boolean)) {
+      await navigator.clipboard.writeText(text);
+      await new Promise(res => setTimeout(res, 300)); // tastaturets udklipshistorik gemmer hvert felt for sig
+    }
+  } catch { copied = false; }
+  window.alert('Tradera åbner i browseren, hvor du er logget ind med Google.\n\n' +
+    (saved ? `De ${saved} billeder ligger øverst, når du trykker på billedfeltet.` : 'Billederne kunne ikke lægges klar. Vælg dem selv.') + '\n' +
+    (copied ? `Pris (${d.priceSek} SEK), beskrivelse og titel er kopieret. Sæt dem ind fra tastaturets udklipsholder.` : 'Teksten kunne ikke kopieres. Brug Kopiér opslag i appen.') +
+    '\n\nKontrollér annoncen, og tryk selv på Publicera. Appen udgiver aldrig. Tryk på X for at komme tilbage til kladden.');
+  try { await ai.traderaWindow({ listing: true }); }
+  catch (e) { toast((e && e.message) || 'Tradera kunne ikke åbnes.'); return { next: false }; }
+  return { next: hasNext && window.confirm('Gå til næste markedsplads?') };
+}
+
 async function openPublisher(pf, site, d, hasNext) {
   const ai = localAi();
-  if (pf === 'tradera' && ai?.traderaWindow && LS.get('sr.market.tradera.google', false)) {
-    if (window.confirm('Kopiér den svenske tekst, så du selv kan indsætte den på Tradera? Tilføj også billeder og pris.')) {
-      await navigator.clipboard.writeText(d.title + '\n\n' + d.description);
-    }
-    await ai.traderaWindow({ listing: true });
-    return { next: hasNext && window.confirm('Gå til næste markedsplads?') };
-  }
+  if (pf === 'tradera' && ai?.traderaWindow && LS.get('sr.market.tradera.google', false)) return traderaByGoogle(ai, d, hasNext);
   if (!ai || !ai.openPublisher) {
     try { await navigator.clipboard.writeText(`${d.title}\n\n${d.description}`); } catch (e) { /* ignorer */ }
     window.open(site.start, '_blank', 'noopener');
     return { next: hasNext && window.confirm('Gå til næste markedsplads?') };
   }
-  return ai.openPublisher({ url: site.start, title: site.name, script: window.Publishers.script(pf, d), account: account.id, hasNext });
+  const result = await ai.openPublisher({ url: site.start, title: site.name, script: window.Publishers.script(pf, d), account: account.id, hasNext });
+  // Sælgeren trykkede på Traderas Google-knap. Fortsæt i browseren med samme kladde.
+  if (pf === 'tradera' && result?.google && ai.traderaWindow) return traderaByGoogle(ai, d, hasNext);
+  return result;
 }
 
 function askParcel(pf, d) {

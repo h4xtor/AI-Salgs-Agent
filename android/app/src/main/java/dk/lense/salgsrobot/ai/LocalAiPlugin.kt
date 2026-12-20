@@ -506,6 +506,36 @@ class LocalAiPlugin : Plugin() {
         call?.resolve()
     }
 
+    // Chrome's own file picker shows the newest photos first. Only photos the seller picked are saved.
+    @PluginMethod
+    fun savePhotos(call: PluginCall) {
+        val images = call.getArray("images")?.toList<String>().orEmpty()
+            .filter { it.startsWith("data:image/jpeg;base64,") || it.startsWith("data:image/png;base64,") }.take(10)
+        if (images.isEmpty()) return call.reject("Ingen billeder")
+        if (android.os.Build.VERSION.SDK_INT < 29) return call.reject("Kræver Android 10 eller nyere", "OLD_ANDROID")
+        Thread {
+            val resolver = context.contentResolver
+            var saved = 0
+            images.forEachIndexed { i, image ->
+                val png = image.startsWith("data:image/png")
+                val values = android.content.ContentValues().apply {
+                    put(android.provider.MediaStore.Images.Media.DISPLAY_NAME, "salg-${System.currentTimeMillis()}-${i + 1}." + if (png) "png" else "jpg")
+                    put(android.provider.MediaStore.Images.Media.MIME_TYPE, if (png) "image/png" else "image/jpeg")
+                    put(android.provider.MediaStore.Images.Media.RELATIVE_PATH, "Pictures/Salgsassistent")
+                    put(android.provider.MediaStore.Images.Media.IS_PENDING, 1)
+                }
+                val uri = runCatching { resolver.insert(android.provider.MediaStore.Images.Media.EXTERNAL_CONTENT_URI, values) }.getOrNull()
+                    ?: return@forEachIndexed
+                val ok = runCatching {
+                    resolver.openOutputStream(uri)!!.use { it.write(Base64.decode(image.substringAfter(","), Base64.DEFAULT)) }
+                    resolver.update(uri, android.content.ContentValues().apply { put(android.provider.MediaStore.Images.Media.IS_PENDING, 0) }, null, null)
+                }.isSuccess
+                if (ok) saved++ else runCatching { resolver.delete(uri, null, null) }
+            }
+            if (saved == 0) call.reject("Billederne kunne ikke gemmes") else call.resolve(JSObject().put("saved", saved))
+        }.start()
+    }
+
     @SuppressLint("SetJavaScriptEnabled")
     @PluginMethod
     fun openPublisher(call: PluginCall) {
@@ -633,7 +663,8 @@ class LocalAiPlugin : Plugin() {
             }
             web.settings.javaScriptEnabled = true
             web.settings.domStorageEnabled = true
-            web.settings.setSupportMultipleWindows(false)
+            // Tradera's Google button opens a popup. It is caught below and never loaded here.
+            web.settings.setSupportMultipleWindows(sellerHost == "www.tradera.com")
             web.settings.javaScriptCanOpenWindowsAutomatically = false
             val authPath = Regex("/(auth|login|log-in|signin|sign-in|challenge|checkpoint|captcha|checkout|payment)(/|$)", RegexOption.IGNORE_CASE)
             var failed = false
@@ -654,9 +685,10 @@ class LocalAiPlugin : Plugin() {
             }
             val runFill = Runnable { if (canFill()) web.evaluateJavascript(script, null) }
             cancelFill = { main.removeCallbacks(runFill) }
+            // Google blocks its sign-in in a WebView. Hand over to the browser and keep the draft in the app.
             fun unsupportedSignIn(uri: android.net.Uri): Boolean {
                 if (sellerHost != "www.tradera.com" || uri.host != "accounts.google.com") return false
-                origin.text = "Gå tilbage og vælg Google under Tradera."
+                main.post { if (publisherWeb === web) closePublisher(true, google = true) }
                 return true
             }
             web.webViewClient = object : WebViewClient() {
@@ -676,7 +708,6 @@ class LocalAiPlugin : Plugin() {
                     main.removeCallbacks(runFill)
                     if (unsupportedSignIn(android.net.Uri.parse(url))) {
                         view.stopLoading()
-                        view.loadUrl("https://www.tradera.com/login")
                         return
                     }
                     failed = false
@@ -711,7 +742,26 @@ class LocalAiPlugin : Plugin() {
                     if (canFill()) main.postDelayed(runFill, 1500)
                 }
             }
-            web.webChromeClient = android.webkit.WebChromeClient()
+            web.webChromeClient = object : android.webkit.WebChromeClient() {
+                // A popup gets a throwaway view that only reveals where it goes; it never shows a page.
+                override fun onCreateWindow(view: WebView, isDialog: Boolean, isUserGesture: Boolean, resultMsg: android.os.Message): Boolean {
+                    if (sellerHost != "www.tradera.com" || publisherWeb !== web) return false
+                    val probe = WebView(act)
+                    val decided = AtomicBoolean(false)
+                    fun decide(uri: android.net.Uri) {
+                        if (!decided.compareAndSet(false, true)) return
+                        main.post { runCatching { probe.stopLoading(); probe.destroy() } }
+                        if (!unsupportedSignIn(uri)) origin.text = "www.tradera.com · Vælg Google eller e-mail"
+                    }
+                    probe.webViewClient = object : WebViewClient() {
+                        override fun shouldOverrideUrlLoading(v: WebView, r: WebResourceRequest): Boolean { decide(r.url); return true }
+                        override fun onPageStarted(v: WebView, u: String, f: android.graphics.Bitmap?) { decide(android.net.Uri.parse(u)) }
+                    }
+                    (resultMsg.obj as WebView.WebViewTransport).webView = probe
+                    resultMsg.sendToTarget()
+                    return true
+                }
+            }
             container.addView(bar, android.widget.LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT))
             container.addView(web, android.widget.LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, 0, 1f))
             close.setOnClickListener { closePublisher(true) }
@@ -738,7 +788,7 @@ class LocalAiPlugin : Plugin() {
     @PluginMethod
     fun closePublisherWindow(call: PluginCall) { main.post { closePublisher(true); call.resolve() } }
 
-    private fun closePublisher(notify: Boolean, next: Boolean = false, confirmed: Boolean = false) {
+    private fun closePublisher(notify: Boolean, next: Boolean = false, confirmed: Boolean = false, google: Boolean = false) {
         cancelFill?.invoke(); cancelFill = null
         backCallback?.remove(); backCallback = null
         publisherWeb?.let { try { publisherCookies?.flush(); it.stopLoading(); (it.parent as? ViewGroup)?.removeView(it); it.destroy() } catch (_: Throwable) {} }
@@ -747,7 +797,7 @@ class LocalAiPlugin : Plugin() {
         publisherCookies = null
         publisherCall?.let {
             if (notify) it.resolve(JSObject().apply {
-                put("closed", true); put("next", next); put("confirmed", confirmed); put("loginRequired", loginRequired)
+                put("closed", true); put("next", next); put("confirmed", confirmed); put("loginRequired", loginRequired); put("google", google)
             })
             bridge.releaseCall(it)
         }
