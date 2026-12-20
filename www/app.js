@@ -69,9 +69,37 @@ async function lookupPhoto(photo) {
   }
   return pendingSearches.get(photo);
 }
+let draftCountdown = null;
+function pauseAutoDraft() {
+  clearInterval(draftCountdown);
+  draftCountdown = null;
+  const button = $('#finish-photos');
+  if (button) button.textContent = 'Lav annonce nu';
+}
+function scheduleAutoDraft() {
+  pauseAutoDraft();
+  const owner = account.id;
+  const photos = state.photos.slice();
+  if (!photos.length || !autoWeb() || !quickVision() || !settings.prepareDrafts || screen !== 'home') return;
+  let seconds = 4;
+  const tick = () => {
+    const button = $('#finish-photos');
+    if (!button || screen !== 'home' || !account.active || owner !== account.id || running || publishing ||
+        openingMarket || !autoWeb() || !quickVision() || !settings.prepareDrafts || showMarkets ||
+        photos.length !== state.photos.length || photos.some((p,i) => p !== state.photos[i])) return pauseAutoDraft();
+    if (document.hidden || document.querySelector('dialog[open]')) return;
+    if (seconds > 0) { button.textContent = 'Lav annonce nu · ' + seconds-- + ' sek.'; return; }
+    pauseAutoDraft();
+    runPipeline({ web: true });
+  };
+  draftCountdown = setInterval(tick, 1000);
+  tick();
+}
 function startPhotoSearch() {
+  pauseAutoDraft();
   const photo = state.photos[0];
   if (!photo || !autoWeb() || !quickVision()) return;
+  scheduleAutoDraft();
   const source = analysisPhoto(photo);
   for (const p of state.photos) readLabelInBackground(analysisPhoto(p));
   const line = $('#photo-search');
@@ -310,6 +338,7 @@ let draftWrites = Promise.resolve();
 let draftRevision = 0;
 
 async function addFiles(fileList, { camera = false, rerun = false, retake = false } = {}) {
+  pauseAutoDraft();
   if (!account.active || !onboarded) return;
   const owner = account.id;
   // Camera providers can return a readable image without a MIME type.
@@ -867,8 +896,18 @@ async function setupMarket(key) {
   try {
     await account.check();
     if (account.id !== owner) return;
-    const result = await localAi().openPublisher({ account: owner, url: site.login, title: site.name, setup: true });
+    const google = key === 'tradera' && localAi().traderaWindow &&
+      window.confirm('Bruger du Google til Tradera? Tryk OK for Google eller Annuller for e-mail. Ved Google-login skal du selv indsætte kladden på Tradera.');
+    let result;
+    if (google) {
+      await localAi().traderaWindow({ listing: false });
+      if (account.id !== owner) return;
+      result = { confirmed: window.confirm('Er du logget ind på Tradera med Google?') };
+    } else {
+      result = await localAi().openPublisher({ account: owner, url: site.login, title: site.name, setup: true });
+    }
     if (account.id !== owner) return;
+    if (key === 'tradera' && result?.confirmed) LS.set('sr.market.tradera.google', !!google);
     // Det er en personlig huskeseddel. Den giver aldrig adgang til en konto.
     if (result?.confirmed || result?.loginRequired) {
       LS.set('sr.market.' + key, result?.confirmed === true);
@@ -1050,6 +1089,7 @@ document.addEventListener('touchend', (e) => {
 }, { passive: true });
 
 function render() {
+  if (screen !== 'home' || showMarkets || !account.active) pauseAutoDraft();
   const views = { intro: visionIntro, home: viewHome, working: viewWorking, result: viewResult, settings: viewSettings, error: viewError, confirm: viewConfirm, model: viewModel, overview: viewOverview };
   let view;
   try {
@@ -1096,7 +1136,7 @@ function photoCollection() {
         h('button', { class: 'pick-main', 'aria-label': i ? 'Brug billede ' + (i + 1) + ' som hovedfoto' : 'Hovedfoto',
           onclick: () => chooseMain(i) }, h('img', { src: photo.thumb, alt: '' }), i ? null : h('span', {}, 'Hovedfoto')),
         h('button', { 'aria-label': 'Fjern billede ' + (i + 1), onclick: () => {
-          photos.splice(i, 1); saveDraft(); render(); if (photos.length) startPhotoSearch();
+          pauseAutoDraft(); photos.splice(i, 1); saveDraft(); render(); if (photos.length) startPhotoSearch();
         } }, '×')))),
     h('p', { class: 'hint', id: 'photo-search' }, photos.length > 1 ? 'Tryk på et foto for at vælge hovedfoto.' : 'Tilføj gerne en anden vinkel eller et mærkat.'),
     photos.length < 4 ? h('div', { class: 'row' },
@@ -1107,7 +1147,7 @@ function photoCollection() {
         STAND.map(s => h('option', { value: s, selected: s === state.stand }, s || 'Vælg stand'))),
       h('input', { id: 'f-notes', 'aria-label': 'Noter', placeholder: 'Fx tilbehør eller små ridser', value: state.notes,
         oninput: e => { state.notes = e.target.value; saveDraftForm(); } })),
-    h('button', { class: 'btn go', id: 'finish-photos', onclick: () => runPipeline({ web: autoWeb() }) }, 'Færdig · lav annonce'));
+    h('button', { class: 'btn go', id: 'finish-photos', onclick: () => runPipeline({ web: autoWeb() }) }, 'Lav annonce nu'));
 }
 
 function viewHome() {
@@ -1556,6 +1596,7 @@ let running = false;
 let runId = 0;
 function stopRun() { cancelLocalRequest(); runId++; running = false; toast('Stoppet'); go('home'); }
 async function runPipeline({ fromConfirm = false, web = false } = {}) {
+  pauseAutoDraft();
   await draftReady;
   if (running || !state.photos.length || !account.active || !onboarded) return;
   if (!fromConfirm) {
@@ -2223,6 +2264,7 @@ function groundedFacts(ident) {
 
 function danishTitle(ident) {
   if (ident.titleEdited && ident.vare) return ident.vare;
+  if (ident.strip && ident.typeDa === 'LED-strip') return stripTitle(ident, 'da');
   const rawType = ident.typeDa || withoutIdentity(ident.vare || '', ident.maerke, ident.model) || 'Vare';
   const type = rawType.charAt(0).toLocaleUpperCase('da-DK') + rawType.slice(1);
   const identity = [ident.maerke, ident.model].filter(Boolean).join(' ');
@@ -2259,6 +2301,10 @@ function purpose(ident) {
 
 function danishIntro(ident) {
   const title = danishTitle(ident);
+  if (ident.strip && !ident.titleEdited && ident.typeDa === 'LED-strip') {
+    return ['Jeg sælger en ' + title + '.' + (ident.strip.app ? ' Du kan styre lyset fra telefonen via en app.' : '') +
+      (ident.strip.wireless ? ' Den understøtter både Wi-Fi og Bluetooth.' : '')];
+  }
   const use = purpose(ident);
   if (use) return [title + ' ' + use + '.', 'Jeg sælger ' + title + '. Den ' + use + '.'];
   if (ident.webMatch && !ident.titleEdited && ['clothing', 'shoes'].includes(ident.itemType)) {
@@ -2380,6 +2426,13 @@ function fixedListing(ident, draft, lang) {
   if ((!lightPhone() && !autoWeb()) || !known || listingNotes(ident, draft) || groundedFacts(ident).some((f) => !f.startsWith('Farve på billederne: ') && !(size && f === 'Størrelse: ' + size))) return null;
   const name = known[lang].charAt(0).toUpperCase() + known[lang].slice(1);
   const colour = ident.observedColour ? colourIn(lang, ident.observedColour) : '';
+  if (ident.strip && !ident.titleEdited && known.da === 'LED-strip' && !ident.observedColour) {
+    const title = stripTitle(ident, lang);
+    const en = lang === 'en';
+    const description = [title + '.', ident.strip.app && (en ? 'Control the lighting from your phone.' : 'Styr belysningen med mobilen.'),
+      ident.strip.wireless && (en ? 'Supports Wi-Fi and Bluetooth.' : 'Stöd för Wi-Fi och Bluetooth.')].filter(Boolean).join(' ');
+    return { title, description };
+  }
   if (ident.observedColour && !colour) return null; // fx "blå med ridser" må ikke forsvinde
   const word = lang === 'en' ? { brand: 'Brand', colour: 'Color' } : { brand: 'Märke', colour: 'Färg' };
   const identity = [ident.maerke, ident.model].filter(Boolean).join(' ');
@@ -2450,12 +2503,35 @@ async function compareWeb(ident, image) {
   }
 }
 
+function stripTitle(ident, lang) {
+  const { length, starter } = ident.strip;
+  return [ident.maerke, ident.model, { da: 'LED-strip', sv: 'LED-list', en: 'LED strip' }[lang],
+    length && (lang === 'en' ? length : length.replace('.', ',')) + ' m',
+    starter && ({ en: 'starter kit', sv: 'startpaket', da: 'startpakke' })[lang]].filter(Boolean).join(' ');
+}
+
+function stripEvidence(ident, result, lines) {
+  if (ident.model || ident.brandConflict || ident.brandSuggestion || (ident.maerke && !/^twinkly$/i.test(ident.maerke))) return;
+  const rows = lines.filter(l => l.conf >= 0.65).map(l => l.text.trim());
+  const has = re => rows.some(row => re.test(row));
+  if (!has(/^(?:www\.)?twinkly(?:\.com| line)?$/i) || !has(/^(?:twinkly )?line$/i) ||
+      ![...result.labels || [], ...result.entities || []].some(v => /^twinkly line\b.*\bstrip\b/i.test(v))) return;
+  const lengths = new Set(rows.map(r => r.match(/^(\d{1,2}(?:[.,]\d{1,2})?)\s*m(?:\s*\/|$)/i)?.[1]?.replace(',', '.')).filter(Boolean));
+  ident.maerke = 'Twinkly';
+  ident.model = 'Line';
+  ident.fieldSource.brand = ident.fieldSource.model = 'label';
+  ident.strip = { length: lengths.size === 1 ? [...lengths][0] : '', starter: has(/^starter\s*kit$/i) && !has(/extension kit/i),
+    app: has(/^app controlled$/i), wireless: has(/wi-?fi.*bluetooth/i) };
+  ident.searchQuery = ident.searchQueryDa = 'Twinkly Line';
+  ident.vare = stripTitle(ident, 'da');
+}
+
 function photoMatch({ labels = [], entities = [] }, lines = []) {
   const matches = values => values.filter(label => !/^(wheel|rim|tire|tyre)$/i.test(label))
     .map(label => window.ItemNames.find(label)).filter(item => item && !['kasse', 'pose'].includes(item.da));
   const primary = matches(labels);
   const secondary = matches(entities);
-  const printed = window.ItemNames.printedProduct(lines.filter(l => !isPrivateFact(l.text)));
+  const printed = window.ItemNames.printedProduct(lines.filter(l => !isPrivateFact(l.text)), secondary);
   const items = labels.length || printed.item ? primary : secondary;
   const known = printed.item || items[0];
   const alternatives = [...new Set([printed.item, ...primary, ...secondary].filter(Boolean).map(item => item.da))];
@@ -2477,7 +2553,7 @@ async function quickIdentification(image, ocr, web = false) {
     } catch (error) {
       if (error.code === 'restricted_image') throw new ApiError('restricted', 'Billedet kunne ikke godkendes.');
       if (error.code === '429') throw new ApiError('manual', 'Billedsøgning holder pause. Du kan stadig bruge telefonen eller skrive navnet.');
-      if (error.code === '403') throw new ApiError('manual', 'Telefonen er endnu ikke godkendt til Vision. Billederne er bevaret.');
+      if (String(error.code) === '403') throw new ApiError('manual', 'Telefonens adgang til billedsøgning skal fornyes. Dine billeder er gemt.');
       throw new ApiError('manual', 'Google kunne ikke gennemføre opslaget. Billederne er bevaret.');
     }
     if (!result?.available) throw new ApiError('manual', 'Billedsøgning er ikke tilgængelig lige nu.');
@@ -2516,6 +2592,7 @@ async function quickIdentification(image, ocr, web = false) {
     ident.searchQueryDa = [ident.maerke, known.da].join(' ');
     ident.vare = ident.searchQueryDa;
   }
+  if (known.da === 'LED-strip') stripEvidence(ident, result, ocr?.lines || []);
   if (known.type === 'clothing' && ident.model && (!web || /taske$/i.test(known.da))) {
     throw new ApiError('manual', 'Mærkaten viser en modelkode, men billedet giver kun et usikkert forslag. Tilføj et foto af hele varen eller skriv navnet.');
   }
@@ -2562,7 +2639,7 @@ async function runLocalIdentify(web = false) {
     if (state.confirmOverrides) { applyConfirmOverrides(ident, state.confirmOverrides); state.confirmOverrides = null; }
     const force = state.forceConfirm; state.forceConfirm = false;
     setStep('see', 'done');
-    const clear = web && autoWeb() && ident.webMatch && !ident.brandConflict && !ident.modelUnverified &&
+    const clear = web && autoWeb() && !settings.confirmFirst && ident.webMatch && !ident.brandConflict && !ident.modelUnverified &&
       !ident.lowResolutionLabel && !ident.ocrIncomplete && !ident.detailConflicts?.length &&
       !ident.brandSuggestion && ident.itemType !== 'vehicle' && !state.photosDirty;
     if (!clear && (auto || force || needsCheck(ident))) return reviewIdentification(ident);
@@ -3374,6 +3451,13 @@ let publishing = false;
 
 async function openPublisher(pf, site, d, hasNext) {
   const ai = localAi();
+  if (pf === 'tradera' && ai?.traderaWindow && LS.get('sr.market.tradera.google', false)) {
+    if (window.confirm('Kopiér den svenske tekst, så du selv kan indsætte den på Tradera? Tilføj også billeder og pris.')) {
+      await navigator.clipboard.writeText(d.title + '\n\n' + d.description);
+    }
+    await ai.traderaWindow({ listing: true });
+    return { next: hasNext && window.confirm('Gå til næste markedsplads?') };
+  }
   if (!ai || !ai.openPublisher) {
     try { await navigator.clipboard.writeText(`${d.title}\n\n${d.description}`); } catch (e) { /* ignorer */ }
     window.open(site.start, '_blank', 'noopener');
@@ -3770,6 +3854,14 @@ if (appUpdate) appUpdate.status().then((s) => {
   // Kun automatisk, når testeren allerede er logget ind; første login sker via knappen i Indstillinger.
   if (s.enabled && s.signedIn) runUpdate(null);
 }).catch(() => {});
+// A picker may remain open for minutes. Never start the old draft behind it.
+for (const input of [$('#file-camera'), $('#file-gallery')]) {
+  input.addEventListener('click', pauseAutoDraft);
+}
+document.addEventListener('pointerdown', e => {
+  if (draftCountdown && e.target.closest('.collection')) pauseAutoDraft();
+}, true);
+document.addEventListener('visibilitychange', () => { if (document.hidden) pauseAutoDraft(); });
 $('#file-camera').addEventListener('change', (e) => {
   const rerun = state.rerunAfterPhoto;
   state.rerunAfterPhoto = false;

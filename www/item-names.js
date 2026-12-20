@@ -218,6 +218,7 @@ other|tromme|trumma|drum, drums, drum set
 other|trompet|trumpet|trumpet
 other|saxofon|saxofon|saxophone
 other|harmonika|dragspel|accordion
+electronics|LED-strip|LED-list|LED strip, LED light strip, LED tape, LED strip lights
 electronics|mikrofon|mikrofon|microphone
 book_media|bog|bok|book
 book_media|bøger|böcker|stack of books, books
@@ -291,7 +292,7 @@ other|saks|sax|scissors
   // Match whole product names, never a suffix of "compatible with ..." or an accessory.
   const brands = ['SmartThings', 'Samsung', 'Philips', 'Logitech', 'Sony', 'Bosch', 'IKEA',
     'Tommy Hilfiger', 'Hilfiger', 'Nike', 'Adidas', 'Puma', 'Ralph Lauren', 'Levi’s', 'Hummel'];
-  function printedProduct(lines) {
+  function printedProduct(lines, corroborated = []) {
     const rows = lines.filter(l => l.conf >= 0.7).map(l => ({
       name: key(l.text.split(/[.!?](?:\s|$)/)[0]), img: l.img,
     }));
@@ -302,7 +303,7 @@ other|saks|sax|scissors
       const item = byName.get(type);
       if (!item || ['kasse', 'pose'].includes(item.da)) continue;
       const repeated = rows.some(r => r.img !== img && r.name === type);
-      if (brand || repeated) {
+      if (brand || repeated || (item.da === 'LED-strip' && corroborated.includes(item))) {
         const old = candidates.get(item);
         if (old && brand && old !== brand) return { conflict: true };
         candidates.set(item, brand || old || '');

@@ -1514,7 +1514,36 @@ test('an uncertain Google answer offers related items without preselecting a pro
   assert.match(await page.inputValue('#c-query'), /knife block/);
 });
 
-test('intro consent runs one clear photo through price and draft to a connected marketplace, never publishes', async t => {
+test('opening another camera pauses the previous draft and a new photo resumes automatically', async t => {
+  const page = await session(t, {});
+  await page.waitForFunction(() => local.status);
+  await page.evaluate(() => {
+    relayReady = true;
+    localAi().labelPhoto = async () => ({ labels: [] });
+    window.starts = [];
+    runPipeline = options => starts.push([options.web, state.photos.length]);
+    render();
+  });
+  await page.click('#intro-search');
+  await page.locator('#file-camera').setInputFiles(await photo('first'));
+  await page.waitForFunction(() => draftCountdown !== null);
+  await page.locator('#btn-camera').click();
+  assert.equal(await page.evaluate(() => draftCountdown), null);
+  await page.locator('#file-camera').setInputFiles(await photo('second'));
+  await page.waitForFunction(() => starts.length > 0, null, {timeout: 7000});
+  assert.deepEqual(await page.evaluate(() => starts), [[true,2]]);
+  await page.reload();
+  await page.waitForFunction(() => local.status);
+  await page.evaluate(() => {
+    relayReady = true;
+    localAi().labelPhoto = async () => ({ labels: [] });
+    render();
+  });
+  await page.waitForSelector('#finish-photos', {timeout: 3000});
+  assert.equal(await page.evaluate(() => draftCountdown), null);
+});
+
+test('intro consent automatically runs photos through price and draft to a connected marketplace, never publishes', async t => {
   const page = await session(t, {});
   await page.waitForFunction(() => local.status);
   await page.evaluate(words => {
@@ -1541,14 +1570,26 @@ test('intro consent runs one clear photo through price and draft to a connected 
   await page.locator('.collection .shot').nth(2).waitFor({ timeout: 3000 });
   assert.equal(await page.evaluate(() => window.flow.exports.length), 0);
   await page.getByRole('button', { name: 'Brug billede 2 som hovedfoto' }).click();
-  await page.locator('#finish-photos').click();
-  await page.waitForFunction(() => ['result','error','confirm'].includes(screen), null, {timeout: 5000});
+  await page.waitForFunction(() => ['result','error','confirm'].includes(screen), null, {timeout: 8000});
   await page.waitForFunction(() => window.flow.exports.length === 1, null, {timeout: 3000});
   const result = await page.evaluate(() => [window.flow.scans, state.result.priceDkk > 0, window.flow.exports.length, window.flow.exports[0]?.title, screen]);
   assert.deepEqual(result, [1,true,1,'DBA','result']);
   assert.equal(await page.evaluate(() => publishData('dba').images.length), 3);
   await page.evaluate(() => render());
   assert.equal(await page.evaluate(() => flow.exports.length), 1);
+});
+
+test('LED starter kit uses the two labels and excludes unrelated lights and extensions', async t => {
+  const page = await session(t, { settings: { quickVision: true } });
+  const result = await page.evaluate(async () => {
+    account.request = async () => ({ available: true, labels: ['Twinkly'], entities: ['Twinkly Line Kit Adhesive Magnetic LED Light Strip'] });
+    const lines = [['LED STRIP', 'line', 'STARTERKIT', 'APP CONTROLLED'], ['Www.twinkly', '1.5 m/5 ft', 'Wi-Fi + Bluetooth®']]
+      .flatMap((rows, img) => rows.map(text => ({ img, text, conf: text === 'STARTERKIT' ? 0.68 : 0.8 })));
+    const id = await quickIdentification('fixture', { lines, fullSize: [true, true], imageCount: 2 }, true);
+    const match = Market.makeMatcher(id, 'en');
+    return [id.searchQuery, danishTitle(id), ...['Twinkly Line Starter Kit 1.5m', 'Twinkly Line Extension Kit', 'Twinkly Strings Starter Kit'].map(match)];
+  });
+  assert.deepEqual(result, ['Twinkly Line', 'Twinkly Line LED-strip 1,5 m startpakke', true, false, false]);
 });
 
 test('Vision waits for both label photos before pricing a product, never a generic box', async t => {

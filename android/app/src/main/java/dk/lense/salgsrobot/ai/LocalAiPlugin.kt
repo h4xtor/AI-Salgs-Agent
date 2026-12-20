@@ -483,6 +483,28 @@ class LocalAiPlugin : Plugin() {
     private var loginRequired = false
     private var backCallback: androidx.activity.OnBackPressedCallback? = null
 
+    @PluginMethod
+    fun traderaWindow(call: PluginCall) {
+        val path = if (call.getBoolean("listing") == true) "selling/new" else "login"
+        main.post {
+            try {
+                val tab = androidx.browser.customtabs.CustomTabsIntent.Builder().setShowTitle(true).build()
+                tab.intent.data = android.net.Uri.parse("https://www.tradera.com/$path")
+                val provider = androidx.browser.customtabs.CustomTabsClient.getPackageName(context, null)
+                    ?: return@post call.reject("Der mangler en browser til Google-login.")
+                tab.intent.setPackage(provider)
+                startActivityForResult(call, tab.intent, "traderaClosed")
+            } catch (_: Exception) {
+                call.reject("Kunne ikke åbne Tradera.")
+            }
+        }
+    }
+
+    @com.getcapacitor.annotation.ActivityCallback
+    private fun traderaClosed(call: PluginCall?, result: androidx.activity.result.ActivityResult) {
+        call?.resolve()
+    }
+
     @SuppressLint("SetJavaScriptEnabled")
     @PluginMethod
     fun openPublisher(call: PluginCall) {
@@ -598,8 +620,14 @@ class LocalAiPlugin : Plugin() {
             }
             val runFill = Runnable { if (canFill()) web.evaluateJavascript(script, null) }
             cancelFill = { main.removeCallbacks(runFill) }
+            fun unsupportedSignIn(uri: android.net.Uri): Boolean {
+                if (sellerHost != "www.tradera.com" || uri.host != "accounts.google.com") return false
+                origin.text = "Gå tilbage og vælg Google under Tradera."
+                return true
+            }
             web.webViewClient = object : WebViewClient() {
                 override fun shouldOverrideUrlLoading(view: WebView, request: WebResourceRequest): Boolean {
+                    if (request.isForMainFrame && unsupportedSignIn(request.url)) return true
                     val u = request.url.toString()
                     // En browser åbner MitID-appen ved dette link; et WebView gør det ikke selv. Sælgeren godkender i MitID og vender tilbage.
                     if (u.startsWith("https://") && request.url.host in setOf("appswitch.mitid.dk", "appswitch.mitid.nets.eu")) {
@@ -612,6 +640,11 @@ class LocalAiPlugin : Plugin() {
                 override fun onPageStarted(view: WebView, url: String, favicon: android.graphics.Bitmap?) {
                     if (publisherWeb !== web) return
                     main.removeCallbacks(runFill)
+                    if (unsupportedSignIn(android.net.Uri.parse(url))) {
+                        view.stopLoading()
+                        view.loadUrl("https://www.tradera.com/login")
+                        return
+                    }
                     failed = false
                     confirm.isEnabled = false
                     refill.isEnabled = false
@@ -635,6 +668,7 @@ class LocalAiPlugin : Plugin() {
                     origin.text = android.net.Uri.parse(finishedUrl).host.orEmpty() +
                         when {
                             failed -> " · Siden kunne ikke åbnes. Luk og prøv igen."
+                            sellerHost == "www.tradera.com" && loginRequired -> " · Log ind med e-mail og adgangskode"
                             blocked -> " · Fortsæt på siden"
                             setup -> " · Vælg Log ind på siden"
                             else -> ""

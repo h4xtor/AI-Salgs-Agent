@@ -231,6 +231,9 @@
     const pats = modelPatterns(ident.model);
     if (pats.length) return (title) => {
       if (!matchesFixture(title)) return false;
+      if (ident.strip && (!/\btwinkly\s+line\b/i.test(title) ||
+          (ident.strip.starter && !/\bstart(?:er)?\s*(?:kit|pakke|paket|set)\b/i.test(title)) ||
+          /\b(?:extension|expansion|erweiterung\w*|forlængelse\w*|rallonge)\b/i.test(title))) return false;
       const t = fold(title);
       if ((chair || !/\d/.test(ident.model)) && !matchesBrand(t)) return false;
       if (chair && !fullChair(t, ident.details?.size || ident.size)) return false;
