@@ -3470,8 +3470,100 @@ async function traderaByGoogle(ai, d, hasNext) {
   return { next: hasNext && window.confirm('Gå til næste markedsplads?') };
 }
 
+const TRADERA_SKICK = { 'Ny': ['oanvänt', 'ny'], 'Som ny': ['nyskick', 'mycket gott'], 'Brugt, god stand': ['gott skick'],
+  'Brugt, slidt': ['okej', 'begagnat', 'sliten'], 'Defekt eller til reservedele': ['defekt', 'reservdel'] };
+const guessSkick = (stand, values) => (TRADERA_SKICK[stand] || []).map(w => values.find(v => v.toLowerCase().startsWith(w))).find(Boolean) || '';
+const traderaRelay = () => window.__TRADERA_MOCK || (relayReady ? visionTest : null);
+
+function traderaDialog(id, ...kids) {
+  const dialog = h('dialog', { class: 'quick-question', id, 'aria-labelledby': id + '-title' }, h('div', { class: 'stack' }, ...kids));
+  document.body.append(dialog);
+  dialog.showModal();
+  return dialog;
+}
+
+function askTradera(call, d, categories) {
+  return new Promise(resolve => {
+    let skick = { id: null, values: [], required: false };
+    const cond = h('select', { id: 'tradera-condition', 'aria-label': 'Skick på Tradera', disabled: true, onchange: () => { go.disabled = !cond.value; } });
+    const go = h('button', { class: 'btn go', id: 'tradera-prepare', disabled: true, onclick: () => dialog.close('go') }, 'Klargør hos Tradera');
+    const loadSkick = async () => {
+      go.disabled = cond.disabled = true;
+      try { skick = await call('conditions', { categoryId: Number(cat.value) }); }
+      catch { skick = { id: null, values: [], required: false }; }
+      const guess = guessSkick(d.condition, skick.values);
+      cond.replaceChildren(h('option', { value: '', disabled: true, selected: !guess }, skick.values.length ? 'Vælg skick' : 'Ingen skick i kategorien'),
+        ...skick.values.map(v => h('option', { value: v, selected: v === guess }, v)));
+      cond.disabled = !skick.values.length;
+      go.disabled = skick.required && !cond.value;
+    };
+    const cat = h('select', { id: 'tradera-category', 'aria-label': 'Kategori på Tradera', onchange: loadSkick },
+      categories.map((c, i) => h('option', { value: String(c.id), selected: i === 0 }, c.path)));
+    const dialog = traderaDialog('tradera-dialog',
+      h('strong', { id: 'tradera-dialog-title' }, 'Kategori og skick på Tradera'),
+      h('p', { class: 'hint' }, `${d.title} · ${d.priceSek} SEK, fast pris i 30 dage.`), cat, cond, go,
+      h('button', { class: 'btn quiet', onclick: () => dialog.close('') }, 'Annullér'));
+    dialog.addEventListener('close', () => {
+      dialog.remove();
+      resolve(dialog.returnValue === 'go'
+        ? { categoryId: Number(cat.value), condition: skick.id && cond.value ? { id: skick.id, value: cond.value } : undefined } : null);
+    }, { once: true });
+    loadSkick();
+  });
+}
+
+// Only the seller's tap on this button publishes. The app never does it by itself.
+function confirmTraderaPublish(d, images) {
+  return new Promise(resolve => {
+    const dialog = traderaDialog('tradera-ready',
+      h('strong', { id: 'tradera-ready-title' }, 'Annoncen er klar hos Tradera'),
+      h('p', {}, `${d.title} · ${d.priceSek} SEK · ${images} billeder · fast pris i 30 dage`),
+      h('p', { class: 'hint' }, 'Den er ikke udgivet endnu. Tradera viser den først, når du trykker Udgiv.'),
+      h('button', { class: 'btn go', id: 'tradera-publish', onclick: () => dialog.close('publish') }, 'Udgiv på Tradera'),
+      h('button', { class: 'btn quiet', id: 'tradera-later', onclick: () => dialog.close('') }, 'Ikke nu'));
+    dialog.addEventListener('close', () => { dialog.remove(); resolve(dialog.returnValue === 'publish'); }, { once: true });
+  });
+}
+
+// Tradera's own API. Returns null when the relay is not running, so the browser route is used instead.
+async function traderaByApi(relay, d, hasNext) {
+  const call = (path, data = {}) => relay.tradera({ path, data });
+  let connected;
+  try { connected = (await call('status')).connected; } catch { return null; }
+  try {
+    if (!connected) {
+      const { url } = await call('start');
+      window.alert('Tradera åbner i browseren. Log ind med Google, og godkend at Salgsassistent må oprette annoncer for dig. Tryk på X, når der står "Tradera er forbundet".');
+      await localAi().traderaWindow({ url });
+      if (!(await call('status')).connected) { toast('Tradera blev ikke forbundet. Prøv igen.'); return { next: false }; }
+    }
+    const images = d.images.filter(s => s.startsWith('data:image/jpeg;base64,')).slice(0, 10).map(s => s.slice(23));
+    const { categories } = await call('categories', { query: d.title });
+    if (!images.length || !categories.length) {
+      toast(images.length ? 'Tradera fandt ingen kategori. Ret titlen og prøv igen.' : 'Billederne kunne ikke sendes til Tradera.');
+      return { next: false };
+    }
+    const choice = await askTradera(call, d, categories);
+    if (!choice) return { next: false };
+    toast('Sender annoncen til Tradera …');
+    const ready = await call('prepare', { title: d.title, description: d.description, priceSek: d.priceSek, ...choice, images });
+    if (await confirmTraderaPublish(d, ready.images)) {
+      await call('publish', { requestId: ready.requestId });
+      toast('Annoncen er sendt til Tradera.');
+    } else toast('Annoncen blev ikke udgivet.');
+  } catch (e) {
+    toast(e?.code === 'login' ? 'Log ind på Tradera igen.' : (e?.message || 'Tradera svarede ikke. Prøv igen.'));
+    return { next: false };
+  }
+  return { next: hasNext && window.confirm('Gå til næste markedsplads?') };
+}
+
 async function openPublisher(pf, site, d, hasNext) {
   const ai = localAi();
+  if (pf === 'tradera' && traderaRelay() && ai?.traderaWindow) {
+    const viaApi = await traderaByApi(traderaRelay(), d, hasNext);
+    if (viaApi) return viaApi;
+  }
   if (pf === 'tradera' && ai?.traderaWindow && LS.get('sr.market.tradera.google', false)) return traderaByGoogle(ai, d, hasNext);
   if (!ai || !ai.openPublisher) {
     try { await navigator.clipboard.writeText(`${d.title}\n\n${d.description}`); } catch (e) { /* ignorer */ }

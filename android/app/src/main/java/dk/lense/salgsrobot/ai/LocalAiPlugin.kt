@@ -487,10 +487,13 @@ class LocalAiPlugin : Plugin() {
     @PluginMethod
     fun traderaWindow(call: PluginCall) {
         val path = if (call.getBoolean("listing") == true) "selling/new" else "login"
+        // Tradera's own API login (token-login) may be opened too. Nothing else.
+        val target = call.getString("url")?.takeIf { it.startsWith("https://api.tradera.com/token-login?") }
+            ?: "https://www.tradera.com/$path"
         main.post {
             try {
                 val tab = androidx.browser.customtabs.CustomTabsIntent.Builder().setShowTitle(true).build()
-                tab.intent.data = android.net.Uri.parse("https://www.tradera.com/$path")
+                tab.intent.data = android.net.Uri.parse(target)
                 val provider = androidx.browser.customtabs.CustomTabsClient.getPackageName(context, null)
                     ?: return@post call.reject("Der mangler en browser til Google-login.")
                 tab.intent.setPackage(provider)
