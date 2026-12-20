@@ -119,3 +119,23 @@ test('provider wire requests use bounded searches, refresh a rejected token and 
   assert.equal(JSON.parse(calls.at(-1)[1].body).contents[0].parts[0].inlineData.data, jpeg.toString('base64'));
   await assert.rejects(api.moderate([jpeg, jpeg]), /invalid moderation/);
 });
+
+test('web labels fail closed without credentials or quota and send a single image', async () => {
+  let calls = 0;
+  const fetcher = async (url, opts) => {
+    calls++;
+    assert.equal(new URL(url).hostname, 'vision.googleapis.com');
+    const { requests } = JSON.parse(opts.body);
+    assert.equal(requests.length, 1);
+    assert.deepEqual(requests[0].features.map(f => f.type), ['WEB_DETECTION']);
+    return Response.json({ responses: [{ webDetection: { bestGuessLabels: [{ label: 'bicycle' }] } }] });
+  };
+  const image = Buffer.from('fixture');
+  for (const options of [{}, { googleVisionKey: 'fixture', reserveWeb: async () => false }]) {
+    assert.equal((await createListingProviders({ fetcher, ...options }).webLabels(image)).available, false);
+  }
+  assert.equal(calls, 0);
+  const api = createListingProviders({ fetcher, googleVisionKey: 'fixture', reserveWeb: async () => true });
+  assert.deepEqual(await api.webLabels(image), { labels: ['bicycle'], available: true });
+  assert.equal(calls, 1);
+});

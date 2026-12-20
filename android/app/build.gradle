@@ -47,17 +47,23 @@ android {
     packagingOptions {
         jniLibs { useLegacyPackaging = true }
     }
+    def relay = providers.gradleProperty('salgsVisionRelay').getOrElse('')
+    if (relay && !(relay ==~ /https:\/\/aisalg-vision-test\.[a-z0-9-]+\.workers\.dev/)) {
+        throw new GradleException('Invalid test relay')
+    }
     flavorDimensions "audience"
     productFlavors {
         prod {
             dimension "audience"
             applicationId "dk.lense.salgsrobot"
+            buildConfigField 'String', 'VISION_RELAY', '""'
             manifestPlaceholders = [appLabel: "@string/app_name", activityLabel: "@string/title_activity_main"]
             buildConfigField 'String', 'SALGS_API_ORIGIN', "\"${prodApiOrigin}\""
         }
         preview {
             dimension "audience"
             applicationId "dk.lense.salgsrobot.preview"
+            buildConfigField 'String', 'VISION_RELAY', "\"$relay\""
             versionNameSuffix "-test"
             manifestPlaceholders = [appLabel: "aisalg test", activityLabel: "aisalg test"]
             buildConfigField 'String', 'SALGS_API_ORIGIN', "\"${testApiOrigin}\""
@@ -85,6 +91,7 @@ repositories {
 }
 
 dependencies {
+    implementation 'androidx.browser:browser:1.3.0'
     implementation fileTree(include: ['*.jar'], dir: 'libs')
     implementation "androidx.appcompat:appcompat:$androidxAppCompatVersion"
     implementation "androidx.coordinatorlayout:coordinatorlayout:$androidxCoordinatorLayoutVersion"
@@ -94,6 +101,7 @@ dependencies {
     implementation "com.google.ai.edge.litertlm:litertlm-android:0.19.1"
     implementation "org.jetbrains.kotlinx:kotlinx-coroutines-android:1.11.0"
     // Tekstlæser (OCR) der kører offline på telefonen, model indbygget i appen
+    implementation "com.google.mlkit:image-labeling:17.0.9"
     implementation "com.google.mlkit:text-recognition:16.0.1"
     // Self-update: API stub everywhere, full SDK (download + install) ONLY in the Test app.
     implementation "com.google.firebase:firebase-appdistribution-api:16.0.0-beta19"

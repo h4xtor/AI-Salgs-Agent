@@ -7,6 +7,7 @@
   'use strict';
 
   const SITES = {
+    facebook: { name: 'Facebook Marketplace', login: 'https://www.facebook.com/marketplace/', start: 'https://www.facebook.com/marketplace/create/item', lang: 'da' },
     dba: { name: 'DBA', login: 'https://www.dba.dk/auth/login?redirectUrl=https%3A%2F%2Fwww.dba.dk%2F', start: 'https://www.dba.dk/create-item/start', lang: 'da' },
     gul: { name: 'GulogGratis', login: 'https://www.guloggratis.dk/', start: 'https://www.guloggratis.dk/annonce/opret', lang: 'da' },
     ebay: { name: 'eBay', login: 'https://www.ebay.com/mys/home', start: 'https://www.ebay.com/sl/prelist/suggest', lang: 'en' },
@@ -15,6 +16,7 @@
 
   // Hele denne funktion sendes som tekst ind i salgssiden og køres dér.
   function SA_FILL(site, d) {
+    if (site === 'facebook' && !['https://www.facebook.com', 'https://m.facebook.com'].includes(location.origin)) return;
     if (window.__saRunning) return;
     window.__saRunning = true;
     const S = window.__saState = window.__saState || { done: {}, log: [] };
@@ -44,13 +46,13 @@
       el.dispatchEvent(new FocusEvent('blur', { bubbles: true, composed: true }));
       return el.isConnected && el.value === String(v);
     }
-    async function upload(input, dataUrls) {
+    async function upload(input, dataUrls, offset = 0) {
       if (!input?.matches('input[type=file]') || !dataUrls?.length || input.disabled) return false;
       const dt = new DataTransfer();
       dataUrls.forEach((u, i) => {
         const bin = atob(u.split(',')[1]); const arr = new Uint8Array(bin.length);
         for (let k = 0; k < bin.length; k++) arr[k] = bin.charCodeAt(k);
-        dt.items.add(new File([arr], `vare-${i + 1}.jpg`, { type: 'image/jpeg' }));
+        dt.items.add(new File([arr], `vare-${offset + i + 1}.jpg`, { type: 'image/jpeg' }));
       });
       input.files = dt.files;
       input.dispatchEvent(new Event('input', { bubbles: true }));
@@ -62,9 +64,12 @@
         !input.closest('nav,header,footer,[role=dialog],dialog') &&
         (!input.accept || /image\/|\.jpe?g/i.test(input.accept)) &&
         !/document|receipt|proof|kvittering|bilag|avatar|profile/i.test([input.name, input.id, input.getAttribute('aria-label')].join(' ')));
+      if (site === 'facebook' && ![...document.querySelectorAll('input,textarea')].some(el =>
+        visible(el) && names(el).some(name => /^(?:titel|title|listing title|hvad sælger du\?|what are you selling\?|beskrivelse|description)$/.test(name)))) return null;
       return inputs.length === 1 ? inputs[0] : null;
     }
     async function addPhotos(input) {
+      if (mobileFacebook()) return;
       if (S.manualRetry && S.photosSent && !input?.files?.length && !photoCount() &&
           !deepAll(previewSelector).some(img => img.complete === false) && !document.querySelector('[aria-busy=true],progress') &&
           window.confirm('Siden viser ingen fotos endnu. Har du tjekket, at overførslen er stoppet, og vil du sende billederne igen?')) {
@@ -102,6 +107,7 @@
       [...document.querySelectorAll('dialog[open],[role=dialog],[aria-modal=true]')].some(el => visible(el) &&
         /samtykke|cookie|log ind|logga in|sign in|captcha|privatliv|mitid|verify yourself|betal/i.test(el.innerText));
     const pageForListing = () => ({
+      facebook: /^\/marketplace\/(?:create|selling)\/item\/?$/,
       dba: /^\/recommerce\/(?:create|delivery)(?:\/|$)/, gul: /^\/annonce\/opret(?:\/|$)/,
       tradera: /^\/selling\/(?:new|draft)(?:\/|$)/, ebay: /^\/(?:sl|lstng|sell)\//,
     })[site]?.test(location.pathname) && !/\/(?:checkout|payment|auth|login|challenge|captcha|success|confirmation)(\/|$)/i.test(location.pathname);
@@ -109,7 +115,12 @@
     // Markedspladsens egne labels, også inde i Web Components.
     function names(el) {
       const host = el.getRootNode()?.host;
-      return [el.name, el.id, el.getAttribute('aria-label'), el.labels?.[0]?.childNodes[0]?.textContent,
+      const fbLabel = site === 'facebook' && ((el.hasAttribute('aria-labelledby') && document.getElementById(el.getAttribute('aria-labelledby'))?.textContent) ||
+        el.closest('label')?.querySelector('span')?.textContent);
+      const mobileLabel = site === 'facebook' && ({
+        'hvad sælger du?': 'title', 'what are you selling?': 'title', 'pris (kr.)': 'price', 'price (dkk)': 'price', 'price (kr.)': 'price',
+      })[norm(el.getAttribute('aria-label'))];
+      return [mobileLabel, fbLabel, el.name, el.id, el.getAttribute('aria-label'), el.labels?.[0]?.childNodes[0]?.textContent,
         el.placeholder, host?.getAttribute('label'), host?.getAttribute('aria-label'), host?.getAttribute('name'), el.closest('fieldset')?.querySelector('legend')?.textContent]
         .filter(Boolean).map(s => norm(s.replace(/([a-z])([A-Z])/g, '$1 $2')));
     }
@@ -205,6 +216,10 @@
     const previewSelector = '[data-testid="image-preview"] img,[data-testid="photo-preview"] img,.image-preview img,.photo-preview img,[data-uploaded="true"] img,button[aria-label^="Rediger billede"] img,' +
       '[aria-roledescription=sortable][style*="https:"]'; // GulogGratis viser fotos som baggrund
     function photoCount() {
+      if (mobileFacebook()) {
+        const photos = [...mobileFacebook().querySelectorAll('img')].filter(el => visible(el) && el.complete && el.naturalWidth > 0 && el.width > 48);
+        return new Set(photos.map(el => el.currentSrc || el.src)).size;
+      }
       const previews = deepAll(previewSelector);
       return previews.filter(el => visible(el) && (el.tagName !== 'IMG' || (el.complete && el.naturalWidth > 0))).length;
     }
@@ -268,7 +283,7 @@
       }
     }
     function priceMatchesCurrency(el) {
-      const expected = { ebay: 'USD', tradera: 'SEK', dba: 'DKK', gul: 'DKK' }[site];
+      const expected = { ebay: 'USD', tradera: 'SEK', dba: 'DKK', gul: 'DKK', facebook: 'DKK' }[site];
       const text = [el.dataset.currency, el.getAttribute('aria-label'), el.labels?.[0]?.innerText,
         el.parentElement?.tagName !== 'BODY' ? el.parentElement?.innerText : ''].join(' ');
       const currencies = text.toUpperCase().match(/\b(?:DKK|SEK|GBP|NOK|USD|EUR|AUD|CAD)\b|€|£/g) || [];
@@ -345,17 +360,20 @@
     async function dbaPackage() {
       const kg = Number(d.weightKg) || 0;
       const pickup = 'Jeg kan ikke sende varen';
-      const sides = [...(d.sizeCm || [])].map(cm => cm + 2).sort((a, b) => b - a); // plads til indpakning
+      const packed = d.packedSizeCm?.length === 3 && d.packedSizeCm.every(cm => Number.isFinite(cm) && cm > 0);
+      const sides = (packed ? [...d.packedSizeCm] : (d.sizeCm || []).map(cm => cm + 2)).sort((a, b) => b - a);
       const size = [['Ekstra lille', 3, 45, 30, 15], ['Lille', 5, 50, 40, 20], ['Mellem', 10, 50, 40, 20], ['Stor', 15, 80, 50, 30], ['Ekstra stor', 20, 100, 50, 40]]
         .find(([, max, ...box]) => kg <= max && sides.every((cm, i) => cm <= box[i]));
       // Et møbel uden mål passer sjældent i DBA's største pakke (100 x 50 x 40 cm).
-      const wanted = !kg ? '' : d.itemType === 'furniture' && d.weightEstimated && !sides.length ? pickup : size?.[0] || pickup;
+      const wanted = !kg ? '' : packed ? size?.[0] || '' : d.itemType === 'furniture' && d.weightEstimated && !sides.length ? pickup : size?.[0] || pickup;
       const title = r => document.getElementById(r.getAttribute('aria-labelledby'))?.innerText || r.closest('w-card')?.querySelector('h3')?.innerText;
       const radios = await waitFor(() => { const all = [...document.querySelectorAll('w-radio[name=package-size]')]; return all.length ? all : null; });
       const chosen = r => r.checked || r.hasAttribute('checked') || !!r.shadowRoot?.querySelector('input')?.checked;
       const pick = (radios || []).find(chosen) || (wanted && (radios || []).find(r => norm(title(r)) === norm(wanted)));
       if (pick && !chosen(pick) && canEdit()) { (pick.shadowRoot?.querySelector('input') || pick).click(); await sleep(500); }
-      if (pick && chosen(pick)) mark('ship', !d.weightEstimated, 'Pakke · ' + title(pick).trim() + (d.weightEstimated ? ' (skøn, tjek størrelsen)' : ''));
+      const estimate = packed ? ' · ' + sides.join(' × ') + ' cm, ' + kg.toLocaleString('da-DK') + ' kg (skøn, tjek størrelsen)' :
+        d.weightEstimated ? ' (skøn, tjek størrelsen)' : '';
+      if (pick && chosen(pick)) mark('ship', !estimate, 'Pakke · ' + title(pick).trim() + estimate);
       else mark('ship', false, 'Vælg pakkestørrelse');
       banner('Tryk selv på Fortsæt. Dér siger du ja til DBA’s vilkår for Fiks færdig. Vælg bagefter den gratis annonce.');
     }
@@ -657,7 +675,119 @@
         }
       }, 500);
     }
-    const run = { dba, gul, ebay, tradera }[site];
+    // The mobile composer opens a separate image editor for each photo.
+    const mobileTitle = 'input[aria-label="Hvad sælger du?"],input[aria-label="What are you selling?"]';
+    const english = () => !!document.querySelector('input[aria-label="What are you selling?"]');
+    function mobileFacebook() {
+      if (site !== 'facebook' || !/^\/marketplace\/selling\/item\/?$/.test(location.pathname)) return null;
+      return document.querySelector(mobileTitle)?.closest('div[data-type=container]');
+    }
+    function mobileAction(label, parent = document) {
+      const matches = [...parent.querySelectorAll('span')].filter(el => el.getClientRects().length && el.textContent.trim() === label)
+        .map(el => el.closest('[data-action-id]')).filter(el => visible(el) && !el.closest('a,button[type=submit]') &&
+          el.innerText.replace(/[^\p{L}\d ]/gu, '').trim() === label.replace(/[^\p{L}\d ]/gu, '').trim());
+      return matches.length === 1 ? matches[0] : null;
+    }
+    function mobileChoice(label) {
+      const row = [...(mobileFacebook()?.children || [])].find(el => el.innerText.trim() === label);
+      return row?.nextElementSibling;
+    }
+    async function chooseMobile(label, value, key) {
+      if (!value || !canEdit()) return;
+      const row = mobileChoice(label);
+      if (!row) return;
+      const open = mobileAction(english() ? 'Select' : 'Vælg', row);
+      if (open) {
+        open.click();
+        const option = await waitFor(() => {
+          if (protectedPage()) return null;
+          if (key === 'cat' && !/Skift kategori|Change category/i.test(document.body.innerText)) return null;
+          if (key === 'cond' && !mobileFacebook()) return null;
+          return mobileAction(value);
+        }, 3500);
+        if (!option) { mark(key, false, 'Vælg ' + label.toLowerCase()); return; }
+        option.click();
+      }
+      const ok = await waitFor(() => canEdit() && mobileChoice(label)?.innerText.split('\n')[0].trim() === value, 3500);
+      mark(key, !!ok, ok ? label + ' · ' + value : 'Tjek ' + label.toLowerCase());
+    }
+    async function mobilePhotos() {
+      if (!d.images?.length || S.photosSent || photoCount() || !canEdit()) return;
+      S.photosSent = true;
+      const en = english();
+      for (let i = 0; i < d.images.length; i++) {
+        const form = mobileFacebook();
+        if (!form || !canEdit() || photoCount() !== i || form.querySelector(mobileTitle)?.value !== d.title) break;
+        const add = mobileAction(en ? 'Add photos' : 'Tilføj billeder', form);
+        const picker = imageField();
+        if (!add || !picker) break;
+        add.click();
+        const choose = await waitFor(() => canEdit() && mobileAction(en ? 'Upload photo' : 'Overfør billede'), 2500);
+        if (!choose) break;
+        choose.click();
+        const file = await waitFor(() => {
+          // Facebook hides the composer while the photo chooser is open.
+          return canEdit() && picker.isConnected && picker.accept === 'image/*' && !picker.files.length && picker;
+        }, 2800);
+        if (!file || !canEdit() || !mobileFacebook()) break;
+        await upload(file, [d.images[i]], i);
+        const save = await waitFor(() => {
+          if (location.pathname !== '/' || protectedPage() || document.images.length !== 1 ||
+              !document.images[0].naturalWidth || !file.isConnected || file.files.length !== 1 ||
+              /offentliggør|udgiv|publish/i.test(document.body.innerText)) return null;
+          const buttons = [...document.querySelectorAll('[role=button]')].filter(el =>
+            visible(el) && el.innerText.trim() === (en ? 'Save' : 'Gem') && !el.closest('form,a,button[type=submit]'));
+          return buttons.length === 1 ? buttons[0] : null;
+        }, 6000);
+        if (!save) break;
+        save.click();
+        if (!await waitFor(() => canEdit() && photoCount() === i + 1, 10000)) break;
+      }
+    }
+    async function facebook() {
+      if (!canEdit()) return;
+      const input = await waitFor(() => canEdit() && imageField(), 3500);
+      if (!canEdit()) return;
+      if (mobileFacebook()) {
+        refillText();
+        const en = english();
+        const phone = /^(mobiltelefon|smartphone)$/i.test(d.productType);
+        const category = d.itemType !== 'electronics' ? '' : phone ? (en ? 'Mobile phones' : 'Mobiltelefoner') :
+          (en ? 'Electronics & computers' : 'Elektronik og computere');
+        const condition = (en ? { 'Brugt, god stand': 'Used - Good', 'Som ny': 'Used - Like New', 'Ny': 'New', 'Brugt, slidt': 'Used - Fair' } :
+          { 'Brugt, god stand': 'Brugt – god', 'Som ny': 'Brugt – som ny', 'Ny': 'Ny', 'Brugt, slidt': 'Brugt – nogenlunde' })[d.condition];
+        await chooseMobile(en ? 'Category' : 'Kategori', category, 'cat');
+        await chooseMobile(en ? 'Condition' : 'Stand', condition, 'cond');
+        if (!canEdit() || !mobileFacebook()) return;
+        completeDetails();
+        refillText();
+        await mobilePhotos();
+        return;
+      }
+      if (input) await addPhotos(input);
+      refillText();
+      completeDetails();
+      const groups = {
+        electronics: ['Elektronik', 'Electronics'], clothing: ['Tøj og tilbehør', 'Clothing & accessories'],
+        furniture: ['Møbler', 'Furniture'], kitchen: ['Køkkenudstyr', 'Kitchenware'],
+      };
+      for (const [key, labels, choices] of [
+        ['cat', ['Kategori', 'Category'], [d.productType, ...(groups[d.itemType] || [])]],
+        ['cond', ['Stand', 'Condition'], conditionLabels[d.condition] || []],
+      ]) {
+        if (S.done[key] || !canEdit() || !choices.some(Boolean)) continue;
+        const control = selectChoice([...document.querySelectorAll('[role=combobox][aria-expanded=false]')]
+          .filter(el => visible(el) && !edited(el) && !el.closest('nav,header,[role=search]') && !el.value), labels, el => el.innerText);
+        if (!control) continue;
+        control.click();
+        const option = await waitFor(() => selectChoice([...document.querySelectorAll('[role=listbox] [role=option]')].filter(visible), choices), 1100);
+        if (!canEdit() || !option || control.getAttribute('aria-expanded') !== 'true') break;
+        const value = labelOf(option);
+        option.click();
+        mark(key, !!(await waitFor(() => visible(control) && norm(control.innerText).includes(norm(value)), 800)), labels[0]);
+      }
+    }
+    const run = { dba, gul, ebay, tradera, facebook }[site];
     if (protectedPage()) {
       window.__saRunning = false;
       resumeAfterDialog();

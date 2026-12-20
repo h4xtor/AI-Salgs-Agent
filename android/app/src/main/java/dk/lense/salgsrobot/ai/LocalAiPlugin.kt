@@ -102,11 +102,68 @@ class LocalAiPlugin : Plugin() {
     }
 
     // ---------------- download ----------------
+    private fun fetchModelPart(url: String, part: File, expected: Long) {
+        var current = URL(url)
+        var conn: HttpURLConnection
+        var redirects = 0
+        while (true) {
+            conn = current.openConnection() as HttpURLConnection
+            conn.instanceFollowRedirects = false
+            conn.connectTimeout = 20_000
+            conn.readTimeout = 60_000
+            val have = if (part.exists()) part.length() else 0L
+            if (have > 0) conn.setRequestProperty("Range", "bytes=$have-")
+            val code = conn.responseCode
+            if (code in 300..399) {
+                val loc = conn.getHeaderField("Location") ?: throw IllegalStateException("Download blev omdirigeret uden adresse")
+                current = URL(current, loc)
+                conn.disconnect()
+                if (current.protocol != "https") throw IllegalStateException("Usikker omdirigering af model")
+                if (++redirects > 8) throw IllegalStateException("For mange omdirigeringer")
+                continue
+            }
+            if (code == 429) throw IllegalStateException("Hugging Face har travlt. Vent et par minutter og tryk Hent igen.")
+            if (code != 200 && code != 206) throw IllegalStateException("Download fejlede (kode $code)")
+            break
+        }
+        val resume = conn.responseCode == 206
+        val start = if (resume) part.length() else 0L
+        if (resume && conn.getHeaderField("Content-Range")?.startsWith("bytes $start-") != true) {
+            conn.disconnect()
+            throw IllegalStateException("Serveren kunne ikke fortsætte fra den gemte position.")
+        }
+        val total = expected
+        RandomAccessFile(part, "rw").use { out ->
+            out.setLength(start)
+            out.seek(start)
+            conn.inputStream.use { input ->
+                val buf = ByteArray(1 shl 16)
+                var done = start
+                var lastTick = 0L
+                while (true) {
+                    if (cancelDownload.get()) throw InterruptedException("Stoppet")
+                    val n = input.read(buf)
+                    if (n < 0) break
+                    if (done + n > expected) throw IllegalStateException("Modellen er større end forventet")
+                    out.write(buf, 0, n)
+                    done += n
+                    val now = System.currentTimeMillis()
+                    if (now - lastTick > 400) {
+                        lastTick = now
+                        notifyListeners("downloadProgress", JSObject().apply { put("bytes", done); put("total", total) })
+                    }
+                }
+            }
+        }
+    }
+
     @PluginMethod
     fun download(call: PluginCall) {
         val name = safeName(call) ?: return call.reject("Ugyldigt filnavn")
         val url = call.getString("url") ?: return call.reject("Mangler adresse")
         if (!url.startsWith("https://huggingface.co/")) return call.reject("Modellen må kun hentes fra Hugging Face")
+        val hash = call.getString("sha256")?.takeIf { it.matches(Regex("[a-f0-9]{64}")) }
+            ?: return call.reject("Mangler kontrolsum")
         val expected = call.getLong("expectedBytes") ?: 0L
         val target = modelFile(name)
         val part = File(target.path + ".part")
@@ -122,59 +179,27 @@ class LocalAiPlugin : Plugin() {
                 if (expected <= 0L || expected > 7_000_000_000L - otherBytes) {
                     throw IllegalStateException("Modellerne må tilsammen højst fylde 7 GB. Fjern en ubrugt model først.")
                 }
+                if (part.length() > expected && !part.delete()) throw IllegalStateException("Kunne ikke nulstille en ugyldig download")
                 val need = expected - (if (part.exists()) part.length() else 0L)
-                if (expected > 0 && stat.availableBytes < need + 300_000_000L) {
+                if (need > 0 && stat.availableBytes < need + 300_000_000L) {
                     throw IllegalStateException("Der er ikke plads nok på telefonen. Frigør ca. ${(need / 1_000_000_000.0).let { "%.1f".format(it) }} GB og prøv igen.")
                 }
-                var current = URL(url)
-                var conn: HttpURLConnection
-                var redirects = 0
-                while (true) {
-                    conn = current.openConnection() as HttpURLConnection
-                    conn.instanceFollowRedirects = false
-                    conn.connectTimeout = 20_000
-                    conn.readTimeout = 60_000
-                    val have = if (part.exists()) part.length() else 0L
-                    if (have > 0) conn.setRequestProperty("Range", "bytes=$have-")
-                    val code = conn.responseCode
-                    if (code in 300..399) {
-                        val loc = conn.getHeaderField("Location") ?: throw IllegalStateException("Download blev omdirigeret uden adresse")
-                        current = URL(current, loc)
-                        conn.disconnect()
-                        if (current.protocol != "https") throw IllegalStateException("Usikker omdirigering af model")
-                        if (++redirects > 8) throw IllegalStateException("For mange omdirigeringer")
-                        continue
-                    }
-                    if (code == 429) throw IllegalStateException("Hugging Face har travlt. Vent et par minutter og tryk Hent igen.")
-                    if (code != 200 && code != 206) throw IllegalStateException("Download fejlede (kode $code)")
-                    break
-                }
-                val resume = conn.responseCode == 206
-                val start = if (resume) part.length() else 0L
-                val total = if (expected > 0) expected else start + conn.contentLengthLong
-                RandomAccessFile(part, "rw").use { out ->
-                    out.setLength(start)
-                    out.seek(start)
-                    conn.inputStream.use { input ->
-                        val buf = ByteArray(1 shl 16)
-                        var done = start
-                        var lastTick = 0L
-                        while (true) {
-                            if (cancelDownload.get()) throw InterruptedException("Stoppet")
-                            val n = input.read(buf)
-                            if (n < 0) break
-                            if (done + n > expected) throw IllegalStateException("Modellen er større end forventet")
-                            out.write(buf, 0, n)
-                            done += n
-                            val now = System.currentTimeMillis()
-                            if (now - lastTick > 400) {
-                                lastTick = now
-                                notifyListeners("downloadProgress", JSObject().apply { put("bytes", done); put("total", total) })
-                            }
-                        }
-                    }
-                }
+                if (part.length() < expected) fetchModelPart(url, part, expected)
                 if (expected > 0 && part.length() != expected) throw IllegalStateException("Filen blev ikke hentet helt (${part.length()} af $expected bytes). Tryk Hent igen for at fortsætte.")
+                val digest = java.security.MessageDigest.getInstance("SHA-256")
+                part.inputStream().use { input ->
+                    val buffer = ByteArray(1 shl 20)
+                    while (true) {
+                        if (cancelDownload.get()) throw InterruptedException()
+                        val n = input.read(buffer)
+                        if (n < 0) break
+                        digest.update(buffer, 0, n)
+                    }
+                }
+                if (digest.digest().joinToString("") { "%02x".format(it) } != hash) {
+                    part.delete()
+                    throw IllegalStateException("Kontrollen af modellen fejlede. Hent modellen igen.")
+                }
                 if (!part.renameTo(target)) throw IllegalStateException("Kunne ikke gemme modellen")
                 notifyListeners("downloadProgress", JSObject().apply { put("bytes", target.length()); put("total", target.length()) })
                 call.resolve(JSObject().apply { put("bytes", target.length()) })
@@ -291,6 +316,35 @@ class LocalAiPlugin : Plugin() {
     private val ocrThread = Executors.newSingleThreadExecutor()
     private val recognizer by lazy {
         com.google.mlkit.vision.text.TextRecognition.getClient(com.google.mlkit.vision.text.latin.TextRecognizerOptions.DEFAULT_OPTIONS)
+    }
+
+    @PluginMethod
+    fun labelPhoto(call: PluginCall) {
+        val image = call.getString("image") ?: return call.reject("Mangler billede")
+        if (image.length > 2000000) return call.reject("For stort billede")
+        ocrThread.execute {
+            try {
+                val b = Base64.decode(image.substringAfter(","), Base64.DEFAULT)
+                val bounds = android.graphics.BitmapFactory.Options().apply { inJustDecodeBounds = true }
+                android.graphics.BitmapFactory.decodeByteArray(b, 0, b.size, bounds)
+                require(bounds.outWidth in 1..1280 && bounds.outHeight in 1..1280)
+                val bmp = android.graphics.BitmapFactory.decodeByteArray(b, 0, b.size) ?: error("Ugyldigt billede")
+                val labeler = com.google.mlkit.vision.label.ImageLabeling.getClient(
+                    com.google.mlkit.vision.label.defaults.ImageLabelerOptions.DEFAULT_OPTIONS)
+                try {
+                    val results = com.google.android.gms.tasks.Tasks.await(
+                        labeler.process(com.google.mlkit.vision.common.InputImage.fromBitmap(bmp, 0)),
+                        15, java.util.concurrent.TimeUnit.SECONDS)
+                    val labels = JSONArray()
+                    for (result in results) if (result.confidence >= 0.75f) labels.put(result.text)
+                    call.resolve(JSObject().apply { put("labels", labels) })
+                } finally {
+                    labeler.close()
+                }
+            } catch (e: Exception) {
+                call.reject("Kunne ikke genkende varen lokalt")
+            }
+        }
     }
 
     @PluginMethod
@@ -429,6 +483,28 @@ class LocalAiPlugin : Plugin() {
     private var loginRequired = false
     private var backCallback: androidx.activity.OnBackPressedCallback? = null
 
+    @PluginMethod
+    fun traderaWindow(call: PluginCall) {
+        val path = if (call.getBoolean("listing") == true) "selling/new" else "login"
+        main.post {
+            try {
+                val tab = androidx.browser.customtabs.CustomTabsIntent.Builder().setShowTitle(true).build()
+                tab.intent.data = android.net.Uri.parse("https://www.tradera.com/$path")
+                val provider = androidx.browser.customtabs.CustomTabsClient.getPackageName(context, null)
+                    ?: return@post call.reject("Der mangler en browser til Google-login.")
+                tab.intent.setPackage(provider)
+                startActivityForResult(call, tab.intent, "traderaClosed")
+            } catch (_: Exception) {
+                call.reject("Kunne ikke åbne Tradera.")
+            }
+        }
+    }
+
+    @com.getcapacitor.annotation.ActivityCallback
+    private fun traderaClosed(call: PluginCall?, result: androidx.activity.result.ActivityResult) {
+        call?.resolve()
+    }
+
     @SuppressLint("SetJavaScriptEnabled")
     @PluginMethod
     fun openPublisher(call: PluginCall) {
@@ -439,12 +515,13 @@ class LocalAiPlugin : Plugin() {
         val title = call.getString("title") ?: "Salgsside"
         val account = call.getString("account")?.takeIf { it.matches(Regex("a:[a-f0-9]{64}")) }
             ?: return call.reject("Log ind i appen først")
-        val allowed = listOf("https://www.ebay.com/", "https://www.dba.dk/", "https://www.guloggratis.dk/", "https://www.tradera.com/")
+        val allowed = listOf("https://www.ebay.com/", "https://www.dba.dk/", "https://www.guloggratis.dk/", "https://www.tradera.com/", "https://www.facebook.com/marketplace/")
         if (allowed.none { url.startsWith(it) }) return call.reject("Siden er ikke tilladt")
         val sellerHost = android.net.Uri.parse(url).host
         val isSellerPage: (String?) -> Boolean = { target ->
             val uri = android.net.Uri.parse(target ?: "")
-            uri.scheme == "https" && uri.host == sellerHost && (uri.port == -1 || uri.port == 443) && uri.userInfo == null
+            val hostMatches = uri.host == sellerHost || (sellerHost == "www.facebook.com" && uri.host == "m.facebook.com")
+            uri.scheme == "https" && hostMatches && (uri.port == -1 || uri.port == 443) && uri.userInfo == null
         }
         call.setKeepAlive(true)
         main.post {
@@ -507,6 +584,8 @@ class LocalAiPlugin : Plugin() {
                 if (hasNext) addView(refill)
             }
             val web = WebView(act)
+            // Let the phone's password manager handle sign-in on the site's own form.
+            web.importantForAutofill = android.view.View.IMPORTANT_FOR_AUTOFILL_YES
             publisherCookies = if (multiProfile) {
                 WebViewCompat.setProfile(web, "market-" + account.substring(2))
                 WebViewCompat.getProfile(web).cookieManager
@@ -522,14 +601,16 @@ class LocalAiPlugin : Plugin() {
             web.settings.domStorageEnabled = true
             web.settings.setSupportMultipleWindows(false)
             web.settings.javaScriptCanOpenWindowsAutomatically = false
-            val authPath = Regex("/(auth|login|log-in|signin|sign-in|challenge|captcha|checkout|payment)(/|$)", RegexOption.IGNORE_CASE)
+            val authPath = Regex("/(auth|login|log-in|signin|sign-in|challenge|checkpoint|captcha|checkout|payment)(/|$)", RegexOption.IGNORE_CASE)
             var failed = false
             fun needsLogin(target: String?) = failed || !isSellerPage(target) ||
-                authPath.containsMatchIn(android.net.Uri.parse(target).path.orEmpty())
+                authPath.containsMatchIn(android.net.Uri.parse(target).path.orEmpty()) ||
+                (sellerHost == "www.facebook.com" && !android.net.Uri.parse(target).path.orEmpty().startsWith("/marketplace/"))
             fun canFill(): Boolean {
                 if (publisherWeb !== web || script.isEmpty() || needsLogin(web.url)) return false
                 val path = android.net.Uri.parse(web.url).path.orEmpty()
                 return when (sellerHost) {
+                    "www.facebook.com" -> path.removeSuffix("/") in setOf("/marketplace/create/item", "/marketplace/selling/item")
                     "www.dba.dk" -> Regex("^/(create-item/start|recommerce/(create|delivery))(/|$)").containsMatchIn(path)
                     "www.guloggratis.dk" -> Regex("^/annonce/opret(/|$)").containsMatchIn(path)
                     "www.tradera.com" -> Regex("^/selling/(new|draft)(/|$)").containsMatchIn(path)
@@ -539,8 +620,14 @@ class LocalAiPlugin : Plugin() {
             }
             val runFill = Runnable { if (canFill()) web.evaluateJavascript(script, null) }
             cancelFill = { main.removeCallbacks(runFill) }
+            fun unsupportedSignIn(uri: android.net.Uri): Boolean {
+                if (sellerHost != "www.tradera.com" || uri.host != "accounts.google.com") return false
+                origin.text = "Gå tilbage og vælg Google under Tradera."
+                return true
+            }
             web.webViewClient = object : WebViewClient() {
                 override fun shouldOverrideUrlLoading(view: WebView, request: WebResourceRequest): Boolean {
+                    if (request.isForMainFrame && unsupportedSignIn(request.url)) return true
                     val u = request.url.toString()
                     // En browser åbner MitID-appen ved dette link; et WebView gør det ikke selv. Sælgeren godkender i MitID og vender tilbage.
                     if (u.startsWith("https://") && request.url.host in setOf("appswitch.mitid.dk", "appswitch.mitid.nets.eu")) {
@@ -553,6 +640,11 @@ class LocalAiPlugin : Plugin() {
                 override fun onPageStarted(view: WebView, url: String, favicon: android.graphics.Bitmap?) {
                     if (publisherWeb !== web) return
                     main.removeCallbacks(runFill)
+                    if (unsupportedSignIn(android.net.Uri.parse(url))) {
+                        view.stopLoading()
+                        view.loadUrl("https://www.tradera.com/login")
+                        return
+                    }
                     failed = false
                     confirm.isEnabled = false
                     refill.isEnabled = false
@@ -566,13 +658,18 @@ class LocalAiPlugin : Plugin() {
                 }
                 override fun onPageFinished(view: WebView, finishedUrl: String) {
                     if (publisherWeb !== web || web.url != finishedUrl) return
-                    loginRequired = needsLogin(finishedUrl)
-                    confirm.isEnabled = setup && !loginRequired
+                    // A photo editor, consent screen or temporary network error is not a logout.
+                    val blocked = needsLogin(finishedUrl)
+                    loginRequired = isSellerPage(finishedUrl) &&
+                        authPath.containsMatchIn(android.net.Uri.parse(finishedUrl).path.orEmpty()) &&
+                        !Regex("/(checkout|payment)(/|$)").containsMatchIn(android.net.Uri.parse(finishedUrl).path.orEmpty())
+                    confirm.isEnabled = setup && !blocked
                     refill.isEnabled = canFill()
                     origin.text = android.net.Uri.parse(finishedUrl).host.orEmpty() +
                         when {
                             failed -> " · Siden kunne ikke åbnes. Luk og prøv igen."
-                            loginRequired -> " · Fortsæt på siden"
+                            sellerHost == "www.tradera.com" && loginRequired -> " · Log ind med e-mail og adgangskode"
+                            blocked -> " · Fortsæt på siden"
                             setup -> " · Vælg Log ind på siden"
                             else -> ""
                         }

@@ -4,7 +4,8 @@
   'use strict';
 
   const ROWS = `
-kitchen|knivblok|knivblock|knife block, knife holder
+kitchen|knivblok|knivblock|knife block, knife holder, knife stand, knife storage block, knifeblock
+kitchen|knivsæt|knivset|knife set, kitchen knife set, knife block set
 kitchen|køkkenkniv|kökskniv|kitchen knife, chef's knife
 kitchen|gryde|kastrull|cooking pot, pot, saucepan, casserole
 kitchen|stegepande|stekpanna|frying pan, pan, skillet
@@ -76,6 +77,10 @@ decor|urtepotte|blomkruka|flower pot, planter, plant pot
 decor|potteplante|krukväxt|potted plant, plant, houseplant
 decor|kurv|korg|basket
 decor|opbevaringskasse|förvaringslåda|storage box, storage bin, plastic box
+electronics|ekstern harddisk|extern hårddisk|external hard drive, external hard disk, portable hard drive, external hard disk drive, portable hard disk drive, external hdd
+electronics|ekstern SSD|extern SSD|external ssd, portable ssd, external solid state drive
+electronics|SSD|SSD|solid state drive, ssd
+electronics|harddisk|hårddisk|hard drive, hard disk, hdd
 electronics|mobiltelefon|mobiltelefon|smartphone, phone, mobile phone, cell phone
 electronics|tablet|surfplatta|tablet computer, tablet
 electronics|bærbar computer|bärbar dator|laptop, laptop computer, notebook computer
@@ -85,6 +90,8 @@ electronics|tastatur|tangentbord|computer keyboard, keyboard
 electronics|computermus|datormus|computer mouse, mouse
 electronics|printer|skrivare|printer
 electronics|router|router|wifi router, router, modem
+electronics|hub|hubb|hub, smart home hub
+electronics|USB-hub|USB-hubb|USB hub
 electronics|fjernsyn|tv|television, tv
 electronics|fjernbetjening|fjärrkontroll|remote control
 electronics|hovedtelefoner|hörlurar|headphones, headset
@@ -211,6 +218,7 @@ other|tromme|trumma|drum, drums, drum set
 other|trompet|trumpet|trumpet
 other|saxofon|saxofon|saxophone
 other|harmonika|dragspel|accordion
+electronics|LED-strip|LED-list|LED strip, LED light strip, LED tape, LED strip lights
 electronics|mikrofon|mikrofon|microphone
 book_media|bog|bok|book
 book_media|bøger|böcker|stack of books, books
@@ -281,7 +289,39 @@ other|saks|sax|scissors
     return null;
   }
 
-  const api = { find };
+  // Match whole product names, never a suffix of "compatible with ..." or an accessory.
+  const brands = ['SmartThings', 'Samsung', 'Philips', 'Logitech', 'Sony', 'Bosch', 'IKEA',
+    'Tommy Hilfiger', 'Hilfiger', 'Nike', 'Adidas', 'Puma', 'Ralph Lauren', 'Levi’s', 'Hummel'];
+  function printedProduct(lines, corroborated = []) {
+    const rows = lines.filter(l => l.conf >= 0.7).map(l => ({
+      name: key(l.text.split(/[.!?](?:\s|$)/)[0]), img: l.img,
+    }));
+    const candidates = new Map();
+    for (const { name, img } of rows) {
+      const brand = brands.find(b => name.startsWith(key(b) + ' '));
+      const type = brand ? name.slice(key(brand).length + 1) : name;
+      const item = byName.get(type);
+      if (!item || ['kasse', 'pose'].includes(item.da)) continue;
+      const repeated = rows.some(r => r.img !== img && r.name === type);
+      if (brand || repeated || (item.da === 'LED-strip' && corroborated.includes(item))) {
+        const old = candidates.get(item);
+        if (old && brand && old !== brand) return { conflict: true };
+        candidates.set(item, brand || old || '');
+      }
+    }
+    // Product family and type are often printed separately on the front.
+    for (const row of rows) {
+      if (row.name === 'smartthings' && rows.some(r => r.img === row.img && r.name === 'hub')) {
+        candidates.set(byName.get('hub'), 'SmartThings');
+      }
+    }
+    if (candidates.size > 1) return { conflict: true };
+    const [item, brand] = [...candidates][0] || [];
+    const logos = brands.filter(b => rows.some(r => r.name === key(b)));
+    return { item, brand: brand || (logos.length === 1 ? logos[0] : '') };
+  }
+
+  const api = { find, printedProduct };
   if (typeof module !== 'undefined' && module.exports) module.exports = api;
   else root.ItemNames = api;
 })(typeof window !== 'undefined' ? window : globalThis);

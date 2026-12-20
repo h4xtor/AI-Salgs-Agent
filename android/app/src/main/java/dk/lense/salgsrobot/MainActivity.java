@@ -27,6 +27,7 @@ public class MainActivity extends BridgeActivity {
         registerPlugin(LocalAiPlugin.class);
         registerPlugin(SalgsAccountPlugin.class);
         registerPlugin(AppUpdatePlugin.class);
+        registerPlugin(VisionTestPlugin.class);
         super.onCreate(savedInstanceState);
         // Den lyse WebView har sin egen farve, uanset Androids nattilstand.
         int surface = Color.rgb(237, 240, 244);

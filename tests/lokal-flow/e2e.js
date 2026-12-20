@@ -22,7 +22,7 @@ function mockScript({ ident, listing, ebay, dba, mode, downloaded, ocr }) {
     return r.comps.map((comp) => ({ ...comp, match: input.model ? 'model' : 'similar', id: comp.url }));
   };
   window.__LOCALAI_MOCK = {
-    status: async () => ({ downloaded: st.downloaded, bytes: st.downloaded ? 3659530240 : 0, partialBytes: 0, loaded: st.loaded, backend: st.loaded ? 'gpu' : 'ingen', freeBytes: 52e9, totalRam: 11.4e9, availRam: 6e9 }),
+    status: async () => ({ downloaded: st.downloaded, bytes: st.downloaded ? 3486040064 : 0, partialBytes: 0, loaded: st.loaded, backend: st.loaded ? 'gpu' : 'ingen', freeBytes: 52e9, totalRam: 11.4e9, availRam: 6e9 }),
     addListener: async (ev, fn) => { L[ev] = fn; return { remove() { delete L[ev]; } }; },
     download: async ({ expectedBytes, url, fileName }) => { window.__dl = { url, fileName, expectedBytes }; for (let i = 1; i <= 5; i++) { await sleep(60); L.downloadProgress && L.downloadProgress({ bytes: expectedBytes * i / 5, total: expectedBytes }); } st.downloaded = true; return { bytes: expectedBytes }; },
     cancelDownload: async () => {},
@@ -84,7 +84,7 @@ function mockScript({ ident, listing, ebay, dba, mode, downloaded, ocr }) {
   let t = await mk({});
   await t.page.waitForSelector('#btn-open-model');
   await t.page.screenshot({ path: path.join(__dirname, 'shots/01-home-nomodel.png') });
-  ok((await t.page.textContent('.notice.warn')).includes('3,7 GB'), 'forsiden beder om at hente modellen (3,7 GB)');
+  ok((await t.page.textContent('.notice.warn')).includes('3,5 GB'), 'forsiden beder om at hente modellen (3,5 GB)');
   await addPhoto(t.page);
   ok(await t.page.isDisabled('#btn-run'), '"Lav annonce" er låst uden model');
   await t.page.click('#btn-open-model');
@@ -96,7 +96,7 @@ function mockScript({ ident, listing, ebay, dba, mode, downloaded, ocr }) {
   await t.page.screenshot({ path: path.join(__dirname, 'shots/03-downloading.png') });
   await t.page.waitForSelector('text=AI-modellen er klar', { timeout: 5000 });
   const dl = await t.page.evaluate(() => window.__dl);
-  ok(dl.fileName === 'gemma-4-E4B-it.litertlm' && dl.expectedBytes === 3659530240 && dl.url.endsWith('/gemma-4-E4B-it.litertlm'), 'henter E4B med rigtig størrelse og adresse');
+  ok(dl.fileName === 'gemma-4-E4B-it.litertlm' && dl.expectedBytes === 3486040064 && dl.url.endsWith('/gemma-4-E4B-it.litertlm'), 'henter E4B med rigtig størrelse og adresse');
   await t.page.click('[aria-label="Tilbage"]');
   ok(await t.page.locator('#btn-open-model').count() === 0 && !(await t.page.isDisabled('#btn-run')), 'efter download: advarsel væk, "Lav annonce" åben');
   await t.ctx.close();

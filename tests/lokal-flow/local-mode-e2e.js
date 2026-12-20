@@ -24,7 +24,7 @@ function phoneMock({ ident, listing, ebay, dba, downloaded, onboarded, legacy, c
   window.__calls = []; window.__fetched = []; window.__pub = []; window.__pubDone = 0; window.__dialogs = [];
   window.__configuration = configuration;
   window.__LOCALAI_MOCK = {
-    status: async () => ({ downloaded: st.downloaded, bytes: st.downloaded ? 3659530240 : 0, partialBytes: 0, loaded: st.loaded, backend: st.loaded ? 'gpu' : 'ingen', freeBytes: 52e9, totalRam: 11.4e9, availRam: 6e9 }),
+    status: async () => ({ downloaded: st.downloaded, bytes: st.downloaded ? 3486040064 : 0, partialBytes: 0, loaded: st.loaded, backend: st.loaded ? 'gpu' : 'ingen', freeBytes: 52e9, totalRam: 11.4e9, availRam: 6e9 }),
     addListener: async (ev, fn) => { L[ev] = fn; return { remove() { delete L[ev]; } }; },
     download: async ({ expectedBytes, url, fileName }) => { window.__dl = { url, fileName, expectedBytes }; for (let i = 1; i <= 5; i++) { await sleep(40); L.downloadProgress && L.downloadProgress({ bytes: expectedBytes * i / 5, total: expectedBytes }); } st.downloaded = true; return { bytes: expectedBytes }; },
     cancelDownload: async () => {},
@@ -71,8 +71,11 @@ function phoneMock({ ident, listing, ebay, dba, downloaded, onboarded, legacy, c
     console.log('\n[L1] Lokal tilstand åbner uden login');
     let t = await mk({ onboarded: false, downloaded: false });
     await t.page.waitForSelector('#markets-continue', { timeout: 5000 });
-    ok(await t.page.locator('.market-row').count() === 4 && !await t.page.locator('#btn-camera').count(), 'fire salgssider vises før kameraet');
-    ok(await t.page.locator('.market-row input:checked').count() === 4, 'alle fire salgssider er tilvalgt fra start');
+    ok(await t.page.locator('.market-row').count() === 5 && !await t.page.locator('#btn-camera').count(), 'fem salgssider vises før kameraet');
+    ok(await t.page.locator('.market-row input:checked').count() === 4 && !await t.page.isChecked('#market-facebook input'), 'Facebook kræver et aktivt tilvalg');
+    await t.page.check('#market-facebook input');
+    ok(await t.page.locator('#market-login-facebook').count() === 1, 'Facebook Marketplace har sit eget login');
+    await t.page.uncheck('#market-facebook input');
     await t.page.click('#market-login-dba');
     await t.page.waitForFunction(() => window.__pubDone === 1);
     ok(await t.page.evaluate(() => {
@@ -103,6 +106,9 @@ function phoneMock({ ident, listing, ebay, dba, downloaded, onboarded, legacy, c
     await t.page.reload();
     await t.page.click('[aria-label="Indstillinger"]');
     ok(!await t.page.isChecked('#market-ebay input') && (await t.page.innerText('#market-dba')).includes('Bekræftet af dig'), 'valg og egen bekræftelse huskes i Indstillinger');
+    ok((await t.page.innerText('#market-accounts')).includes('1 af 3 bekræftet') &&
+      await t.page.locator('#market-accounts input:not([type=checkbox])').count() === 0,
+    'Mine login husker valgene og beder aldrig selv om adgangskoden');
     ok(t.errors.length === 0, 'ingen JS-fejl' + (t.errors.length ? ': ' + t.errors.join(' | ') : ''));
     await t.ctx.close();
 

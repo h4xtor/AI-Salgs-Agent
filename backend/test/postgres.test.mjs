@@ -54,6 +54,12 @@ test('Postgres enforces ownership, serializes idempotent jobs and protects lease
     await store.assertRuntime();
     await t.test('app sessions, single-use handoffs and concurrent quotas work in Postgres', async () => {
       const mobile = createMobileStore(pool);
+      assert.equal(await mobile.reserveWeb(), true);
+      await pool.query("UPDATE mobile_quota SET used = 899 WHERE quota_key = 'web-detection:all'");
+      const attempts = await Promise.all(Array.from({ length: 10 }, () => mobile.reserveWeb()));
+      assert.equal(attempts.filter(Boolean).length, 1);
+      await mobile.clean();
+      assert.equal(await mobile.reserveWeb(), false);
       const token = 'mob_' + 'B'.repeat(43);
       const { createHash } = await import('node:crypto');
       const hash = (value) => createHash('sha256').update(value).digest('base64url');

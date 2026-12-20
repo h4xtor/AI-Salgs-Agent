@@ -1059,6 +1059,10 @@ test('DBA shipping step takes the smallest box that fits and leaves the terms to
     '<w-button type="submit" role="button">Fortsæt</w-button></form>' }));
   for (const [d, wanted] of [
     [{ weightKg: 0.5, sizeCm: [20, 20, 10] }, 'Ekstra lille'],
+    [{ weightKg: 0.5, packedSizeCm: [15, 30, 45] }, 'Ekstra lille'],
+    [{ weightKg: 0.5, packedSizeCm: [25, 16, 29] }, 'Lille'],
+    [{ weightKg: 6, packedSizeCm: [25, 15, 10] }, 'Mellem'],
+    [{ weightKg: 0.5, packedSizeCm: [120, 35, 40] }, ''],
     [{ weightKg: 1.5, sizeCm: [30, 20, 25] }, 'Stor'],
     [{ weightKg: 12 }, 'Stor'],
     [{ weightKg: 2, sizeCm: [120, 30, 60] }, 'Jeg kan ikke sende varen'],
@@ -1081,6 +1085,9 @@ test('DBA shipping step takes the smallest box that fits and leaves the terms to
 test('size and weight are read from the short photo answer', async t => {
   if (baseline) return;
   const page = await session(t, {});
+  assert.deepEqual(await page.evaluate(() => readParcel('Size: 25 x 15 x 10 cm\nWeight: 0.5 kg')), {cm:[25,15,10],kg:0.5});
+  assert.deepEqual(await page.evaluate(() => readParcel('Size: 25,1 × 10 × 12 cm\nWeight: 550 g')), {cm:[26,10,12],kg:0.55});
+  assert.equal(await page.evaluate(() => readParcel('Size: 25 x 15 x 10 mm\nWeight: 0.5 kg')), null);
   const read = (size, weight) => page.evaluate(([s, w]) => { const r = readShortAnswer(`Item: mug\nSize: ${s}\nWeight: ${w}`); return [r.size_cm, r.weight_kg]; }, [size, weight]);
   assert.deepEqual(await read('15 x 10,5 x 10 cm', '350 g'), [[15, 10.5, 10], 0.35]);
   assert.deepEqual(await read('none', 'unknown'), [[], 0]);
@@ -1102,7 +1109,113 @@ test('eBay condition step waits for a chosen condition and never guesses one', a
   }
 });
 
+for (const english of [false, true]) test('Facebook A36 ' + (english ? 'EN' : 'DA') + ' chooses category, condition and saves two individual photo previews without publishing', async t => {
+  const page = await browser.newPage();
+  t.after(() => page.close());
+  await page.route('**/*', route => route.fulfill({ contentType: 'text/html; charset=utf-8', body:
+    '<input type=file><div data-type=container id=composer>' +
+    '<div>Kategori</div><div><div data-action-id id=category><span>Vælg</span></div></div>' +
+    '<div>Stand</div><div><div data-action-id id=condition><span>Vælg</span></div></div>' +
+    '<input aria-label="Hvad sælger du?"><input aria-label="Pris (kr.)"><textarea aria-label="Beskrivelse"></textarea>' +
+    '<div data-action-id id=add><span>Tilføj billeder</span></div>' +
+    '<button onclick="window.submitted=true">Offentliggør</button></div><div id=dialog></div>' }));
+  await page.goto('https://www.facebook.com/marketplace/selling/item/');
+  await page.evaluate(() => {
+    const form = document.getElementById('composer');
+    const overlay = document.getElementById('dialog');
+    const file = document.querySelector('input[type=file]');
+    const show = (name, action) => {
+      overlay.innerHTML = '<div data-action-id><span>' + name + '</span></div>';
+      overlay.firstChild.onclick = () => { overlay.innerHTML = ''; action(); };
+    };
+    for (const [id, label] of [['category', 'Elektronik og computere'], ['condition', 'Brugt – god']]) {
+      const el = document.getElementById(id);
+      el.onclick = () => {
+        show(label, () => { el.textContent = label; history.replaceState({}, '', '/marketplace/selling/item/'); });
+        if (id === 'category') { history.replaceState({}, '', '/'); overlay.prepend('Skift kategori'); }
+      };
+    }
+    document.getElementById('add').onclick = () => show('Overfør billede', () => { file.accept = 'image/*'; file.value = ''; });
+    window.sent = [];
+    file.onchange = () => {
+      window.sent.push([file.files.length, file.files[0].name]);
+      history.replaceState({}, '', '/');
+      form.remove();
+      overlay.innerHTML = '<img width=120><div role=button>Gem</div>';
+      const photo = overlay.firstChild;
+      photo.src = 'data:image/gif;base64,R0lGODlhAQABAIAAAAAAAP///ywAAAAAAQABAAACAUwAOw==#' + window.sent.length;
+      overlay.lastChild.onclick = () => {
+        history.replaceState({}, '', '/marketplace/selling/item/');
+        form.append(photo); overlay.innerHTML = ''; document.body.append(form);
+      };
+    };
+  });
+  if (english) await page.evaluate(() => {
+    const translations = { 'Kategori':'Category', 'Stand':'Condition', 'Vælg':'Select', 'Skift kategori':'Change Category',
+      'Tilføj billeder':'Add photos', 'Overfør billede':'Upload photo', 'Gem':'Save', 'Brugt – god':'Used - Good',
+      'Elektronik og computere':'Electronics & computers', 'Hvad sælger du?':'What are you selling?', 'Pris (kr.)':'Price (kr.)', 'Beskrivelse':'Description' };
+    const translate = () => {
+      for (const e of document.querySelectorAll('div,span,input,textarea')) {
+        if (translations[e.ariaLabel]) e.ariaLabel = translations[e.ariaLabel];
+        for (const node of e.childNodes) if (node.nodeType === 3 && translations[node.nodeValue]) node.nodeValue = translations[node.nodeValue];
+      }
+    };
+    translate();
+    new MutationObserver(translate).observe(document.body, { childList: true, subtree: true });
+  });
+  const script = require('../www/publishers').script('facebook', {
+    title: 'SmartThings Hub', productType: 'hub', itemType: 'electronics', price: 190, condition: 'Brugt, god stand',
+    description: 'En hub til hjemmet.', images: ['data:image/jpeg;base64,QQ==', 'data:image/jpeg;base64,Qg=='],
+  });
+  await page.evaluate(script);
+  await page.waitForFunction(() => window.__saRunning === false, null, {timeout: 11000});
+  assert.deepEqual(await page.evaluate(() => [window.sent, !!window.submitted, window.__saState.done.img, document.images.length]),
+    [[[1,'vare-1.jpg'],[1,'vare-2.jpg']], false, true, 2]);
+  assert.equal(await page.innerText('#category'), english ? 'Electronics & computers' : 'Elektronik og computere');
+  assert.equal(await page.innerText('#condition'), english ? 'Used - Good' : 'Brugt – god');
+  assert.equal(await page.inputValue('input[aria-label^="Pri"]'), '190');
+});
+
+test('Facebook mobile item form uses the Danish fields only on creation, never publishes or touches location', async t => {
+  const page = await browser.newPage();
+  t.after(() => page.close());
+  const data = { title: 'SmartThings Hub', price: 190, description: 'En hub til hjemmet.',
+    itemType: 'electronics', images: ['data:image/jpeg;base64,QQ==', 'data:image/jpeg;base64,Qg=='] };
+  await page.route('**/*', route => route.fulfill({ contentType: 'text/html; charset=utf-8', body:
+    '<input type=file style="display:none"><div role=button>Offentliggør</div>' +
+    '<input type=text aria-label="Hvad sælger du?"><input type=text aria-label="Pris (kr.)">' +
+    '<input type=text value="Lokation"><textarea aria-label="Beskrivelse"></textarea>' +
+    '<div class="photo-preview"></div><button>Offentliggør</button>' }));
+  const script = require('../www/publishers').script('facebook', data);
+  for (const path of ['selling/item/42', 'selling/item/']) {
+    await page.goto('https://www.facebook.com/marketplace/' + path);
+    await page.evaluate(() => {
+      window.sent = [];
+      window.clicks = 0;
+      document.addEventListener('click', () => window.clicks++);
+      document.querySelector('input[type=file]').onchange = e => {
+        window.sent.push(...Array.from(e.target.files, f => f.name));
+        for (const f of e.target.files) {
+          const img = document.createElement('img');
+          img.src = 'data:image/gif;base64,R0lGODlhAQABAIAAAAAAAP///ywAAAAAAQABAAACAUwAOw==';
+          document.querySelector('.photo-preview').append(img);
+        }
+      };
+    });
+    await page.evaluate(script);
+    await page.waitForFunction(() => !window.__saRunning, null, {timeout: 6000});
+    const active = path.endsWith('/');
+    assert.equal(await page.inputValue('[aria-label="Hvad sælger du?"]'), active ? data.title : '');
+    assert.equal(await page.inputValue('[aria-label="Pris (kr.)"]'), active ? '190' : '');
+    assert.equal(await page.inputValue('textarea'), active ? data.description : '');
+    assert.equal(await page.inputValue('[value="Lokation"]'), 'Lokation');
+    assert.deepEqual(await page.evaluate(() => window.sent), active ? ['vare-1.jpg','vare-2.jpg'] : []);
+    assert.equal(await page.evaluate(() => window.clicks), 0);
+  }
+});
+
 for (const [site, path, currency, amount] of [
+  ['facebook', '/marketplace/create/item', 'DKK', 250],
   ['gul', '/annonce/opret', 'DKK', 250], ['dba', '/recommerce/create', 'DKK', 250],
   ['ebay', '/sl/list', 'USD', 35], ['tradera', '/selling/new', 'SEK', 370],
 ]) test(site + ' selects details and two photos, advances to review only and respects edits', async t => {
@@ -1125,7 +1238,7 @@ for (const [site, path, currency, amount] of [
     '<label>' + currency + '<input type=number id="' + (tradera ? 'openingBid' : 'price') + '"></label>' +
     '<input aria-label="Postnummer" required><button type="button" id="review">Forhåndsvis annonce</button>' +
     '<button type="button" id="pay">Betal</button><button type="submit">Udgiv</button></form>' }));
-  await page.goto(url() + path);
+  await page.goto((site === 'facebook' ? 'https://www.facebook.com' : url()) + path);
   await page.evaluate(() => {
     const timer = window.setTimeout;
     window.setTimeout = (cb, ms) => timer(cb, Math.min(ms, 20));
@@ -1301,4 +1414,251 @@ test('confirm: conflicting OCR values offer one-tap choices and noprice guide le
   assert.equal(await page.locator('#panel-price-warn').isVisible(), false);
   await page.locator('#btn-open-manual-comp').click();
   assert.equal(await page.locator('#manual-comp').evaluate((el) => el.open), true);
+});
+
+test('quick vision reads a photo locally and asks for review without a large model', async t => {
+  const page = await session(t, { settings: { quickVision: true } });
+  await page.waitForFunction(() => local.status);
+  await page.evaluate(() => {
+    local.status.downloaded = false;
+    localAi().labelPhoto = async () => ({ labels: ['Vehicle', 'Bicycle', 'Product', 'Wheel'] });
+  });
+  await page.locator('#file-camera').setInputFiles(await photo('quick'));
+  await page.locator('#c-name').waitFor({ timeout: 5000 });
+  assert.match(await page.inputValue('#c-name'), /cykel/i);
+  assert.equal(await page.evaluate(() => window.flow.calls.length), 0);
+});
+
+test('quick vision does not guess when labels disagree', async t => {
+  const page = await session(t, { settings: { quickVision: true } });
+  await page.waitForFunction(() => local.status);
+  await page.evaluate(() => {
+    local.status.downloaded = false;
+    localAi().labelPhoto = async () => ({ labels: ['Bicycle', 'Chair'] });
+  });
+  await page.locator('#file-gallery').setInputFiles(await photo('unclear'));
+  await page.getByText('Vælg eller skriv varen selv').click({ timeout: 5000 });
+  await page.locator('#manual-item').waitFor({ timeout: 5000 });
+  assert.equal(await page.inputValue('#manual-item'), '');
+});
+
+test('auto mode prefers downloaded model over bag label and stops for review', async t => {
+  const page = await session(t, { settings: { quickVision: true, confirmFirst: false }, answer: 'Item: knife block' });
+  await page.waitForFunction(() => local.status);
+  await page.evaluate(() => { localAi().labelPhoto = async () => ({ labels: ['Bag'] }); });
+  await page.locator('#file-camera').setInputFiles(await photo('block'));
+  await page.locator('#c-name').waitFor({ timeout: 5000 });
+  assert.match(await page.inputValue('#c-name'), /knivblok/i);
+  assert.equal(await page.evaluate(() => window.flow.calls.length), 1);
+});
+
+test('generic bag label does not override a product code', async t => {
+  const page = await session(t, { settings: { quickVision: true }, ocr: [asLabels('Model: 1EAPG-500')] });
+  await page.waitForFunction(() => local.status);
+  await page.evaluate(() => {
+    local.status.downloaded = false;
+    localAi().labelPhoto = async () => ({ labels: ['Bag'] });
+  });
+  await page.locator('#file-camera').setInputFiles(await photo('ambiguous'));
+  await page.getByText('Vælg eller skriv varen selv').click({ timeout: 5000 });
+  await page.locator('#manual-item').waitFor({ timeout: 5000 });
+  assert.equal(await page.inputValue('#manual-item'), '');
+});
+
+test('an uncertain photo can be reframed and rescanned without changing the listing photo', async t => {
+  const page = await session(t, { settings: { quickVision: true } });
+  await page.waitForFunction(() => local.status);
+  await page.evaluate(() => {
+    local.status.downloaded = false;
+    localAi().labelPhoto = async () => ({ labels: window.flow.reads.length === 1 ? ['Bicycle', 'Chair'] : ['knife block'] });
+  });
+  await page.locator('#file-camera').setInputFiles(await photo('unclear', { width: 900, height: 1300 }));
+  await page.locator('#frame-item').click({ timeout: 5000 });
+  await page.locator('#cancel-selection').click();
+  assert.equal(await page.evaluate(() => window.flow.reads.length), 1);
+  await page.locator('#frame-item').click();
+  const original = await page.evaluate(() => state.photos[0].dataUrl);
+  const handle = await page.locator('[data-side="rb"]').boundingBox();
+  await page.mouse.move(handle.x + 20, handle.y + 20);
+  await page.mouse.down();
+  await page.mouse.move(handle.x - 26, handle.y - 36, { steps: 4 });
+  await page.mouse.up();
+  await page.locator('#scan-selection').click();
+  await page.locator('#c-name').waitFor({ timeout: 5000 });
+  assert.match(await page.inputValue('#c-name'), /knivblok/i);
+  assert.equal(await page.locator('#frame-item').isVisible(), false);
+  await page.getByText('Forkert vare?').click({ timeout: 3000 });
+  await page.getByRole('button', { name: 'knivsæt', exact: true }).click({ timeout: 3000 });
+  assert.equal(await page.inputValue('#c-name'), 'knivsæt');
+  assert.match(await page.inputValue('#c-query'), /knife set/);
+  assert.equal(await page.evaluate(() => state.photos[0].dataUrl), original);
+  const [first, second] = await page.evaluate(() => window.flow.reads);
+  assert.ok(second[0].w < first[0].w * .6 && second[0].h < first[0].h * .6);
+  assert.equal(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth), true);
+});
+
+test('an uncertain Google answer offers related items without preselecting a product', async t => {
+  const page = await session(t, { settings: { quickVision: true } });
+  await page.waitForFunction(() => local.status);
+  await page.evaluate(async () => {
+    localAi().labelPhoto = async () => ({ labels: [] });
+    account.request = async () => ({ available: true, labels: ['kitchen utensil'], entities: ['Kitchen', 'Japanese kitchen knife'] });
+    state.photos = [{ dataUrl: 'fixture', thumb: '' }];
+    state.stepSet = 'localSee';
+    try { await quickIdentification('fixture', null, true); } catch (e) { fail(e); }
+  });
+  assert.equal(await page.inputValue('#manual-item'), '');
+  await page.getByText('Vælg eller skriv varen selv').click({ timeout: 3000 });
+  await page.getByRole('button', { name: 'knivblok', exact: true }).click({ timeout: 3000 });
+  assert.equal(await page.inputValue('#c-name'), 'knivblok');
+  assert.match(await page.inputValue('#c-query'), /knife block/);
+});
+
+test('opening another camera pauses the previous draft and a new photo resumes automatically', async t => {
+  const page = await session(t, {});
+  await page.waitForFunction(() => local.status);
+  await page.evaluate(() => {
+    relayReady = true;
+    localAi().labelPhoto = async () => ({ labels: [] });
+    window.starts = [];
+    runPipeline = options => starts.push([options.web, state.photos.length]);
+    render();
+  });
+  await page.click('#intro-search');
+  await page.locator('#file-camera').setInputFiles(await photo('first'));
+  await page.waitForFunction(() => draftCountdown !== null);
+  await page.locator('#btn-camera').click();
+  assert.equal(await page.evaluate(() => draftCountdown), null);
+  await page.locator('#file-camera').setInputFiles(await photo('second'));
+  await page.waitForFunction(() => starts.length > 0, null, {timeout: 7000});
+  assert.deepEqual(await page.evaluate(() => starts), [[true,2]]);
+  await page.reload();
+  await page.waitForFunction(() => local.status);
+  await page.evaluate(() => {
+    relayReady = true;
+    localAi().labelPhoto = async () => ({ labels: [] });
+    render();
+  });
+  await page.waitForSelector('#finish-photos', {timeout: 3000});
+  assert.equal(await page.evaluate(() => draftCountdown), null);
+});
+
+test('intro consent automatically runs photos through price and draft to a connected marketplace, never publishes', async t => {
+  const page = await session(t, {});
+  await page.waitForFunction(() => local.status);
+  await page.evaluate(words => {
+    relayReady = true;
+    localAi().labelPhoto = async () => ({ labels: [] });
+    LS.set('sr.market.dba', true);
+    window.flow.scans = 0;
+    quickIdentification = async (image, ocr, web) => {
+      if (!web) throw Error('missing consent');
+      window.flow.scans++;
+      return { ...normalizeIdent(words.shoes, 'Running shoes'), webMatch: true };
+    };
+    research = async () => ({ comps: [120,140,160].map((pris,i) => ({
+      pris, stand: 'brugt', valuta: 'DKK', match: 'similar', titel: 'Løbesko ' + i, kilde: 'DBA', type: 'udbudt',
+    })) });
+    render();
+  }, words);
+  await page.locator('#intro-search').click({ timeout: 3000 });
+  assert.equal(await page.locator('#intro-search').count(), 0);
+  assert.doesNotMatch(await page.innerText('body'), /cloudflare|900 opslag|google vision/i);
+  await page.locator('#file-camera').setInputFiles(await photo('front'));
+  await page.locator('#finish-photos').waitFor({ timeout: 3000 });
+  await page.locator('#file-gallery').setInputFiles([await photo('side'), await photo('label')]);
+  await page.locator('.collection .shot').nth(2).waitFor({ timeout: 3000 });
+  assert.equal(await page.evaluate(() => window.flow.exports.length), 0);
+  await page.getByRole('button', { name: 'Brug billede 2 som hovedfoto' }).click();
+  await page.waitForFunction(() => ['result','error','confirm'].includes(screen), null, {timeout: 8000});
+  await page.waitForFunction(() => window.flow.exports.length === 1, null, {timeout: 3000});
+  const result = await page.evaluate(() => [window.flow.scans, state.result.priceDkk > 0, window.flow.exports.length, window.flow.exports[0]?.title, screen]);
+  assert.deepEqual(result, [1,true,1,'DBA','result']);
+  assert.equal(await page.evaluate(() => publishData('dba').images.length), 3);
+  await page.evaluate(() => render());
+  assert.equal(await page.evaluate(() => flow.exports.length), 1);
+});
+
+test('LED starter kit uses the two labels and excludes unrelated lights and extensions', async t => {
+  const page = await session(t, { settings: { quickVision: true } });
+  const result = await page.evaluate(async () => {
+    account.request = async () => ({ available: true, labels: ['Twinkly'], entities: ['Twinkly Line Kit Adhesive Magnetic LED Light Strip'] });
+    const lines = [['LED STRIP', 'line', 'STARTERKIT', 'APP CONTROLLED'], ['Www.twinkly', '1.5 m/5 ft', 'Wi-Fi + Bluetooth®']]
+      .flatMap((rows, img) => rows.map(text => ({ img, text, conf: text === 'STARTERKIT' ? 0.68 : 0.8 })));
+    const id = await quickIdentification('fixture', { lines, fullSize: [true, true], imageCount: 2 }, true);
+    const match = Market.makeMatcher(id, 'en');
+    return [id.searchQuery, danishTitle(id), ...['Twinkly Line Starter Kit 1.5m', 'Twinkly Line Extension Kit', 'Twinkly Strings Starter Kit'].map(match)];
+  });
+  assert.deepEqual(result, ['Twinkly Line', 'Twinkly Line LED-strip 1,5 m startpakke', true, false, false]);
+});
+
+test('Vision waits for both label photos before pricing a product, never a generic box', async t => {
+  const page = await session(t, { settings: { quickVision: true } });
+  const result = await page.evaluate(async () => {
+    const identify = async (label, photos) => {
+      account.request = async () => ({ available: true, labels: [label], entities: [] });
+      const lines = photos.flatMap((rows, img) => rows.map(text => ({ img, text, conf: 0.81 })));
+      const ocr = Promise.resolve({ lines, fullSize: photos.map(() => true), imageCount: photos.length });
+      try {
+        const id = await quickIdentification('fixture', ocr, true);
+        return [id.webMatch, id.searchQuery, id.searchQueryDa, id.model, danishDrafts(id, {}).dba];
+      } catch (e) { if (e.kind === 'manual') return 'manual'; throw e; }
+    };
+    const shots = [['Hub', 'SmartThings'], ['SmartThings Hub. It connects wirelessly with a wide']];
+    return [
+      await identify('cobalt blue', shots), await identify('box', [[],shots[1]]),
+      await identify('box', [['Works with SmartThings Hub']]), await identify('chair', shots),
+      await identify('blue sweater', [['TOMMY HILFIGER'], ['Size: M']]),
+    ];
+  });
+  for (const row of result.slice(0, 2)) {
+    assert.deepEqual(row.slice(0, 4), [true, 'SmartThings hub', 'SmartThings hub', '']);
+    assert.match(row[4].beskrivelse, /forbinder kompatible enheder/);
+    assert.doesNotMatch(row[4].beskrivelse, /kasse|stand|Samsung|blå/i);
+  }
+  assert.deepEqual(result.slice(2, 4), ['manual','manual']);
+  assert.equal(result[4][1], 'Tommy Hilfiger sweater');
+  assert.match(result[4][4].beskrivelse, /Tommy Hilfiger i størrelse M\. Farven er blå/);
+});
+
+test('Web Detection identifies a drive before local bag guesses and sends only one photo', async t => {
+  const page = await session(t, { settings: { quickVision: true } });
+  const result = await page.evaluate(async () => {
+    const calls = [];
+    localAi().labelPhoto = async () => { throw Error('local guess must not run'); };
+    account.request = async (path, data) => {
+      calls.push([path, data]);
+      return { available: true, labels: ['external hard drive'] };
+    };
+    const ident = await quickIdentification('fixture', null, true);
+    return [ident.itemType, ident.vare, calls];
+  });
+  assert.deepEqual(result, ['electronics', 'ekstern harddisk', [['/v1/listings/web-labels', { image: 'fixture', consent: true }]]]);
+});
+
+test('Test update asks before downloading, supports later and distinguishes failure', async t => {
+  const page = await session(t, {});
+  await page.evaluate(async () => {
+    window.installs = [];
+    window.updater = {
+      checkRelease: async () => ({ available: true, version: 'test', code: 123 }),
+      installRelease: async item => window.installs.push(item.code),
+    };
+    await runUpdate(null, updater);
+  });
+  await page.getByText('Ny version tilgængelig').waitFor({ timeout: 5000 });
+  await page.getByRole('button', { name: 'Senere' }).click();
+  await page.locator('#release-dialog').waitFor({ state: 'detached' });
+  assert.deepEqual(await page.evaluate(() => installs), []);
+  await page.evaluate(() => runUpdate(null, updater));
+  await page.getByRole('button', { name: 'Opdater nu' }).click();
+  await page.locator('#release-dialog').waitFor({ state: 'detached' });
+  assert.deepEqual(await page.evaluate(() => installs), [123]);
+
+  await page.evaluate(async () => {
+    await runUpdate(document.createElement('button'), { checkRelease: async () => ({ available: false }) });
+  });
+  assert.match(await page.innerText('#toast'), /nyeste version/);
+  await page.evaluate(() => runUpdate(document.createElement('button'), { checkRelease: async () => { throw Error(); } }));
+  assert.match(await page.innerText('#toast'), /Kunne ikke/);
 });
