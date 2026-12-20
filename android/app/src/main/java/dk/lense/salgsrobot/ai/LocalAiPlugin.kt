@@ -733,7 +733,7 @@ class LocalAiPlugin : Plugin() {
                     origin.text = android.net.Uri.parse(finishedUrl).host.orEmpty() +
                         when {
                             failed -> " · Siden kunne ikke åbnes. Luk og prøv igen."
-                            sellerHost == "www.tradera.com" && loginRequired -> " · Log ind med e-mail og adgangskode"
+                            sellerHost == "www.tradera.com" && loginRequired -> " · Log ind med Google eller e-mail"
                             blocked -> " · Fortsæt på siden"
                             setup -> " · Vælg Log ind på siden"
                             else -> ""
