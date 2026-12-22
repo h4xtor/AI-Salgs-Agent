@@ -4,6 +4,7 @@
 (function (root) {
   'use strict';
 
+  const PriceFilter = root.PriceFilter || require('./price-filter.js');
   const norm = (s) => String(s || '').toLowerCase().replace(/[^a-z0-9æøå]/g, '');
   // Farver, materialer og løse beskrivelser: nyttige i søgningen, men skal ikke stå i titlen.
   const DESCRIPTOR = /^(m[øo]rke|lyse?)?(sort|hvid|gr[åa]|bl[åa]|r[øo]d|gr[øo]n|gul|brun|beige|pink|lilla|orange|black|white|gr[ae]y|blue|red|green|yellow|brown|navy|dark|light|svart|vit|r[öo]d|gr[öo]n)e?$|^(tr[æa]|wood|wooden|metal|metallic|plast|plastic|glas|glass|stof|fabric|l[æa]der|leather|denim|bomuld|cotton|uld|wool|eg|oak|fyr|pine|bambus|tr[äa])$/;
@@ -72,6 +73,10 @@
   }
 
   /* ---------- eBay ---------- */
+  // "Sold Dec 21, 2026" på kortet er det eneste bevis for, at varen er solgt til prisen.
+  const soldOn = card => /\b(?:sold|solgt)\s+(?:[a-z]{3,9}\.?\s+\d{1,2},?|\d{1,2}\.?\s+[a-z]{3,9}\.?)\s+\d{4}\b/i.test(
+    [...card.querySelectorAll('.s-card__caption, .s-item__caption, .s-item__title--tag')].map(el => el.textContent.replace(/\s+/g, ' ')).join(' '));
+
   function parseEbay(html, base) {
     const doc = new DOMParser().parseFromString(html, 'text/html');
     const out = [];
@@ -87,11 +92,14 @@
       const titel = titleEl.textContent.replace(/Opens in a new window or tab/gi, '').replace(/^New Listing/i, '').replace(/\s+/g, ' ').trim();
       if (!titel || /^shop on ebay$/i.test(titel)) continue;
       const price = parsePrice(priceEl.textContent);
-      if (!price || /\b(?:\d+\s+(?:bids?|gebote?)|place bid|auction)\b/i.test(c.textContent)) continue;
+      const sold = soldOn(c);
+      if (!price || (!sold && /\b(?:\d+\s+(?:bids?|gebote?)|place bid|auction)\b/i.test(c.textContent))) continue;
+      // Ved "Best offer accepted" viser eBay kun den gamle udbudspris, streget over. Den rigtige salgspris er skjult.
+      const offered = priceEl.matches('.strikethrough') || !!priceEl.querySelector('.strikethrough') || /best offer accepted/i.test(c.textContent);
       const subEl = c.querySelector('.s-card__subtitle, .SECONDARY_INFO');
       let url = href.replace(/\?.*$/, '');
       if (url.startsWith('/')) url = (base || 'https://www.ebay.com') + url;
-      out.push({ kilde: 'eBay', titel, pris: price.value, valuta: price.currency, url, stand: conditionFromText(subEl ? subEl.textContent : ''), listedCondition: subEl?.textContent.trim() ? advertisedCondition(subEl.textContent) : '', type: 'udbudt' });
+      out.push({ kilde: 'eBay', titel, pris: price.value, valuta: price.currency, url, stand: conditionFromText(subEl ? subEl.textContent : ''), listedCondition: subEl?.textContent.trim() ? advertisedCondition(subEl.textContent) : '', type: sold && !offered ? 'solgt' : 'udbudt' });
     }
     return out;
   }
@@ -111,7 +119,9 @@
       let url = a.getAttribute('href') || '';
       if (url.startsWith('/')) url = 'https://www.dba.dk' + url;
       const titel = h.textContent.replace(/\s+/g, ' ').trim();
-      out.push({ kilde: 'DBA', titel, pris: price.value, valuta: 'DKK', url: url.replace(/\?.*$/, ''), stand: conditionFromText(titel), listedCondition: advertisedCondition(titel), type: 'udbudt' });
+      // Størrelse og mærke står som små felter for sig selv. Titlen er ofte kun "Smuk kjole".
+      const tags = [...art.querySelectorAll('span.mr-8')].map(el => el.textContent.trim()).filter(text => text && text.length < 40);
+      out.push({ kilde: 'DBA', titel, ...(tags.length ? { tags } : {}), pris: price.value, valuta: 'DKK', url: url.replace(/\?.*$/, ''), stand: conditionFromText(titel), listedCondition: advertisedCondition(titel), type: 'udbudt' });
     }
     return out;
   }
@@ -221,6 +231,13 @@
   }
 
   function makeMatcher(ident, lang) {
+    const matches = sameItem(ident, lang);
+    if (isChair(ident)) return matches; // stole har deres egne, strengere regler
+    const reason = PriceFilter.reasonFor(ident);
+    return (title) => matches(title) && !reason(title);
+  }
+
+  function sameItem(ident, lang) {
     const matchesFixture = toiletComparable(ident);
     const chair = isChair(ident);
     const brand = fold(ident.maerke || ident.brand).match(/[a-z0-9]+/g) || [];
@@ -282,6 +299,7 @@
     const q = encodeURIComponent(String(query || '').trim());
     return {
       ebay: `https://www.ebay.com/sch/i.html?_nkw=${q}&_ipg=120`,
+      sold: `https://www.ebay.com/sch/i.html?_nkw=${q}&_ipg=120&LH_Sold=1&LH_Complete=1`,
       dba: `https://www.dba.dk/recommerce/forsale/search?q=${q}`,
       gul: `https://www.guloggratis.dk/kategori/q-${q}`,
     };
@@ -310,22 +328,34 @@
   }
 
   /**
-   * Søger på eBay, DBA og GulogGratis via fetchPage(url) -> {html, finalUrl, title}.
-   * Returnerer {comps, sources:{ebay:{ok,found,matched,error}, dba:{...}, gul:{...}}}
+   * Søger på eBay (solgte først), DBA og GulogGratis via fetchPage(url) -> {html, finalUrl, title}.
+   * Returnerer {comps, sources:{sold:{ok,found,matched,error}, ebay:{...}, dba:{...}, gul:{...}}, wide}
+   * Giver den præcise søgning intet, prøves mærke + varetype. Så er wide = true, og fundene er kun lignende varer.
    */
   async function research(ident, fetchPage) {
+    const exact = await searchSites(ident, fetchPage);
+    if (exact.comps.length || ident.customSearch || !Object.values(exact.sources).some((s) => s.ok)) return exact;
+    const brand = ident.maerke || ident.brand, en = [brand, ident.product].filter(Boolean).join(' '), da = [brand, ident.typeDa].filter(Boolean).join(' ');
+    if (!brand || !ident.typeDa || !ident.product || isChair(ident)) return exact;
+    if (norm(da) === norm(ident.searchQueryDa) && norm(en) === norm(ident.searchQuery)) return exact;
+    const wide = await searchSites({ ...ident, model: '', searchQuery: en, searchQueryDa: da }, fetchPage);
+    return wide.comps.length ? { ...wide, wide: true } : exact;
+  }
+
+  async function searchSites(ident, fetchPage) {
     const query = ident.searchQuery || ident.model || ident.vare;
     const queryDa = ident.searchQueryDa || query;
-    const urls = { ebay: searchUrls(query).ebay, dba: searchUrls(queryDa).dba, gul: searchUrls(queryDa).gul };
-    const matchers = { ebay: makeMatcher(ident, 'en'), dba: makeMatcher(ident, 'da'), gul: makeMatcher(ident, 'da') };
+    const urls = { sold: searchUrls(query).sold, ebay: searchUrls(query).ebay, dba: searchUrls(queryDa).dba, gul: searchUrls(queryDa).gul };
+    const english = makeMatcher(ident, 'en');
+    const matchers = { sold: english, ebay: english, dba: makeMatcher(ident, 'da'), gul: makeMatcher(ident, 'da') };
     const sources = {};
     const all = [];
     const jobs = [
-      ['ebay', urls.ebay, (h) => parseEbay(h)],
+      ['sold', urls.sold, (h) => parseEbay(h)],
       ['dba', urls.dba, (h) => parseDba(h)],
       ['gul', urls.gul, (h) => parseGul(h)],
     ];
-    await Promise.all(jobs.map(async ([key, url, parse]) => {
+    const run = async ([key, url, parse]) => {
       try {
         let res;
         try {
@@ -337,7 +367,7 @@
           res = await fetchPage(url);
         }
         if (looksBlocked(res)) {
-          sources[key] = { ok: false, url, error: 'Siden bad om login eller robot-tjek. Åbn søgelinket selv, og tilføj en pris manuelt.' };
+          sources[key] = { ok: false, blocked: true, url, error: 'Siden bad om login eller robot-tjek. Åbn søgelinket selv, og tilføj en pris manuelt.' };
           return;
         }
         if (/^error page\b|webpage (?:is )?not available|websiden er ikke tilgængelig|^about:blank$/i.test(res.title) ||
@@ -346,12 +376,20 @@
           return;
         }
         const found = parse(res.html);
-        const matched = found.filter((c) => matchers[key](c.titel) && c.stand !== 'defekt' && !isVehiclePart(ident, c));
+        const matched = found.filter((c) => matchers[key]([c.titel, ...(c.tags || [])].join(' ')) && c.stand !== 'defekt' && !isVehiclePart(ident, c));
         sources[key] = { ok: true, url, found: found.length, matched: matched.length };
         all.push(...matched);
       } catch (e) {
         sources[key] = { ok: false, url, error: (e && e.message) || 'Siden kunne ikke hentes' };
       }
+    };
+    await Promise.all(jobs.map(async (job) => {
+      await run(job);
+      if (job[0] !== 'sold') return;
+      // Beder eBay om login eller robot-tjek, spørges der ikke igen.
+      if (sources.sold.blocked) { sources.ebay = sources.sold; delete sources.sold; }
+      // Aktive eBay-annoncer hentes kun, når der er for få solgte.
+      else if (all.filter((c) => c.type === 'solgt').length < 3) await run(['ebay', urls.ebay, (h) => parseEbay(h)]);
     }));
     // Samme annonce kan optræde to gange (samme URL). Samme vare kan også være
     // annonceret på flere platforme med samme titel og pris - den tæller kun én gang
@@ -397,7 +435,7 @@
     if (target === 'defekt') return { pool: [], reason: 'damaged', count: 0 };
     const matches = makeMatcher(ident, 'da');
     const candidates = dedupComps(comps.filter((c) => !c.sandbox && !c.manual && (c.match === 'model' || c.match === 'similar' || !c.match) &&
-      (c.priceEvidence === 'listing-card' || c.priceEvidence === 'market-api') && c.type === 'udbudt' && (c.listedCondition ?? c.stand) === target && matches(c.titel)));
+      (c.priceEvidence === 'listing-card' || c.priceEvidence === 'market-api') && ['udbudt', 'solgt'].includes(c.type) && (c.listedCondition ?? c.stand) === target && matches(c.titel)));
     const seen = new Set();
     const pool = [];
     for (const comp of candidates) {

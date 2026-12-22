@@ -8,6 +8,7 @@ const ok = (c, m) => { if (c) { pass++; console.log('  ✓', m); } else { fail++
   const b = await chromium.launch();
   const p = await b.newPage();
   await p.setContent('<html><body></body></html>');
+  await p.addScriptTag({ path: path.join(root, 'price-filter.js') });
   await p.addScriptTag({ path: path.join(root, 'market.js') });
   console.log('[Priser]');
   const cases = [['DKK 1,075.27', 1075.27, 'DKK'], ['$20.00', 20, 'USD'], ['1.200 kr.', 1200, 'DKK'], ['EUR 12,50', 12.5, 'EUR'], ['2.500 kr.', 2500, 'DKK'], ['750 kr.', 750, 'DKK'], ['DKK 372.99', 372.99, 'DKK'], ['£1,200', 1200, 'GBP'], ['SEK 1 250', 1250, 'SEK']];

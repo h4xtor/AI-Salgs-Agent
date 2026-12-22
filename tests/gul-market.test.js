@@ -14,6 +14,7 @@ before(async () => {
   browser = await chromium.launch();
   page = await browser.newPage();
   await page.setContent('<html><body></body></html>');
+  await page.addScriptTag({ path: path.join(root, 'price-filter.js') });
   await page.addScriptTag({ path: path.join(root, 'market.js') });
 });
 after(async () => { await browser?.close(); });
@@ -106,4 +107,38 @@ test('GulogGratis bruger den synlige stand og tæller UUID med nyt slug én gang
   assert.equal(comps[0].listedCondition, 'som ny');
   assert.equal(comps[0].pris, 400);
   assert.equal(comps[0].url, `https://www.guloggratis.dk/annonce/${uuid}/kontorstol`);
+});
+
+const card = (id, title, price, { caption = '', struck = false, extra = '' } = {}) => `<li class="s-card"><a href="https://www.ebay.com/itm/${id}"></a>
+  <div class="s-card__caption">${caption}</div><div class="s-card__title">${title}</div><div class="s-card__subtitle">Pre-Owned</div>
+  <span class="s-card__price${struck ? ' strikethrough' : ''}">${price}</span>${extra}</li>`;
+
+test('eBay sold prices come first, and a hidden best-offer price never counts as sold', async () => {
+  const sold = { caption: 'Sold  Dec 21, 2026' };
+  const html = card(1000001, 'Ganni dress black', '$40.00', sold) + card(1000002, 'Ganni dress red', '$50.00', { ...sold, extra: '<span>3 bids</span>' }) +
+    card(1000003, 'Ganni dress blue', '$90.00', { ...sold, struck: true, extra: '<span>Best offer accepted</span>' }) + card(1000004, 'Ganni dress', '$45.00', { extra: '<span>2 bids</span>' });
+  const result = await page.evaluate(async ({ html, third }) => {
+    const ident = { vare: 'Ganni kjole', product: 'dress', typeDa: 'kjole', itemType: 'clothing', maerke: 'Ganni', searchQuery: 'Ganni dress', searchQueryDa: 'Ganni kjole' };
+    const seen = [];
+    const run = async (ebay, title = 'eBay') => {
+      seen.length = 0;
+      const r = await Market.research(ident, async url => { seen.push(url); return { html: url.includes('ebay') ? ebay : '', finalUrl: url, title: url.includes('ebay') ? title : 'x' }; });
+      return { r, ebay: seen.filter(url => url.includes('ebay')).length };
+    };
+    const few = await run(html), enough = await run(html + third), blocked = await run('', 'Pardon Our Interruption');
+    return { types: Market.parseEbay(html).map(c => [c.pris, c.type]), few: few.ebay, enough: enough.ebay, blocked: blocked.ebay, sources: blocked.r.sources };
+  }, { html, third: card(1000005, 'Ganni dress green', '$60.00', sold) });
+  assert.deepEqual(result.types, [[40, 'solgt'], [50, 'solgt'], [90, 'udbudt']]);
+  assert.deepEqual([result.few, result.enough, result.blocked], [2, 1, 1]);
+  assert.equal(result.sources.ebay.ok, false);
+});
+
+test('DBA uses the brand field, and an exact search without hits falls back to brand and type', async () => {
+  const dba = '<article><a href="/recommerce/forsale/item/7"></a><h2>Smuk kjole</h2><span>550 kr.</span><span class="mr-8">Str. 38</span><span class="mr-8">Ganni</span></article>';
+  const result = await page.evaluate(async dba => {
+    const ident = { vare: 'Ganni Rosalind kjole', model: 'F1234', product: 'dress', typeDa: 'kjole', itemType: 'clothing', maerke: 'Ganni', searchQuery: 'Ganni F1234', searchQueryDa: 'Ganni F1234' };
+    const r = await Market.research(ident, async url => ({ html: url.includes('dba') ? dba : '', finalUrl: url, title: 'x' }));
+    return { wide: r.wide, prices: r.comps.map(c => c.pris), query: r.query };
+  }, dba);
+  assert.deepEqual(result, { wide: true, prices: [550], query: 'Ganni dress' });
 });

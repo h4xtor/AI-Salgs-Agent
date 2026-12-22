@@ -370,3 +370,17 @@ details.comps summary { padding: 14px 16px; font-weight: 700; cursor: pointer; }
 @media (prefers-reduced-motion: reduce) { .progress-bar { transition: none; } }
 
 .stack > p { margin: 0; }
+
+/* godkendelseskort */
+.confirm-card { display: grid; grid-template-columns: 104px 1fr; gap: 14px; align-items: center; padding: 12px; border-radius: 18px; background: var(--card); border: 1.5px solid var(--line); }
+.confirm-card img { width: 104px; height: 104px; object-fit: cover; border-radius: 13px; background: #cfd6e2; }
+.confirm-card strong { display: block; font-size: 1.12rem; line-height: 1.25; overflow-wrap: anywhere; }
+.confirm-card span { color: #47566e; font-size: .92rem; }
+.chip-field { display: grid; gap: 7px; min-width: 0; }
+.chip-line { display: flex; flex-wrap: wrap; gap: 8px; }
+.chip-line.scroll { flex-wrap: nowrap; overflow-x: auto; margin: 0 calc(-1 * var(--pad)); padding: 2px var(--pad) 6px; scrollbar-width: none; }
+.chip-line.scroll::-webkit-scrollbar { display: none; }
+.chip-line .choice-chip { min-height: 46px; min-width: 48px; padding: 6px 15px; font-size: .95rem; flex: 0 0 auto; }
+.confirm-cta { position: sticky; bottom: 0; z-index: 2; margin: 0 calc(-1 * var(--pad)); padding: 14px var(--pad) 12px; background: linear-gradient(transparent, var(--paper) 26%); }
+.confirm-cta .btn { width: 100%; }
+.frame-tools label { display: flex; align-items: center; gap: 8px; min-height: 44px; color: #fff; }

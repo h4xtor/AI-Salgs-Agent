@@ -74,7 +74,16 @@ async function session(t, options) {
 async function run(page) {
   await page.locator('#btn-run').click();
   await page.locator('#btn-confirm, #l-title').first().waitFor({ timeout: 12000, state: 'visible' });
-  return await page.locator('#btn-confirm').count() > 0;
+  if (!await page.locator('#btn-confirm').count()) return false;
+  await openDetails(page);
+  return true;
+}
+// Kortet viser kun det vigtigste. Resten ligger bag “Ret eller tilføj oplysninger”.
+async function openDetails(page) {
+  await page.locator('#confirm-details').evaluate(el => { el.open = true; });
+}
+async function approve(page) {
+  await page.locator('#finish-photos').click();
 }
 async function listing(page) {
   await page.locator('#l-title').waitFor();
@@ -127,8 +136,8 @@ test('sharp label gives a copy-ready grounded draft and protects edits and price
     return (await DraftPictures.read(photoKey(state.result.id)))[0];
   });
   assert.ok(exports[0].script.includes(saved));
-  await page.reload();
-  await page.locator('.hist-item').first().click();
+  await page.reload(); // appen åbner igen på det samme trin
+  await page.locator('#l-title').waitFor();
   assert.equal(await page.inputValue('#l-title'), 'Min egen titel');
   assert.equal(await page.inputValue('#l-desc'), 'Min egen tekst med kvittering.');
   assert.equal(await page.inputValue('#price-input'), selected);
@@ -162,7 +171,7 @@ test('EXIF rotation and saved draft preserve the large label image', async t => 
   console.log(JSON.stringify({ case: 'rotated-reloaded', ...draft }));
   if (baseline) return;
   assert.deepEqual(draft.reads[0], [{ w: 1656, h: 2560 }]);
-  assert.match(draft.desc, /Størrelse: EU 42/);
+  assert.match(draft.desc, /løbesko i størrelse EU 42/);
   assert.match(draft.desc, /Købt hos lokal butik/);
   assert.doesNotMatch(draft.desc, /EU 41/);
 });
@@ -228,7 +237,8 @@ test('cloud uses the same seller-grounded Danish draft and keeps selected facts'
   await page.locator('#file-camera').setInputFiles(await photo('laptop-cloud', { label: 'MODEL N14-82' }));
   await page.locator('.shot').waitFor();
   await page.locator('#f-notes').fill('Lagerplads: 256 GB');
-  assert.equal(await run(page), false, 'OCR-bekræftet vare går direkte til udkast med sky-AI');
+  assert.equal(await run(page), true, 'sælgeren godkender altid varen');
+  await page.locator('#btn-confirm').click();
   const draft = await listing(page);
   assert.equal(requests.length, 1); // Only vision: prices come from the phone browser (fetchPage) and the Danish copy is not model-generated.
   assert.equal(requests.filter(m => m.messages[0].content.some(part => part.type === 'image')).length, 1);
@@ -355,7 +365,7 @@ test('a newer full photo draft wins when the compact fallback runs out of storag
   const draft = await listing(page);
   assert.equal(draft.reads[0].length, 2);
   assert.deepEqual(draft.reads[0][1], { w: 1656, h: 2560 });
-  assert.match(draft.desc, /Størrelse: EU 42/);
+  assert.match(draft.desc, /i størrelse EU 42/);
 });
 
 test('overview shows honest opened/draft status and items can be removed', async t => {
@@ -458,7 +468,7 @@ test('typing in a draft does not rewrite the whole history on every keystroke', 
   assert.ok(writes >= 1 && writes <= 2, 'historikken skrives højst et par gange under typing (målt: ' + writes + ')');
   // Reload flusher straks via pagehide - redigeringen må ikke gå tabt.
   await page.reload();
-  await page.locator('.hist-item').first().click();
+  await page.locator('#l-title').waitFor();
   assert.equal(await page.inputValue('#l-title'), 'Min lange titel her');
 });
 
@@ -636,7 +646,7 @@ test('refresh prices re-searches the market without a new AI call or touching se
   assert.ok(Number(price) > 0);
   await page.locator('#l-title').fill('Min egen titel');
   const before = await page.evaluate(() => ({ fetches: window.flow.fetches.length, calls: window.flow.calls.length }));
-  assert.equal(before.fetches, 3); // eBay + DBA + GulogGratis
+  assert.equal(before.fetches, 4); // eBay solgte + eBay + DBA + GulogGratis
   await page.locator('#btn-refresh-prices').click();
   await page.waitForFunction((n) => window.flow.fetches.length >= n + 3, before.fetches);
   const after = await page.evaluate(() => ({ fetches: window.flow.fetches.length, calls: window.flow.calls.length }));
@@ -1545,6 +1555,7 @@ test('explicit OCR retry enlarges a barely readable label once and preserves the
   const original = await page.evaluate(() => state.photos[0].ocrUrl);
   await page.locator('#btn-reanalyze').click();
   await page.locator('#btn-confirm').waitFor();
+  await openDetails(page);
   await page.locator('#btn-reanalyze').click();
   await page.locator('#btn-confirm').waitFor();
   assert.deepEqual(await page.evaluate(() => window.flow.reads), [[{ w: 1250, h: 850 }], [{ w: 2500, h: 1700 }]]);
@@ -1564,15 +1575,14 @@ test('OCR only retries failed or changed images and preserves the photo index', 
     };
     state.photos = [{ dataUrl: 'overview' }, { dataUrl: 'label' }];
     const first = await runOcr();
-    const mustCheck = needsCheck({ model: 'test', fieldSource: { model: 'label' }, ocrIncomplete: first.incomplete });
     const second = await runOcr();
     state.photos.reverse();
     state.photos[1].ocrUrl = 'new';
     const third = await runOcr();
     await runOcr();
-    return { calls, mustCheck, complete: !second.incomplete, lines: third.lines.map(l => [l.img, l.text]) };
+    return { calls, incomplete: first.incomplete, complete: !second.incomplete, lines: third.lines.map(l => [l.img, l.text]) };
   });
-  assert.deepEqual(result, { calls: [['overview', 'label'], ['label'], ['new']], mustCheck: true,
+  assert.deepEqual(result, { calls: [['overview', 'label'], ['label'], ['new']], incomplete: true,
     complete: true, lines: [[0, 'label'], [1, 'new']] });
 });
 
@@ -1585,7 +1595,7 @@ test('confirm: add photo and re-analyze preserves manual edits, stand and notes'
   // Ret mærke, farve, stand og noter før nærfoto tilføjes og analysen køres igen.
   await page.locator('#c-brand').fill('Lenovo');
   await page.locator('#c-colour').fill('Antracit');
-  await page.locator('#c-stand').selectOption('Som ny');
+  await page.locator('#c-stand').getByRole('button', { name: 'Som ny' }).click();
   await page.locator('#c-notes').fill('Original kasse medfølger.');
   await page.locator('#file-gallery').setInputFiles(await photo('label', { label: 'MODEL N14-82' }));
   await page.waitForFunction(() => document.querySelectorAll('.shot').length === 2);
@@ -1608,7 +1618,7 @@ test('confirm: add photo and re-analyze preserves manual edits, stand and notes'
   await page.locator('#btn-confirm').waitFor({ timeout: 10000 });
   assert.equal(await page.inputValue('#c-brand'), 'Lenovo');
   assert.equal(await page.inputValue('#c-colour'), 'Antracit');
-  assert.equal(await page.inputValue('#c-stand'), 'Som ny');
+  assert.equal(await page.locator('#c-stand [aria-pressed=true]').innerText(), 'Som ny');
   assert.equal(await page.inputValue('#c-notes'), 'Original kasse medfølger.');
   assert.equal(await page.inputValue('#c-model'), 'N14-82');
   await page.locator('#btn-confirm').click();
@@ -1653,7 +1663,8 @@ test('quick vision reads a photo locally and asks for review without a large mod
     localAi().labelPhoto = async () => ({ labels: ['Vehicle', 'Bicycle', 'Product', 'Wheel'] });
   });
   await page.locator('#file-camera').setInputFiles(await photo('quick'));
-  await page.locator('#c-name').waitFor({ timeout: 5000 });
+  await approve(page);
+  await page.locator('#btn-confirm').waitFor({ timeout: 5000 });
   assert.match(await page.inputValue('#c-name'), /cykel/i);
   assert.equal(await page.evaluate(() => window.flow.calls.length), 0);
 });
@@ -1666,17 +1677,21 @@ test('quick vision does not guess when labels disagree', async t => {
     localAi().labelPhoto = async () => ({ labels: ['Bicycle', 'Chair'] });
   });
   await page.locator('#file-gallery').setInputFiles(await photo('unclear'));
+  await approve(page);
+  assert.match(await page.locator('#clip-question').innerText(), /cykel og stol/);
+  await page.locator('#clip-skip').click();
   await page.getByText('Vælg eller skriv varen selv').click({ timeout: 5000 });
   await page.locator('#manual-item').waitFor({ timeout: 5000 });
   assert.equal(await page.inputValue('#manual-item'), '');
 });
 
 test('auto mode prefers downloaded model over bag label and stops for review', async t => {
-  const page = await session(t, { settings: { quickVision: true, confirmFirst: false }, answer: 'Item: knife block' });
+  const page = await session(t, { settings: { quickVision: true }, answer: 'Item: knife block' });
   await page.waitForFunction(() => local.status);
   await page.evaluate(() => { localAi().labelPhoto = async () => ({ labels: ['Bag'] }); });
   await page.locator('#file-camera').setInputFiles(await photo('block'));
-  await page.locator('#c-name').waitFor({ timeout: 5000 });
+  await approve(page);
+  await page.locator('#btn-confirm').waitFor({ timeout: 5000 });
   assert.match(await page.inputValue('#c-name'), /knivblok/i);
   assert.equal(await page.evaluate(() => window.flow.calls.length), 1);
 });
@@ -1689,6 +1704,7 @@ test('generic bag label does not override a product code', async t => {
     localAi().labelPhoto = async () => ({ labels: ['Bag'] });
   });
   await page.locator('#file-camera').setInputFiles(await photo('ambiguous'));
+  await approve(page);
   await page.getByText('Vælg eller skriv varen selv').click({ timeout: 5000 });
   await page.locator('#manual-item').waitFor({ timeout: 5000 });
   assert.equal(await page.inputValue('#manual-item'), '');
@@ -1702,9 +1718,11 @@ test('an uncertain photo can be reframed and rescanned without changing the list
     localAi().labelPhoto = async () => ({ labels: window.flow.reads.length === 1 ? ['Bicycle', 'Chair'] : ['knife block'] });
   });
   await page.locator('#file-camera').setInputFiles(await photo('unclear', { width: 900, height: 1300 }));
-  await page.locator('#frame-item').click({ timeout: 5000 });
+  await approve(page);
+  await page.locator('#clip-item').click({ timeout: 5000 });
   await page.locator('#cancel-selection').click();
   assert.equal(await page.evaluate(() => window.flow.reads.length), 1);
+  await approve(page); // spørger kun én gang om samme foto
   await page.locator('#frame-item').click();
   const original = await page.evaluate(() => state.photos[0].dataUrl);
   const handle = await page.locator('[data-side="rb"]').boundingBox();
@@ -1713,7 +1731,8 @@ test('an uncertain photo can be reframed and rescanned without changing the list
   await page.mouse.move(handle.x - 26, handle.y - 36, { steps: 4 });
   await page.mouse.up();
   await page.locator('#scan-selection').click();
-  await page.locator('#c-name').waitFor({ timeout: 5000 });
+  await page.locator('#btn-confirm').waitFor({ timeout: 5000 });
+  await openDetails(page);
   assert.match(await page.inputValue('#c-name'), /knivblok/i);
   assert.equal(await page.locator('#frame-item').isVisible(), false);
   await page.getByText('Forkert vare?').click({ timeout: 3000 });
@@ -1743,36 +1762,74 @@ test('an uncertain Google answer offers related items without preselecting a pro
   assert.match(await page.inputValue('#c-query'), /knife block/);
 });
 
-test('opening another camera pauses the previous draft and a new photo resumes automatically', async t => {
+test('photos wait for approval, the same photo never costs two lookups, and the step survives a restart', async t => {
   const page = await session(t, {});
   await page.waitForFunction(() => local.status);
-  await page.evaluate(() => {
+  const relay = `
     relayReady = true;
     localAi().labelPhoto = async () => ({ labels: [] });
-    window.starts = [];
-    runPipeline = options => starts.push([options.web, state.photos.length]);
-    render();
-  });
+    window.lookups = [];
+    const find = VisionLookup.find;
+    VisionLookup.find = photo => find(photo, async request => { lookups.push(request.image.length); return { available: true, labels: ['nike running shoes'], used: 719 }; });
+    lookupPhoto = photo => VisionLookup.find(photo);
+    render();`;
+  await page.evaluate(relay);
   await page.click('#intro-search');
+  assert.doesNotMatch(await page.innerText('body'), /cloudflare|900 opslag|google vision/i);
   await page.locator('#file-camera').setInputFiles(await photo('first'));
-  await page.waitForFunction(() => draftCountdown !== null);
-  await page.locator('#btn-camera').click();
-  assert.equal(await page.evaluate(() => draftCountdown), null);
-  await page.locator('#file-camera').setInputFiles(await photo('second'));
-  await page.waitForFunction(() => starts.length > 0, null, {timeout: 7000});
-  assert.deepEqual(await page.evaluate(() => starts), [[true,2]]);
-  await page.reload();
+  await page.locator('#finish-photos').waitFor();
+  await page.locator('#file-gallery').setInputFiles([await photo('side', { width: 1200 }), await photo('label', { width: 1000 })]);
+  await page.locator('.collection .shot').nth(2).waitFor();
+  assert.match(await page.innerText('.photo-count'), /Er du tilfreds med billederne\?\s*3 af 8/);
+  await page.waitForTimeout(5200); // der er ingen nedtælling mere
+  assert.deepEqual(await page.evaluate(() => [screen, lookups.length, flow.exports.length]), ['home', 0, 0]);
+  await approve(page);
+  await page.locator('#btn-confirm').waitFor();
+  assert.match(await page.innerText('#confirm-summary'), /sneakers/i);
+  await page.locator('#c-size').getByRole('button', { name: '39', exact: true }).click();
+  await page.locator('#c-gender').getByRole('button', { name: 'Dame' }).click();
+  assert.match(await page.innerText('#confirm-name'), /str\. 39/);
+
+  await page.reload(); // Android lukkede appen
+  await page.locator('#btn-confirm').waitFor();
+  assert.match(await page.innerText('#confirm-name'), /str\. 39/);
+  assert.equal(await page.locator('#c-gender [aria-pressed=true]').innerText(), 'Dame');
   await page.waitForFunction(() => local.status);
-  await page.evaluate(() => {
-    relayReady = true;
-    localAi().labelPhoto = async () => ({ labels: [] });
-    render();
-  });
-  await page.waitForSelector('#finish-photos', {timeout: 3000});
-  assert.equal(await page.evaluate(() => draftCountdown), null);
+  await page.evaluate(relay);
+  await page.evaluate(() => reanalyzeFromConfirm(true));
+  await page.locator('#btn-confirm').waitFor();
+  assert.equal(await page.evaluate(() => lookups.length), 0);
+  assert.equal(await page.locator('#c-size [aria-pressed=true]').innerText(), '39');
 });
 
-test('intro consent automatically runs photos through price and draft to a connected marketplace, never publishes', async t => {
+test('Vision usage warns at 720, stops at 900 or when the relay says stop, and then the phone takes over', async t => {
+  const page = await session(t, { settings: { visionConsent: true } });
+  await page.waitForFunction(() => local.status);
+  const result = await page.evaluate(async () => {
+    relayReady = true;
+    const seen = [];
+    const ask = (n, used) => VisionLookup.find({ dataUrl: 'foto ' + n }, async () => ({ available: true, labels: [], used }));
+    await ask(1, 719); seen.push(VisionLookup.usage());
+    await ask(2, 720); seen.push(VisionLookup.usage(), visionNotice().innerText);
+    await ask(3, 900); seen.push(VisionLookup.usage().stopped);
+    LS.set('sr.vision-usage', null);
+    await VisionLookup.find({ dataUrl: 'foto 4' }, async () => { throw Object.assign(new Error('x'), { code: '429' }); }).catch(() => {});
+    seen.push(VisionLookup.usage().stopped, visionNotice().innerText);
+    return seen;
+  });
+  assert.deepEqual(result.slice(0, 2).map(u => [u.warn, u.stopped]), [[false, false], [true, false]]);
+  assert.match(result[2], /180 billedsøgninger tilbage/);
+  assert.deepEqual([result[3], result[4]], [true, true]);
+  assert.match(result[5], /genkendes på telefonen/);
+  await page.evaluate(() => { window.asked = 0; lookupPhoto = async () => { window.asked++; }; localAi().labelPhoto = async () => ({ labels: ['dress'] }); local.status.downloaded = false; render(); });
+  await page.locator('#file-camera').setInputFiles(await photo('dress'));
+  await approve(page);
+  await page.locator('#btn-confirm').waitFor();
+  assert.match(await page.innerText('#confirm-name'), /kjole/i);
+  assert.equal(await page.evaluate(() => window.asked), 0);
+});
+
+test('approved photos go through price and copy but no marketplace opens by itself', async t => {
   const page = await session(t, {});
   await page.waitForFunction(() => local.status);
   await page.evaluate(words => {
@@ -1791,21 +1848,19 @@ test('intro consent automatically runs photos through price and draft to a conne
     render();
   }, words);
   await page.locator('#intro-search').click({ timeout: 3000 });
-  assert.equal(await page.locator('#intro-search').count(), 0);
-  assert.doesNotMatch(await page.innerText('body'), /cloudflare|900 opslag|google vision/i);
-  await page.locator('#file-camera').setInputFiles(await photo('front'));
-  await page.locator('#finish-photos').waitFor({ timeout: 3000 });
-  await page.locator('#file-gallery').setInputFiles([await photo('side'), await photo('label')]);
+  await page.locator('#file-gallery').setInputFiles([await photo('front'), await photo('side'), await photo('label')]);
   await page.locator('.collection .shot').nth(2).waitFor({ timeout: 3000 });
-  assert.equal(await page.evaluate(() => window.flow.exports.length), 0);
   await page.getByRole('button', { name: 'Brug billede 2 som hovedfoto' }).click();
-  await page.waitForFunction(() => ['result','error','confirm'].includes(screen), null, {timeout: 8000});
+  await approve(page);
+  await page.locator('#btn-confirm').click();
+  await page.locator('#l-title').waitFor();
+  await page.waitForTimeout(500);
+  assert.deepEqual(await page.evaluate(() => [flow.scans, state.result.priceDkk > 0, flow.exports.length]), [1, true, 0]);
+  await page.locator('#btn-publish-all').click();
   await page.locator('#parcel-choice').selectOption('1', { timeout: 3000 });
   await page.locator('#parcel-use').click();
   await page.waitForFunction(() => window.flow.exports.length === 1, null, {timeout: 3000});
   assert.equal(await page.evaluate(() => state.result.parcelChoices.dba), 'Lille');
-  const result = await page.evaluate(() => [window.flow.scans, state.result.priceDkk > 0, window.flow.exports.length, window.flow.exports[0]?.title, screen]);
-  assert.deepEqual(result, [1,true,1,'DBA','result']);
   assert.equal(await page.evaluate(() => publishData('dba').images.length), 3);
   await page.evaluate(() => render());
   assert.equal(await page.evaluate(() => flow.exports.length), 1);
@@ -1893,4 +1948,33 @@ test('Test update asks before downloading, supports later and distinguishes fail
   assert.match(await page.innerText('#toast'), /nyeste version/);
   await page.evaluate(() => runUpdate(document.createElement('button'), { checkRelease: async () => { throw Error(); } }));
   assert.match(await page.innerText('#toast'), /Kunne ikke/);
+});
+
+test('two price groups ask the seller, asking prices are cut 10 %, defect items get no price', async t => {
+  const page = await session(t, { ident: words.shoes, ocr: [[]] });
+  await page.locator('#file-camera').setInputFiles(await photo('groups'));
+  await page.locator('.shot').waitFor();
+  await page.evaluate(() => {
+    research = async ident => ({ comps: [100, 110, 120, 600, 650, 700].map((pris, i) => ({
+      pris, stand: 'brugt', valuta: 'DKK', match: ident.model ? 'model' : 'similar', titel: 'Løbesko ' + i, kilde: 'DBA', type: 'udbudt', id: 'g' + i, url: 'https://www.dba.dk/recommerce/forsale/item/' + i,
+    })) });
+  });
+  await run(page);
+  await page.locator('#btn-confirm').click();
+  await page.locator('#noprice-guide').waitFor();
+  assert.match(await page.innerText('#noprice-guide'), /To forskellige prisniveauer/);
+  assert.equal(await page.inputValue('#price-input'), '');
+  await page.locator('[data-group=high]').click();
+  assert.equal(await page.inputValue('#price-input'), '590'); // 650 minus 10 %
+  await page.evaluate(() => { setStand(state.result, 'Defekt eller til reservedele'); render(); });
+  assert.equal(await page.inputValue('#price-input'), '');
+  assert.match(await page.innerText('#noprice-guide'), /defekt vare/i);
+  await page.evaluate(() => { setStand(state.result, 'Brugt, god stand'); render(); });
+  assert.equal(await page.inputValue('#price-input'), '590');
+  await page.locator('#btn-refresh-prices').evaluate(el => el.scrollIntoView());
+  await page.locator('#manual-comp > summary').click();
+  await page.fill('#mc-title', 'Løbesko fra ven');
+  await page.fill('#mc-price', '1.250');
+  await page.click('#btn-add-comp');
+  assert.equal(await page.evaluate(() => state.result.comps.find(c => c.manual).pris), 1250);
 });

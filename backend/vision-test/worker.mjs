@@ -52,7 +52,9 @@ export default {
       const clean = values => [...new Set(values.filter(s => typeof s === 'string' && s.length <= 95 && s.trim()))].slice(0, 4);
       const labels = clean((web.bestGuessLabels || []).map(x => x.label));
       const entities = clean((web.webEntities || []).filter(x => x.score >= 0.7).map(x => x.description));
-      return reply(200, { available: true, labels, entities });
+      // Kun til advarslen i appen. Fejler optællingen, er selve svaret stadig brugbart.
+      const count = await env.DB.prepare('SELECT COUNT(*) AS used FROM calls WHERE period = ?').bind(period).first().catch(() => null);
+      return reply(200, { available: true, labels, entities, ...(count ? { used: count.used } : {}) });
     } catch { return reply(503); }
   }
 };

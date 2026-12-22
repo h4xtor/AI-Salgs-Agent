@@ -118,8 +118,8 @@ function phoneMock({ ident, listing, ebay, dba, downloaded, onboarded, legacy, c
     await addPhoto(t.page);
     ok(await t.page.locator('#home-visual').count() === 0, 'billedsøgning (kræver server) vises ikke');
     await t.page.click('#btn-run');
+    await t.page.click('#btn-confirm');
     await t.page.waitForSelector('#price-input', { timeout: 15000 });
-    ok(await t.page.locator('#btn-confirm').count() === 0, 'bekræftet vare går direkte til pris og annonce uden login');
     const fetched = await t.page.evaluate(() => window.__fetched);
     ok(fetched.some((u) => u.startsWith('https://www.ebay.com/')) && fetched.some((u) => u.startsWith('https://www.dba.dk/')), 'søgte priser direkte på eBay og DBA: ' + fetched.length + ' sider');
     const price = await t.page.inputValue('#price-input');
@@ -163,7 +163,8 @@ function phoneMock({ ident, listing, ebay, dba, downloaded, onboarded, legacy, c
     await t.page.waitForSelector('#btn-clear');
     ok(await t.page.locator('#btn-logout').count() === 0, 'ingen "Log ud"-knap uden server');
     await t.page.reload();
-    await t.page.waitForSelector('.hist-item', { timeout: 10000 }).catch(() => {});
+    await t.page.waitForSelector('#price-input', { timeout: 10000 });
+    await t.page.evaluate(() => go('home'));
     ok(await t.page.locator('#btn-login').count() === 0, 'genstart åbner direkte uden login');
     ok(await t.page.locator('.hist-item').count() >= 1, 'varen er gemt i historikken efter genstart');
     ok(t.errors.length === 0, 'ingen JS-fejl' + (t.errors.length ? ': ' + t.errors.join(' | ') : ''));
@@ -206,7 +207,7 @@ function phoneMock({ ident, listing, ebay, dba, downloaded, onboarded, legacy, c
       ok((await t.page.evaluate(() => window.__fetched)).some((url) => url.includes('Secretlab%20TITAN%20EVO%20gamerstol')), 'DBA-søgning bruger mærke, model og varetype');
       ok(!body.includes('Nakkepude til Secretlab'), 'reservedele vises ikke som sammenligninger');
       if (cards.length === 3) {
-        ok(shown === '2400' && body.includes('af 3 annoncer'), 'tre hele stole giver 2.400 kr. i denne test');
+        ok(shown === '2150' && body.includes('af 3 annoncer'), 'tre hele stole giver 2.150 kr. (2.400 minus 10 %) i denne test');
       } else {
         ok(shown === '' && body.includes('Intet sikkert prisforslag'), 'én hel stol giver intet automatisk prisforslag');
         await t.page.fill('#price-input', '2150');

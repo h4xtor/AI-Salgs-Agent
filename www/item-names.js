@@ -129,13 +129,21 @@ tool|værktøjskasse|verktygslåda|toolbox
 tool|stige|stege|ladder
 tool|økse|yxa|axe
 tool|højtryksrenser|högtryckstvätt|pressure washer
-clothing|jakke|jacka|jacket, blazer
+clothing|jakke|jacka|jacket
+clothing|blazer|kavaj|blazer, suit jacket
+clothing|cardigan|kofta|cardigan
+clothing|bluse|blus|blouse
+clothing|tanktop|linne|tank top
+clothing|crop top|crop top|crop top, cropped top
+clothing|leggings|leggings|leggings, tights
+clothing|buksedragt|jumpsuit|jumpsuit, romper
+clothing|vest|väst|vest, waistcoat, gilet
 clothing|frakke|kappa|coat
 clothing|dunjakke|dunjacka|puffer jacket
-clothing|trøje|tröja|sweater, pullover, jumper, cardigan
+clothing|trøje|tröja|sweater, pullover, jumper
 clothing|hættetrøje|huvtröja|hoodie, sweatshirt
 clothing|t-shirt|t-shirt|t-shirt, tshirt, tee
-clothing|skjorte|skjorta|shirt, blouse
+clothing|skjorte|skjorta|shirt
 clothing|kjole|klänning|dress
 clothing|nederdel|kjol|skirt
 clothing|bukser|byxor|trousers, pants
