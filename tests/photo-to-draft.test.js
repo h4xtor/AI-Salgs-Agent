@@ -499,6 +499,102 @@ test('condition chosen on the finished listing changes only the condition text',
   assert.deepEqual(await own(), ['Min egen titel', 'Min egen tekst.\nKøber betaler fragt.']);
 });
 
+test('Tradera Google button hands two photos and Swedish text in SEK to the browser and never publishes', async t => {
+  if (baseline) return;
+  const page = await session(t, { answer: 'Item: kick scooter\nBrand: none\nModel: none\nColour: dark blue\nMaterial: metal\nAllowed: yes',
+    settings: { platforms: { ebay: false, dba: false, gul: false, tradera: true, facebook: false } } });
+  await page.evaluate(() => {
+    const ai = window.__LOCALAI_MOCK;
+    ai.status = async () => ({ downloaded: true, loaded: true, backend: 'cpu', totalRam: 5600000000 });
+    local.status = { downloaded: true, totalRam: 5600000000 };
+    // Appens loginvindue melder, at sælgeren trykkede på Traderas Google-knap.
+    ai.openPublisher = async (payload) => { flow.exports.push(payload); return { closed: true, google: true }; };
+    ai.savePhotos = async ({ images }) => { flow.saved = images.length; return { saved: images.length }; };
+    ai.traderaWindow = async (o) => { (flow.tabs ||= []).push({ ...o, clip: await navigator.clipboard.readText() }); };
+  });
+  const dialogs = [];
+  page.on('dialog', d => { dialogs.push(d.message()); d.accept(); });
+  await page.locator('#file-gallery').setInputFiles(await Promise.all([photo('front'), photo('back', { width: 1200, height: 1600 })]));
+  await page.waitForFunction(() => document.querySelectorAll('.shot').length === 2);
+  if (await run(page)) await page.locator('#btn-confirm').click();
+  await page.locator('#l-title').waitFor();
+  await page.locator('#price-input').fill('300');
+  await page.locator('#price-input').dispatchEvent('change');
+  await page.locator('#btn-publish').click();
+  await page.waitForFunction(() => flow.tabs?.length === 1, null, { timeout: 8000 });
+  const read = await page.evaluate(() => ({ flow, google: localStorage.getItem('sr.market.tradera.google'), data: publishData('tradera') }));
+  assert.deepEqual(read.flow.exports.map(x => x.url), ['https://www.tradera.com/selling/new']);
+  assert.equal(read.flow.saved, 2);
+  assert.deepEqual(read.flow.tabs.map(x => x.listing), [true]);
+  assert.equal(read.data.title, 'Sparkcykel, mörkblå');
+  assert.match(read.data.description, /^Sparkcykel\.\nFärg: mörkblå\n/);
+  assert.equal(read.flow.tabs[0].clip, read.data.title, 'titlen kopieres sidst og ligger øverst');
+  assert.ok(Number.isInteger(read.data.priceSek) && read.data.priceSek > 0);
+  assert.match(dialogs.join('\n'), new RegExp(`De 2 billeder[^]*Pris \\(${read.data.priceSek} SEK\\)`));
+  assert.match(dialogs.join('\n'), /Appen udgiver aldrig/);
+  assert.equal(read.google, 'true');
+  // Næste gang går Tradera direkte til browseren uden appens loginvindue.
+  await page.locator('#btn-publish').click();
+  await page.waitForFunction(() => flow.tabs.length === 2, null, { timeout: 8000 });
+  assert.equal(await page.evaluate(() => flow.exports.filter(x => x.url.includes('tradera')).length), 1);
+});
+
+test('Tradera API prepares two photos, Swedish text and SEK price and publishes only on the seller tap', async t => {
+  if (baseline) return;
+  const page = await session(t, { answer: 'Item: kick scooter\nBrand: none\nModel: none\nColour: dark blue\nMaterial: metal\nAllowed: yes',
+    settings: { platforms: { ebay: false, dba: false, gul: false, tradera: true, facebook: false } } });
+  await page.evaluate(() => {
+    const ai = window.__LOCALAI_MOCK;
+    ai.status = async () => ({ downloaded: true, loaded: true, backend: 'cpu', totalRam: 5600000000 });
+    local.status = { downloaded: true, totalRam: 5600000000 };
+    ai.openPublisher = async (payload) => { flow.exports.push(payload); return { closed: true }; };
+    ai.traderaWindow = async (o) => { (flow.tabs ||= []).push(o); flow.connected = true; };
+    flow.api = [];
+    // Serveren svarer som Tradera-relayet. Sælgeren er ikke forbundet endnu.
+    window.__TRADERA_MOCK = { tradera: async ({ path, data }) => {
+      flow.api.push({ path, data });
+      return ({
+        status: { connected: !!flow.connected },
+        start: { url: 'https://api.tradera.com/token-login?appId=1008513&pkey=p&skey=s' },
+        categories: { categories: [{ id: 11, path: 'Sport › Sparkcyklar' }, { id: 12, path: 'Sport › Cyklar' }] },
+        conditions: { id: 7, values: ['Oanvänt', 'Mycket gott skick', 'Gott skick'], required: true },
+        prepare: { requestId: 501, itemId: 9001, images: data.images?.length },
+        publish: { committed: true },
+      })[path];
+    } };
+  });
+  const dialogs = [];
+  page.on('dialog', d => { dialogs.push(d.message()); d.accept(); });
+  await page.locator('#file-gallery').setInputFiles(await Promise.all([photo('front'), photo('back', { width: 1200, height: 1600 })]));
+  await page.waitForFunction(() => document.querySelectorAll('.shot').length === 2);
+  if (await run(page)) await page.locator('#btn-confirm').click();
+  await page.locator('#l-title').waitFor();
+  await page.locator('#price-input').fill('300');
+  await page.locator('#price-input').dispatchEvent('change');
+  await page.locator('#btn-publish').click();
+  await page.locator('#tradera-condition:not([disabled])').waitFor();
+  await page.locator('#tradera-condition').selectOption('Gott skick');
+  await page.locator('#tradera-prepare').click();
+  await page.locator('#tradera-publish').waitFor();
+  const read = await page.evaluate(() => ({ flow, data: publishData('tradera') }));
+  assert.deepEqual(read.flow.tabs, [{ url: 'https://api.tradera.com/token-login?appId=1008513&pkey=p&skey=s' }]);
+  assert.deepEqual(read.flow.exports, [], 'the app WebView is not used');
+  const prep = read.flow.api.find(c => c.path === 'prepare').data;
+  assert.equal(prep.title, 'Sparkcykel, mörkblå');
+  assert.match(prep.description, /^Sparkcykel\.\nFärg: mörkblå\n/);
+  assert.equal(prep.priceSek, read.data.priceSek);
+  assert.ok(Number.isInteger(prep.priceSek) && prep.priceSek > 0);
+  assert.equal(prep.categoryId, 11);
+  assert.deepEqual(prep.condition, { id: 7, value: 'Gott skick' });
+  assert.equal(prep.images.length, 2);
+  assert.ok(prep.images.every(s => s.startsWith('/9j/')), 'raw JPEG base64 without data-URL prefix');
+  assert.ok(!read.flow.api.some(c => c.path === 'publish'), 'nothing is published before the tap');
+  assert.match(dialogs.join('\n'), /Log ind, som du plejer \(fx Google eller e-mail\)/);
+  await page.locator('#tradera-later').click();
+  await page.waitForFunction(() => !document.querySelector('#tradera-ready'));
+  assert.ok(!(await page.evaluate(() => flow.api.some(c => c.path === 'publish'))), '"Ikke nu" never publishes');
+});
+
 test('publish blocks over-long title and empty description until the seller fixes them', async t => {
   if (baseline) return;
   const page = await session(t, { ident: words.laptop, ocr: [laptopLines] });

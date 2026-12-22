@@ -1,0 +1,14 @@
+// Tradera relay next to the Vision relay. TRADERA_APP_KEY is a secret: `npx wrangler secret put TRADERA_APP_KEY`.
+{
+  "name": "aisalg-tradera-test",
+  "main": "worker.mjs",
+  "compatibility_date": "2026-12-01",
+  "workers_dev": true,
+  "vars": {
+    "TRADERA_APP_ID": "1008513",
+    "TRADERA_PUBLIC_KEY": "7cb79fd7-8387-4c01-b0f9-f75bae954edd"
+  },
+  "d1_databases": [
+    { "binding": "DB", "database_name": "aisalg-vision-test", "database_id": "36711106-7f79-4793-964b-231190daddeb" }
+  ]
+}
