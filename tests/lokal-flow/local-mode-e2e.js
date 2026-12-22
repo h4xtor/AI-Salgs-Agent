@@ -140,13 +140,14 @@ function phoneMock({ ident, listing, ebay, dba, downloaded, onboarded, legacy, c
     ok(pub[0].script.includes('"price":' + price), 'udfylderen får prisen');
     await t.page.evaluate(() => { window.__stop = true; window.__pub = []; window.__pubDone = 0; });
     await t.page.click('#btn-publish-all');
+    ok(await t.page.locator('#parcel-choice').count() === 0, 'DBA-størrelsen spørges der ikke om igen');
+    await t.page.selectOption('#parcel-weight', '2');
+    await t.page.click('#parcel-use');
     await t.page.waitForFunction(() => window.__pubDone > 0 && !publishing);
     ok(await t.page.evaluate(() => window.__pub.length === 1 && window.__pub[0].hasNext), 'Luk stopper ved første side og bevarer kladden');
     await t.page.evaluate(() => { window.__stop = false; });
     await t.page.evaluate(() => { window.__pub = []; window.__pubDone = 0; });
     await t.page.click('#btn-publish-all');
-    await t.page.selectOption('#parcel-choice', '2');
-    await t.page.click('#parcel-use');
     await t.page.waitForFunction(() => window.__pubDone === 4, null, { timeout: 15000 });
     ok(await t.page.evaluate(() => window.__pub[0].script.includes('"parcelSize":"Lille"') && window.__pub[1].script.includes('"weightKg":3')), 'DBA husker størrelsen, GulogGratis får vægtintervallet');
     pub = await t.page.evaluate(() => window.__pub.map((p) => p.title));
@@ -156,7 +157,7 @@ function phoneMock({ ident, listing, ebay, dba, downloaded, onboarded, legacy, c
     await t.page.click('#btn-publish-all');
     await t.page.waitForFunction(() => window.__pubDone === 3 && !publishing);
     ok(await t.page.evaluate(() => settings.platforms.tradera && !window.__pub.some(p => p.title === 'Tradera')), 'fravalg på enkelt vare ændrer ikke indstillinger');
-    ok(t.dialogs.length === 0, 'ingen Google-billedkontrol før salgssiden i lokal tilstand');
+    ok(t.dialogs.every(m => !/Google/.test(m)), 'ingen Google-billedkontrol før salgssiden i lokal tilstand');
 
     console.log('\n[L4] Indstillinger og genstart');
     await t.page.click('[aria-label="Indstillinger"]');

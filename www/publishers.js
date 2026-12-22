@@ -85,7 +85,7 @@
       }
       if (input?.matches('input[type=file]:enabled') && d.images?.length) S.photosSent = true;
       const selected = await upload(input, d.images);
-      mark('img', selected, selected ? 'Valgt i formularen: ' + d.images.length + '. Tjek, at alle fotos vises.' : 'Tjek fotos på siden, og tilføj dem, hvis de mangler.');
+      mark('img', selected && 'guess', selected ? 'Valgt i formularen: ' + d.images.length + '. Tjek, at alle fotos vises.' : 'Tjek fotos på siden, og tilføj dem, hvis de mangler.');
     }
     // Vælg kun en entydig kategori, der matcher varens type i sidste led.
     // Første forslag kan fx være tilbehør til varen.
@@ -440,15 +440,17 @@
     function byLabel(re) {
       return [...document.querySelectorAll('input,textarea,select')].find((e) => e.labels && e.labels[0] && re.test(e.labels[0].innerText.trim()));
     }
+    // true = læst tilbage fra siden, 'guess' = udfyldt, men et gæt eller ubekræftet, ellers mangler det.
     function mark(key, ok, text) {
       S.done[key] = !!ok;
       S.log = S.log.filter(l => l.key !== key);
-      S.log.push({ key, ok: !!ok, text });
+      S.log.push({ key, ok: ok !== 'guess' && !!ok, guess: ok === 'guess', text });
       const fields = ['title', 'desc', 'price', 'img'];
       if (ebayDraft() && document.querySelector('button[name="attributes.Type"]')) fields.push('ptype');
       const filled = fields.filter(k => S.done[k] && (k !== 'img' || photoCount() === d.images?.length)).length;
       S.progress = Math.min(S.done.required === false ? 95 : 100, 20 + Math.round(80 * filled / fields.length));
     }
+    const rank = l => l.ok ? 2 : l.guess ? 1 : 0;
     function banner(extra) {
       if (S.bannerDismissed) return;
       S.bannerNote = extra;
@@ -471,9 +473,15 @@
       b.style.maxHeight = '38vh';
       b.style.overflowY = 'auto';
       b.style.display = 'block';
-      const lines = S.log.map((l) => (l.ok ? '✓ ' : '• Tjek: ') + l.text);
+      const lines = [...S.log].sort((a, b) => rank(a) - rank(b)).map((l) => [['✗ Mangler: ', '! Tjek: ', '✓ '][rank(l)] + l.text, ['#ffb4a2', '#ffd76a', '#9be7b4'][rank(l)]]);
       b.innerHTML = '';
       const h = document.createElement('b'); h.textContent = 'Salgsagenten'; b.appendChild(h);
+      const count = n => S.log.filter(l => rank(l) === n).length;
+      if (S.log.length) {
+        const summary = document.createElement('div'); summary.id = '__sa_count';
+        summary.textContent = [count(2) && '✓ ' + count(2) + ' udfyldt', count(1) && '! ' + count(1) + ' skal tjekkes', count(0) && '✗ ' + count(0) + ' mangler'].filter(Boolean).join('   ');
+        b.appendChild(summary);
+      }
       const targets = guideTargets();
       if (targets.length && site !== 'tradera') {
         const next = document.createElement('button');
@@ -484,9 +492,9 @@
         b.appendChild(next);
       }
       const compact = d.compactGuide && !dbaDelivery() && !/\/sl\/prelist\//.test(location.pathname) && S.log.length > 0;
-      const messages = compact ? (targets.length ? ['Tjek det markerede felt.'] :
-        [S.log.find(l => !l.ok)?.text || extra]) : lines.concat(extra ? [extra] : []);
-      for (const t of messages.filter(Boolean)) { const p = document.createElement('div'); p.textContent = t; b.appendChild(p); }
+      const open = lines.filter(([, colour]) => colour !== '#9be7b4');
+      const messages = compact ? (open.length ? open.slice(0, 4) : [[extra]]) : lines.concat(extra ? [[extra]] : []);
+      for (const [t, colour] of messages.filter(([t]) => t)) { const p = document.createElement('div'); p.textContent = t; if (colour) p.style.color = colour; b.appendChild(p); }
       const f = document.createElement('div'); f.style.opacity = '.75'; f.style.marginTop = '4px';
       f.textContent = compact ? 'Tryk for at skjule' : 'Tjek annoncen og tryk selv på udgiv. Tryk her for at skjule.'; b.appendChild(f);
     }
@@ -509,14 +517,14 @@
       const radios = await waitFor(() => { const all = [...document.querySelectorAll('w-radio[name=package-size]')]; return all.length ? all : null; });
       const chosen = r => r.checked || r.hasAttribute('checked') || !!r.shadowRoot?.querySelector('input')?.checked;
       const current = (radios || []).find(chosen);
-      const desired = !d.manualParcel && (d.parcelSize || wanted);
+      const desired = d.pickupOnly ? pickup : !d.manualParcel && (d.parcelSize || wanted);
       const target = desired && (radios || []).find(r => norm(title(r)) === norm(desired));
-      const pick = d.parcelSize && !S.parcelApplied ? target : current || target;
+      const pick = (d.parcelSize || d.pickupOnly) && !S.parcelApplied ? target : current || target;
       if (pick) S.parcelApplied = true;
       if (pick && !chosen(pick) && canEdit()) { (pick.shadowRoot?.querySelector('input') || pick).click(); await sleep(500); }
-      const estimate = d.parcelSize ? '' : packed ? ' · ' + sides.join(' × ') + ' cm, ' + kg.toLocaleString('da-DK') + ' kg (skøn, tjek størrelsen)' :
+      const estimate = d.parcelSize || d.pickupOnly ? '' : packed ? ' · ' + sides.join(' × ') + ' cm, ' + kg.toLocaleString('da-DK') + ' kg (skøn, tjek størrelsen)' :
         d.weightEstimated ? ' (skøn, tjek størrelsen)' : '';
-      if (pick && chosen(pick)) mark('ship', !estimate, 'Pakke · ' + title(pick).trim() + estimate);
+      if (pick && chosen(pick)) mark('ship', estimate ? 'guess' : true, 'Pakke · ' + title(pick).trim() + estimate);
       else mark('ship', false, 'Vælg pakkestørrelse');
       banner('Tryk selv på Fortsæt. Dér siger du ja til DBA’s vilkår for Fiks færdig. Vælg bagefter den gratis annonce.');
     }
@@ -679,12 +687,14 @@
         const main = { electronics: 'elektronik', clothing: 'mode & skønhed', shoes: 'mode & skønhed', jewelry: 'mode & skønhed',
           furniture: 'bolig & have', decor: 'bolig & have', kitchen: 'bolig & have', garden: 'bolig & have', tool: 'værktøj & byggematerialer',
           toy: 'til børn', baby: 'til børn', sport: 'sport & fritid', vehicle_part: 'bil, mc & køretøjer', book_media: 'underholdning & læring' }[d.itemType];
-        const pick = matchingCategory(sugg || [], label) || (main && (sugg || []).find(r => norm(label(r).split('/')[0]) === main));
+        const exact = matchingCategory(sugg || [], label);
+        const pick = exact || (main && (sugg || []).find(r => norm(label(r).split('/')[0]) === main));
         if (pick && canEdit() && !edited(pick)) {
           const txt = label(pick);
           pick.click(); await sleep(1500);
           // Listen med forslag forsvinder, når valget er taget; så står kategorien på en knap.
-          mark('cat', pick.isConnected ? pick.checked : [...document.querySelectorAll('button')].some(b => visible(b) && norm(b.innerText) === norm(txt)), 'Kategori: ' + txt);
+          const taken = pick.isConnected ? pick.checked : [...document.querySelectorAll('button')].some(b => visible(b) && norm(b.innerText) === norm(txt));
+          mark('cat', taken && (exact ? true : 'guess'), 'Kategori: ' + txt + (exact ? '' : ' (mit bedste gæt)'));
         } else if (!S.done.sub && !S.done.cat) mark('cat', false, 'Vælg hovedkategori og underkategori på GulogGratis');
       }
       const title = await waitFor(() => document.getElementById('title') || document.querySelector('input[name=title]'), 4500);
@@ -701,7 +711,7 @@
       ]) {
         if (S.done[key] || !choices.some(Boolean)) continue;
         const got = await ggPick(pattern, choices);
-        if (got) mark(key, key !== 'ship' || !d.weightEstimated, name + ' · ' + got + (key === 'ship' && d.weightEstimated ? ' (skøn, tjek vægt)' : ''));
+        if (got) mark(key, key !== 'ship' || !d.weightEstimated ? true : 'guess', name + ' · ' + got + (key === 'ship' && d.weightEstimated ? ' (skøn, tjek vægt)' : ''));
       }
       for (let round = 0; round < 3 && canEdit(); round++) {
         refillText();
@@ -1069,7 +1079,30 @@
       });
   }
 
-  const api = { SITES, SA_FILL, script: (site, data) => `(${SA_FILL.toString()})(${JSON.stringify(site)}, ${JSON.stringify(data)});` };
+  /* Trykker sælgerens eget cookievalg. Kun en entydig knap i en boks, der handler om cookies, og kun på selve siden.
+     Ligger spørgsmålet i en fremmed ramme, kan og må koden ikke nå det, og så vælger sælgeren selv. */
+  function SA_COOKIES(choice) {
+    if (window.__saCookies) return;
+    window.__saCookies = true;
+    const wanted = choice === 'all'
+      ? /^(?:accepter|acceptér|tillad|godkend|acceptera|godkänn|accept|allow) (?:alle|alla|all)(?: cookies| kakor)?$/
+      : /^(?:(?:kun|endast|only) (?:nødvendige|nödvändiga|necessary|essential)(?: cookies| kakor)?|(?:afvis|avvisa|neka|decline|reject) (?:alle|alla|all|valgfrie|valgfri|valfria|optional)(?: cookies| kakor)?|decline all)$/;
+    const seen = el => el.isConnected && el.getClientRects().length > 0;
+    let left = 16;
+    const press = () => {
+      const hits = [...document.querySelectorAll('button,[role=button]')].filter(el => {
+        const text = String(el.innerText || el.getAttribute('aria-label') || '').trim().toLowerCase().replace(/\s+/g, ' ');
+        if (!seen(el) || !wanted.test(text) || el.closest('form[action*="login"]')) return false;
+        for (let box = el.parentElement, i = 0; box && box !== document.body && i < 8; box = box.parentElement, i++) if (/cookie|kakor/i.test(box.innerText)) return true;
+        return false;
+      });
+      if (hits.length === 1) return hits[0].click();
+      if (--left > 0) setTimeout(press, 500);
+    };
+    press();
+  }
+
+  const api = { SITES, SA_FILL, SA_COOKIES, cookieScript: (choice) => `(${SA_COOKIES.toString()})(${JSON.stringify(choice)});`, script: (site, data) => `(${SA_FILL.toString()})(${JSON.stringify(site)}, ${JSON.stringify(data)});` };
   if (typeof module !== 'undefined' && module.exports) module.exports = api;
   else root.Publishers = api;
 })(typeof window !== 'undefined' ? window : globalThis);

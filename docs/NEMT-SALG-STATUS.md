@@ -1,0 +1,69 @@
+# Nemt salg: status, opsætning og prøvekørsel
+
+Gælder branchen `claude/nemt-salg`, der bygger på `test/vision-stable` (Vision Test 18). Kilder: PR #91 og #92 er flettet ind. Idéen om at filtrere tilbehør kommer fra PR #83 og er skrevet på ny.
+
+## Salgssider
+
+| Side | Udfyldning | Login | Priser | Kendte grænser |
+|---|---|---|---|---|
+| DBA | Appens eget vindue | Tjekkes usynligt højst én gang i døgnet | Annoncepriser, 10 % trukket fra | Pakkestørrelse vælges. Fragtfirma (DAO) vælger sælgeren selv, for knappen er ikke verificeret. |
+| GulogGratis | Appens eget vindue | Som DBA | Annoncepriser, 10 % trukket fra | Kategori kan være et gæt og vises gult. |
+| Facebook Marketplace | Appens eget vindue | Som DBA | Ingen automatisk prissøgning | Kun link til egen søgning. |
+| eBay | Appens eget vindue | Som DBA | Solgte varer først | "Best offer accepted" tæller ikke som salgspris. |
+| Tradera | Officielt API; browser som reserve | API-login. Google-login i browseren kan ikke tjekkes og vises gult | Ikke brugt endnu | Login via API mangler en vellykket prøve. |
+
+eBay, DBA og GulogGratis læses som almindelige websider på telefonen. Det er samme metode og samme risiko i forhold til sidernes vilkår som før. Beder en side om robot-tjek, stopper søgningen dér, og appen omgår det ikke.
+
+## Hvad er nyt, og hvad er bevaret
+
+- Bevaret: Vision-relæ, lokal model, OCR, valutakurser, felter pr. salgsside, historik og gemte kladder. Gamle varer kan åbnes uden ændringer.
+- Nye filer: `photo-flow.js`, `confirm-card.js`, `clothing.js`, `price-filter.js`, `parcel.js`, `login-check.js`, `dba-categories.js`.
+- Appen trykker aldrig Udgiv på en salgsside. Eneste undtagelse er sælgerens eget tryk på **Udgiv på Tradera** i appen.
+
+## De 12 onde tests
+
+| # | Situation | Status |
+|---|---|---|
+| 1 | To fotos: stopper og spørger | Automatisk test |
+| 2 | Samme foto igen: ingen ekstra opslag | Automatisk test |
+| 3 | 80 % og 100 % af 900 opslag | Automatisk test. Optællingen kræver, at Vision-serveren opdateres |
+| 4 | Én side logget ud | Automatisk test med efterlignet svar |
+| 5 | Login eller 2FA udløber undervejs | Kladden er gemt. Skal prøves på telefon |
+| 6 | Cover eller tom æske prissættes ikke som varen | Automatisk test |
+| 7 | En side blokerer | Automatisk test for prissøgning. Formularer skal prøves på telefon |
+| 8 | To prisgrupper giver advarsel | Automatisk test |
+| 9 | `1.250` og `1250.00` | Automatisk test |
+| 10 | Tradera har travlt eller afviser login | Automatisk test |
+| 11 | Ingen falske flueben | Automatisk test. Rigtige formularer skal prøves på telefon |
+| 12 | Dobbelt tryk eller dobbelt annonce | Automatisk test. Uden for Tradera kan appen kun spørge, for den kan ikke se, om du trykkede Udgiv |
+
+## Nøgler og indstillinger
+
+Ingen af dem må ligge i Git, chat eller logs.
+
+- Cloudflare, Vision-server: `VISION_KEY` (secret).
+- Cloudflare, Tradera-server: `TRADERA_APP_KEY` (secret), `TRADERA_APP_ID`, `TRADERA_PUBLIC_KEY`.
+- Android-byg: `salgsVisionRelay` (Gradle-egenskab, kun preview). Uden den kører appen kun lokalt.
+- Claude/OpenRouter: valgfri egen nøgle under Indstillinger på telefonen.
+
+## Prøvekørsel uden at udgive (DRY_RUN)
+
+Appen har ingen særskilt `DRY_RUN`-variabel. Brug i stedet:
+
+1. **Prøv uden upload** på skærmen "Hvor vil du sælge?". Hele flowet virker, men ingen salgsside åbnes.
+2. Rigtig formular: tryk Upload, se tjeklisten, og luk med X. Der udgives kun, hvis du selv trykker Udgiv.
+3. På computer: `npm ci`, `npm run test:unit`, `node --test tests/photo-to-draft.test.js`, `node tests/lokal-flow/local-mode-e2e.js`. Alt kører mod efterlignede sider.
+
+## Fem faste testfotos
+
+Tag dem én gang, og brug de samme hver gang.
+
+1. **Kjole eller trøje med synligt mærke** (hel, bagside, nakkemærke). Forventet: mærke og størrelse aflæst, tre priser, lille pakke.
+2. **Sneakers med størrelsesmærke i pløsen.** Forventet: EU-størrelse, ikke UK eller US.
+3. **iPhone-cover alene.** Forventet: vises som cover, aldrig med pris som en telefon.
+4. **Tom PlayStation-æske.** Forventet: du kan rette varen, og konsolpriser bruges ikke.
+5. **Jakke og taske på samme billede.** Forventet: appen spørger, hvad du sælger, og tilbyder at klippe.
+
+## Senere
+
+Påmindelse om solgt (ikke hvor siden selv markerer det), forslag om lavere pris efter ca. en uge, stregkode, kort fotoguide med video, overblik over kommentarer, flere varer i træk og Tradera-salgspriser.

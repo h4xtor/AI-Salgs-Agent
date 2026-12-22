@@ -475,6 +475,76 @@ class LocalAiPlugin : Plugin() {
         }
     }
 
+    private val loginProbe = """(function(){
+        var shown = function(e){ return e.getClientRects().length > 0; };
+        var password = Array.from(document.querySelectorAll('input[type=password]')).some(shown);
+        var link = Array.from(document.querySelectorAll('a,button')).some(function(e){
+            return shown(e) && /^(log ind|log på|login|sign in|log in|logga in)$/i.test((e.innerText || '').trim()); });
+        return (password ? 'PASSWORD ' : '') + (link ? 'LINK' : '');
+    })()"""
+
+    // Åbner salgssidens "opret annonce" usynligt med sælgerens egen browserprofil og fortæller, hvor siden endte.
+    // Intet udfyldes eller trykkes, og hverken cookies eller sidens indhold forlader metoden.
+    @SuppressLint("SetJavaScriptEnabled")
+    @PluginMethod
+    fun checkLogin(call: PluginCall) {
+        val url = call.getString("url") ?: return call.reject("Mangler adresse")
+        val account = call.getString("account")?.takeIf { it.matches(Regex("a:[a-f0-9]{64}")) }
+            ?: return call.reject("Log ind i appen først")
+        val allowed = listOf("https://www.ebay.com/", "https://www.dba.dk/", "https://www.guloggratis.dk/", "https://www.tradera.com/", "https://www.facebook.com/marketplace/")
+        if (allowed.none { url.startsWith(it) }) return call.reject("Siden er ikke tilladt")
+        main.post {
+            val act = activity ?: return@post call.reject("Appen er ikke åben")
+            if (publisherView != null) return@post call.reject("Salgssiden er åben")
+            val multiProfile = WebViewFeature.isFeatureSupported(WebViewFeature.MULTI_PROFILE)
+            if (!multiProfile) {
+                val owner = context.getSharedPreferences("marketplace_session", Context.MODE_PRIVATE).getString("owner", null)
+                if (owner != account) return@post call.reject("Kontoen er ikke brugt på salgssiderne endnu")
+            }
+            val root = act.window.decorView as ViewGroup
+            val web = WebView(act)
+            if (multiProfile) WebViewCompat.setProfile(web, "market-" + account.substring(2))
+            val done = AtomicBoolean(false)
+            var failed = false
+            var pending: Runnable? = null
+            fun finish(password: Boolean, loginLink: Boolean) {
+                if (!done.compareAndSet(false, true)) return
+                pending?.let { main.removeCallbacks(it) }
+                val parsed = android.net.Uri.parse(web.url ?: url)
+                call.resolve(JSObject().apply {
+                    put("url", "https://" + parsed.host.orEmpty() + parsed.path.orEmpty())
+                    put("failed", failed)
+                    put("password", password)
+                    put("loginLink", loginLink)
+                })
+                main.post { try { root.removeView(web); web.stopLoading(); web.destroy() } catch (_: Throwable) {} }
+            }
+            web.settings.javaScriptEnabled = true
+            web.settings.domStorageEnabled = true
+            web.settings.blockNetworkImage = true
+            web.visibility = View.INVISIBLE
+            web.webViewClient = object : WebViewClient() {
+                override fun shouldOverrideUrlLoading(view: WebView, request: WebResourceRequest) = request.url.scheme != "https"
+                override fun onReceivedError(view: WebView, request: WebResourceRequest, error: android.webkit.WebResourceError) {
+                    if (request.isForMainFrame) failed = true
+                }
+                override fun onReceivedHttpError(view: WebView, request: WebResourceRequest, response: android.webkit.WebResourceResponse) {
+                    if (request.isForMainFrame) failed = true
+                }
+                override fun onPageFinished(view: WebView, finishedUrl: String) {
+                    pending?.let { main.removeCallbacks(it) }
+                    pending = Runnable {
+                        if (done.get()) return@Runnable
+                        view.evaluateJavascript(loginProbe) { value -> finish(value?.contains("PASSWORD") == true, value?.contains("LINK") == true) }
+                    }.also { main.postDelayed(it, 2500) }
+                }
+            }
+            root.addView(web, FrameLayout.LayoutParams(1, 1))
+            main.postDelayed({ if (!done.get()) { failed = true; finish(false, false) } }, 20_000)
+            web.loadUrl(url)
+        }
+    }
+
     // ---------------- salgsside-vindue ----------------
     private var publisherView: View? = null
     private var publisherWeb: WebView? = null
@@ -546,6 +616,7 @@ class LocalAiPlugin : Plugin() {
         val setup = call.getBoolean("setup") == true
         val hasNext = !setup && call.getBoolean("hasNext") == true
         val script = if (setup) "" else call.getString("script") ?: ""
+        val cookieScript = call.getString("cookieScript") ?: ""
         val title = call.getString("title") ?: "Salgsside"
         val account = call.getString("account")?.takeIf { it.matches(Regex("a:[a-f0-9]{64}")) }
             ?: return call.reject("Log ind i appen først")
@@ -805,6 +876,8 @@ class LocalAiPlugin : Plugin() {
                             setup -> " · Vælg Log ind på siden"
                             else -> ""
                         }
+                    // Sælgerens eget cookievalg fra opsætningen. Kører kun på salgssidens egne sider.
+                    if (cookieScript.isNotEmpty() && !failed && isSellerPage(finishedUrl)) web.evaluateJavascript(cookieScript, null)
                     main.removeCallbacks(runFill)
                     if (canFill()) main.postDelayed(runFill, 1500)
                 }

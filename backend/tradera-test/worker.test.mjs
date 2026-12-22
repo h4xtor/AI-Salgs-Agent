@@ -135,3 +135,21 @@ test('an expired or missing seller token asks for a new login', async () => {
   const res = await call('/tradera/prepare', { title: 'Sparkcykel', description: 'Sparkcykel.', priceSek: 370, categoryId: 11, images: [jpeg] });
   assert.deepEqual([res.status, res.data.error], [401, 'login']);
 });
+
+test('a busy Tradera is asked again with a pause, and a failed publish is never repeated', async () => {
+  env.RETRY_MS = 1;
+  await connect();
+  const inner = globalThis.fetch;
+  let refuse = 2, seen = 0, status = 429;
+  globalThis.fetch = async (url, init) => /attribute-definitions|commit/.test(url) && (seen++, refuse-- > 0) ? new Response('', { status }) : inner(url, init);
+  assert.equal((await call('/tradera/conditions', { categoryId: 11 })).status, 200);
+  assert.equal(seen, 3);
+  refuse = 9; seen = 0;
+  const busy = await call('/tradera/conditions', { categoryId: 11 });
+  assert.deepEqual([busy.status, busy.data.error, seen], [429, 'busy', 3]);
+  const jpeg = b64(Buffer.from([0xff, 0xd8, 0xff, 1]));
+  await call('/tradera/prepare', { title: 'Sparkcykel', description: 'Sparkcykel.', priceSek: 370, categoryId: 11, images: [jpeg] });
+  refuse = 9; seen = 0; status = 500;
+  assert.equal((await call('/tradera/publish', { requestId: 501 })).status, 502);
+  assert.equal(seen, 1);
+});

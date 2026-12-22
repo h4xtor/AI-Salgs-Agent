@@ -25,6 +25,14 @@
     return /jeans|bukser/i.test(typeOf(ident)) ? [...LETTERS, ...range(34, 46, 2), ...range(24, 38, 1).map(n => 'W' + n)] : [...LETTERS, ...range(34, 46, 2)];
   }
 
+  // Skøn over den pakkede vare: [kg, cm, cm, cm]. Kun til pakkevalget, aldrig som fakta i annoncen.
+  const PACKED = [[/støvle/i, 1.8, 40, 30, 15], [/frakke|dunjakke|vinterjakke/i, 1.5, 40, 35, 14], [/jakke|blazer|jakkesæt/i, 1, 38, 30, 10],
+    [/jeans|bukser|hættetrøje|sweater|cardigan|trøje/i, 0.8, 35, 28, 8], [/taske|rygsæk/i, 0.9, 40, 30, 14]];
+  function parcel(ident) {
+    const [, kg, ...cm] = PACKED.find(([re]) => re.test(typeOf(ident))) || (ident.itemType === 'shoes' ? [null, 1.2, 35, 24, 13] : [null, 0.4, 33, 25, 5]);
+    return { cm, kg };
+  }
+
   /* ---------- aflæs vaskemærket ---------- */
   const FIBRES = [
     ['bomuld', 'bomull', 'cotton', 'coton|baumwolle|algod[oó]n|katoen'], ['uld', 'ull', 'wool', 'laine|wolle|lana'],
@@ -134,7 +142,7 @@
     return { suggestion: BRANDS.find(b => !COMMON.has(key(b)) && seen.some(l => l.includes(' ' + key(b) + ' '))) || '' };
   }
 
-  const api = { GENDERS, CONDITIONS, COLOURS, BRANDS, isWear, needsSize, sizes, material, labelSize, genderHint, title, intro, translatedDetails, brand };
+  const api = { GENDERS, CONDITIONS, COLOURS, BRANDS, isWear, needsSize, sizes, parcel, material, labelSize, genderHint, title, intro, translatedDetails, brand };
   if (typeof module !== 'undefined' && module.exports) module.exports = api;
   else root.Clothing = api;
 })(typeof window !== 'undefined' ? window : globalThis);

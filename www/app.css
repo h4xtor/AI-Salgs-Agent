@@ -52,6 +52,8 @@ body { padding: env(safe-area-inset-top) env(safe-area-inset-right) env(safe-are
 .job-status .hint { margin: 0; font-variant-numeric: tabular-nums; }
 .upload-choices { display: grid; grid-template-columns: repeat(auto-fit, minmax(138px, 1fr)); gap: 8px; margin: 22px 0 12px; }
 .upload-choices legend { font-weight: 700; padding: 0 5px; }
+.upload-choices .chip-line { grid-column: 1 / -1; }
+.upload-choices ~ .chip-field, .upload-choices ~ .field { margin-bottom: 16px; }
 button, input, select, textarea { font: inherit; color: inherit; }
 [hidden] { display: none !important; }
 
@@ -269,6 +271,16 @@ textarea { min-height: 150px; resize: vertical; line-height: 1.5; }
 .overview-chips { display: flex; flex-wrap: wrap; gap: 6px; }
 .chip { font-size: 0.78rem; padding: 3px 8px; border-radius: 999px; border: 1px solid var(--line); color: var(--ink-soft); }
 .chip-open { border-color: #4caf50; font-weight: 600; }
+button.chip { background: var(--card); min-height: 40px; padding: 4px 12px; cursor: pointer; font-family: inherit; }
+.chip-live { background: #e3f4ec; color: #145a3d; border-color: #145a3d; }
+.fav { width: 48px; height: 48px; flex: none; border: 0; background: none; font-size: 1.5rem; line-height: 1; color: var(--ink-soft); cursor: pointer; }
+.fav.is-picked { color: #a86400; }
+.warn-text { color: var(--warn); }
+.market-row.login-login { border-color: var(--warn); }
+.market-row.login-login small:first-of-type { color: var(--warn); font-weight: 700; }
+.market-row.login-unknown { border-color: #b98a2c; }
+.market-row.login-unknown small:first-of-type { color: #7a5200; }
+.market-row.login-unknown small:first-of-type::before { content: '! '; }
 .overview-del { justify-self: start; }
 
 /* ---------- working ---------- */
@@ -343,7 +355,7 @@ details.comps summary { padding: 14px 16px; font-weight: 700; cursor: pointer; }
 
 /* ---------- settings ---------- */
 .check { display: flex; align-items: center; gap: 10px; min-height: 44px; }
-.check input { width: 22px; height: 22px; }
+.check input { width: 22px; height: 22px; flex: none; }
 .rates { display: grid; grid-template-columns: 1fr 1fr; gap: 10px; padding: 0 0 8px; }
 
 /* ---------- toast ---------- */

@@ -120,6 +120,7 @@ function mockScript({ ident, listing, ebay, dba, mode, downloaded, ocr }) {
   ok(/af \d+ annoncer/.test(statsTxt), 'viser hvor mange annoncer prisen bygger på');
   ok(statsTxt.includes('Udbudspriser'), 'forklarer at priserne er fra aktive annoncer');
   ok(await t.page.locator('details.comps li').count() === 4, '4 sammenligninger i listen');
+  await t.page.click('summary:has-text("Søg flere priser")');
   ok(await t.page.locator('a:has-text("Søg selv på")').count() === 6, 'manuelle søge-links til alle seks sider (DBA, GulogGratis, eBay, Tradera, Vinted, Facebook)');
   ok((await t.page.getByRole('link', {name:'Søg selv på Vinted'}).getAttribute('href')).startsWith('https://www.vinted.dk/catalog?search_text='), 'Vinted åbnes kun via manuelt søgelink');
   ok((await t.page.getByRole('link', {name:'Søg selv på Facebook'}).getAttribute('href')).startsWith('https://www.facebook.com/marketplace/search/?query='), 'Facebook åbnes kun via manuelt søgelink');

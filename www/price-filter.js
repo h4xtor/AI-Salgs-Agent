@@ -18,7 +18,8 @@
   const LEADING_PART = new RegExp('^\\W*(?:(?:ny|nyt|original|orig|genuine|new|brugt)\\W+)*(?:' + PART + ')(?![a-z0-9])');
   const PART_FOR = new RegExp('(?<![a-z0-9])(?:' + PART + ')\\s+(?:til|for|fits|passer)(?![a-z0-9])');
   const COPY = words('kopi(?:vare)?r?|replika|replicas?|fakes?|imitation|knock-?offs?|uaegte|dupes?|aaa|1:1|(?:super|ua) ?clone|inspireret af|ikke aegte|not authentic');
-  const NOT_COPY = /(?<![a-z0-9])(?:ikke|ingen|ej|no|not|never)\s+(?:en\s+|a\s+)?(?:kopi|fake|replika|replica|uaegte)(?![a-z0-9])/g;
+  const NOT_COPY = /(?<![a-z0-9])(?:ikke|ingen|ej|no|not|never)\s+(?:en\s+|a\s+)?(?:kopi|fake|replika|replica|uaegte)(?![a-z0-9])|(?<![a-z0-9])(?:fake|imitation|imiteret)\s+(?:af\s+)?(?:fur|pels|laeder|leather|skind|ruskind|suede)/g;
+  const OWN_COPY = words('kopi(?:vare)?r?|replika|replicas?|fake|knock-?offs?|uaegte|(?:super|ua) ?clone|ikke aegte|not authentic');
   const DEFECT = words('defekte?|broken|for parts|parts only|not working|virker ikke|cracked|knust|revnet|oedelagt|odelagt|skadet|faulty|as is|icloud last|icloud locked|til reservedele');
   const LOT = words('(?:job ?)?lots?|lot of \\d+|bulk|bundle|bundles|toejpakke|tojpakke|samlet (?:pakke|parti)|parti|(?:[2-9]|\\d{2,3})\\s*(?:stk|pcs|styks|pieces)|[2-9]x|x[2-9]');
   const CHILD = words('born|bornetoj|borne\\w*|baby\\w*|pige[rn]?|dreng(?:en|e)?|junior|kids?|boys?|girls?|children|child|toddler|infant|youth|str\\.?\\s*(?:5[06]|6[28]|74|8[06]|9[28]|104|110|116|122|128|134|140|146|152|158|164|170|176)|(?:5[06]|6[28]|74|8[06]|9[28]|104|110|116|122|128|134|140|146|152|158|164|170|176)(?:\\s*cm)?$');
@@ -77,7 +78,10 @@
     return split ? { low: sorted.slice(0, split), high: sorted.slice(split) } : null;
   }
 
-  const api = { reasonFor, priceGroups };
+  /** Skriver sælgeren selv, at varen er en kopi? Kunstpels og "ingen kopi" tæller ikke. */
+  const looksCopy = text => OWN_COPY.test(fold(text).replace(NOT_COPY, ' '));
+
+  const api = { reasonFor, priceGroups, looksCopy };
   if (typeof module !== 'undefined' && module.exports) module.exports = api;
   else root.PriceFilter = api;
 })(typeof window !== 'undefined' ? window : globalThis);

@@ -71,6 +71,9 @@ async function session(t, options) {
   await page.goto(url());
   return page;
 }
+// Når der er en pris, ligger søgeknapperne foldet væk under "Søg flere priser".
+const openPriceTools = page => page.locator('details.more-options:has(#btn-refresh-prices)').evaluateAll(els => els.forEach(el => { el.open = true; }));
+
 async function run(page) {
   await page.locator('#btn-run').click();
   await page.locator('#btn-confirm, #l-title').first().waitFor({ timeout: 12000, state: 'visible' });
@@ -141,6 +144,7 @@ test('sharp label gives a copy-ready grounded draft and protects edits and price
   assert.equal(await page.inputValue('#l-title'), 'Min egen titel');
   assert.equal(await page.inputValue('#l-desc'), 'Min egen tekst med kvittering.');
   assert.equal(await page.inputValue('#price-input'), selected);
+  page.once('dialog', dialog => { assert.match(dialog.message(), /haft varen åben på DBA før/); dialog.accept(); });
   await page.locator('#btn-publish').click();
   await page.waitForFunction(() => window.flow.exports.length === 1);
   assert.ok(await page.evaluate(image => window.flow.exports[0].script.includes(image), saved));
@@ -378,7 +382,7 @@ test('overview shows honest opened/draft status and items can be removed', async
   await page.locator('#l-title').waitFor();
   await page.getByRole('button', { name: 'God tid' }).click();
   await page.locator('#btn-publish').click();
-  await page.locator('#parcel-dialog .quiet').click({ timeout: 3000 });
+  await page.locator('#parcel-manual').click({ timeout: 3000 });
   await page.waitForFunction(() => window.flow.exports.length === 1);
   // Forsiden → overblik: DBA er åbnet (ikke "udgivet" - det ved appen ikke).
   await page.locator('#btn-home').click();
@@ -627,7 +631,7 @@ test('publish blocks over-long title and empty description until the seller fixe
   // Når felterne er gyldige, åbnes salgssiden som før.
   await page.locator('#l-desc').fill('Min egen tekst med kvittering.');
   await page.locator('#btn-publish').click();
-  await page.locator('#parcel-dialog .quiet').click({ timeout: 3000 });
+  await page.locator('#parcel-manual').click({ timeout: 3000 });
   await page.waitForFunction(() => window.flow.exports.length === 1);
   const exports = await page.evaluate(() => window.flow.exports);
   assert.match(exports[0].script, /Min egen titel/);
@@ -647,6 +651,7 @@ test('refresh prices re-searches the market without a new AI call or touching se
   await page.locator('#l-title').fill('Min egen titel');
   const before = await page.evaluate(() => ({ fetches: window.flow.fetches.length, calls: window.flow.calls.length }));
   assert.equal(before.fetches, 4); // eBay solgte + eBay + DBA + GulogGratis
+  await openPriceTools(page);
   await page.locator('#btn-refresh-prices').click();
   await page.waitForFunction((n) => window.flow.fetches.length >= n + 3, before.fetches);
   const after = await page.evaluate(() => ({ fetches: window.flow.fetches.length, calls: window.flow.calls.length }));
@@ -694,6 +699,7 @@ test('deep search runs multiple query rounds, dedupes and keeps the seller price
   await page.getByRole('button', { name: 'God tid' }).click();
   const price = await page.inputValue('#price-input');
   const before = await page.evaluate(() => ({ fetches: window.flow.fetches.length, calls: window.flow.calls.length }));
+  await openPriceTools(page);
   await page.locator('#btn-deep-search').click();
   await page.waitForFunction(() => !document.querySelector('#btn-deep-search') || !document.querySelector('#btn-deep-search').disabled, null, { timeout: 20000 });
   const after = await page.evaluate(() => ({ fetches: window.flow.fetches.length, calls: window.flow.calls.length }));
@@ -725,11 +731,13 @@ test('manual comparison survives both Opdater priser and Søg dybt (review #47)'
   assert.ok((await compsText()).includes('Manuelt tilføjet'));
   assert.ok((await compsText()).includes('udbudt · ny'), 'manuel stand = sælgerens stand (ny)');
   // "Opdater priser" må ikke fjerne den manuelle.
+  await openPriceTools(page);
   await page.locator('#btn-refresh-prices').click();
   await page.waitForFunction(() => window.flow.fetches.length >= 6);
   await page.waitForFunction(() => document.querySelectorAll('details.comps li.comp').length === 4);
   assert.ok((await compsText()).includes('Manuelt tilføjet'), 'manuel overlever Opdater priser');
   // "Søg dybt" må heller ikke fjerne den.
+  await openPriceTools(page);
   await page.locator('#btn-deep-search').click();
   await page.waitForFunction(() => !document.querySelector('#btn-deep-search') || !document.querySelector('#btn-deep-search').disabled, null, { timeout: 20000 });
   assert.equal(await page.locator('details.comps li.comp').count(), 4);
@@ -1153,7 +1161,7 @@ test('GulogGratis takes its own suggestion in the right group, then shipping and
     productType: 'hub', weightKg: 2, weightEstimated: true, images: ['data:image/jpeg;base64,QQ==', 'data:image/jpeg;base64,Qg=='] }));
   await page.waitForFunction(() => window.__saRunning === false);
   const banner = await page.innerText('#__sa_banner');
-  assert.match(banner, /✓ Kategori: Elektronik \/ Andet/);
+  assert.match(banner, /! Tjek: Kategori: Elektronik \/ Andet/);
   assert.match(banner, /Forsendelse · 1 - 2 kg \(skøn, tjek vægt\)/);
   assert.match(banner, /✓ 2 af 2 fotos vises/);
   assert.equal(await page.inputValue('#price'), '200');
@@ -1857,6 +1865,7 @@ test('approved photos go through price and copy but no marketplace opens by itse
   await page.waitForTimeout(500);
   assert.deepEqual(await page.evaluate(() => [flow.scans, state.result.priceDkk > 0, flow.exports.length]), [1, true, 0]);
   await page.locator('#btn-publish-all').click();
+  assert.match(await page.innerText('#parcel-opinion'), /vejer ca\. 1,2 kg og passer i Ekstra lille/);
   await page.locator('#parcel-choice').selectOption('1', { timeout: 3000 });
   await page.locator('#parcel-use').click();
   await page.waitForFunction(() => window.flow.exports.length === 1, null, {timeout: 3000});
@@ -1977,4 +1986,134 @@ test('two price groups ask the seller, asking prices are cut 10 %, defect items 
   await page.fill('#mc-price', '1.250');
   await page.click('#btn-add-comp');
   assert.equal(await page.evaluate(() => state.result.comps.find(c => c.manual).pris), 1250);
+});
+
+test('furniture suggests pickup, and pickup reaches the text, the form and the foreign sites', async t => {
+  const page = await session(t, { ident: { product: 'Dining table', product_da: 'spisebord', product_type_da: 'spisebord', item_type: 'furniture', brand: '', model: '' }, ocr: [[]] });
+  await page.locator('#file-camera').setInputFiles(await photo('table'));
+  await page.locator('.shot').waitFor();
+  await run(page);
+  await page.locator('#btn-confirm').click();
+  await page.locator('#price-input').fill('900');
+  assert.match(await page.innerText('#ship-pickup'), /forslag/);
+  await page.locator('#btn-publish-all').click();
+  assert.match(await page.innerText('#parcel-opinion'), /foreslår Kun afhentning/);
+  await page.locator('#parcel-pickup').click();
+  await page.waitForFunction(() => window.flow.exports.length >= 1 && !publishing);
+  const sent = await page.evaluate(() => [flow.exports[0].script, Object.keys(state.result.listingOpened), state.result.shipping, state.result.uploadChoices.ebay]);
+  assert.match(sent[0], /"pickupOnly":true/);
+  assert.match(sent[0], /Kun afhentning\./);
+  assert.doesNotMatch(sent[0], /Køber betaler fragt/);
+  assert.ok(!sent[1].includes('ebay') && !sent[1].includes('tradera'));
+  assert.deepEqual(sent.slice(2), ['afhentning', false]);
+  await page.locator('#ship-send').click();
+  assert.match(await page.inputValue('#l-desc'), /Køber betaler fragt|Buyer pays/);
+});
+
+test('login check: green only on the sales form, robot checks stay yellow, one site out leaves the rest usable, once a day', async t => {
+  const page = await session(t, {});
+  const states = await page.evaluate(() => {
+    const at = (key, url, extra) => loginState(key, { url, ...extra });
+    return [at('dba', 'https://www.dba.dk/create-item/start'), at('dba', 'https://www.dba.dk/create-item/start', { loginLink: true }),
+      at('dba', 'https://www.dba.dk/auth/login'), at('ebay', 'https://signin.ebay.com/ws/x'), at('ebay', 'https://www.ebay.com/splashui/captcha'),
+      at('gul', 'https://www.guloggratis.dk/annonce/opret', { failed: true }), at('facebook', 'https://www.facebook.com/marketplace/create/item', { password: true })];
+  });
+  assert.deepEqual(states, ['ok', 'unknown', 'login', 'login', 'unknown', 'unknown', 'login']);
+  await page.evaluate(async () => {
+    window.checked = [];
+    localAi().checkLogin = async ({ url }) => { checked.push(url); return { url: url.includes('dba') ? 'https://www.dba.dk/auth/login' : url }; };
+    settings.favourite = 'gul';
+    settings.platforms = { ebay: true, dba: true, gul: true, tradera: false, facebook: false };
+    for (const key of ['dba', 'gul', 'ebay']) LS.set('sr.market.' + key, true);
+    await checkLogins();
+    await checkLogins();
+  });
+  assert.equal(await page.evaluate(() => checked.length), 3);
+  assert.match(await page.evaluate(() => checked[0]), /guloggratis/);
+  assert.match(await page.innerText('#login-notice'), /logget ud af DBA[\s\S]*andre salgssider virker/);
+  assert.equal(await page.locator('#btn-camera').isEnabled(), true);
+  assert.deepEqual(await page.evaluate(() => ['gul', 'ebay', 'dba'].map(k => loginInfo(k).state)), ['ok', 'ok', 'login']);
+});
+
+test('cookie choice presses one clear button on the page and nothing else', async t => {
+  const page = await session(t, {});
+  const pressed = await page.evaluate(async () => {
+    const run = async (html, choice) => {
+      document.body.innerHTML = html; window.hit = ''; window.__saCookies = false;
+      for (const b of document.querySelectorAll('button')) b.onclick = () => { window.hit += b.innerText; };
+      (0, eval)(Publishers.cookieScript(choice));
+      await new Promise(r => setTimeout(r, 50));
+      return window.hit;
+    };
+    const box = '<div><p>Vi bruger cookies</p><button>Accepter alle</button><button>Kun nødvendige</button></div>';
+    return [await run(box, 'necessary'), await run(box, 'all'), await run('<div><p>Vilkår</p><button>Accepter alle</button></div>', 'all'), await run(box + box, 'necessary')];
+  });
+  assert.deepEqual(pressed, ['Kun nødvendige', 'Accepter alle', '', '']);
+  assert.equal(await page.evaluate(() => { settings.cookies = 'ask'; return cookieScript(); }), '');
+});
+
+test('the seller marks where an item is live, and it is not uploaded there again by accident', async t => {
+  const page = await session(t, { ident: words.shoes, ocr: [[]] });
+  await page.locator('#file-camera').setInputFiles(await photo('live'));
+  await page.locator('.shot').waitFor();
+  await run(page);
+  await page.locator('#btn-confirm').click();
+  await page.locator('#price-input').fill('300');
+  await page.evaluate(() => { state.result.listingOpened = { dba: Date.now() }; persistResult(state.result); go('overview'); });
+  await page.locator('[data-site=dba]').click();
+  assert.match(await page.innerText('[data-site=dba]'), /✓ DBA: udgivet/);
+  await page.evaluate(() => openHistory(state.result.id));
+  assert.equal(await page.isChecked('#upload-dba'), false);
+  await page.locator('#upload-quick button', { hasText: 'Ingen' }).click();
+  assert.equal(await page.locator('#btn-publish-all').isDisabled(), true);
+  await page.locator('#upload-quick button', { hasText: 'Alle' }).click();
+  page.once('dialog', dialog => { assert.match(dialog.message(), /allerede udgivet på DBA/); dialog.dismiss(); });
+  await page.locator('#btn-publish-all').click();
+  assert.equal(await page.evaluate(() => flow.exports.length), 0);
+});
+
+test('clothes that are like new still get a price from used sales, new prices never lift used clothes', async t => {
+  const page = await session(t, {});
+  const [likeNew, used, lamp] = await page.evaluate(() => {
+    const comp = (pris, stand) => ({ pris, stand, valuta: 'DKK', match: 'similar', type: 'solgt', kilde: 'eBay' });
+    const dress = { itemType: 'clothing', maerke: 'Ganni', model: '' };
+    const worn = [comp(200, 'brugt'), comp(210, 'brugt'), comp(220, 'brugt')];
+    return [assessPrice(dress, worn, 'ny'), assessPrice(dress, [...worn, comp(900, 'ny')], 'brugt'),
+      assessPrice({ itemType: 'other', maerke: 'IKEA', model: '' }, worn, 'ny')].map(x => x.stats?.median || 0);
+  });
+  assert.deepEqual([likeNew, used, lamp], [210, 210, 0]);
+});
+
+test('a lost answer when publishing on Tradera is told as uncertain, a busy or logged-out Tradera is not', async t => {
+  const page = await session(t, {});
+  const told = [];
+  page.on('dialog', d => { told.push(d.message()); d.accept(); });
+  const out = await page.evaluate(async () => {
+    askTradera = async () => ({ categoryId: 11 });
+    confirmTraderaPublish = async () => true;
+    const draft = { title: 'x', description: 'y', priceSek: 10, images: ['data:image/jpeg;base64,/9j/'] };
+    const run = code => traderaByApi({ tradera: async ({ path }) => {
+      if (path === 'publish') throw Object.assign(new Error(''), { code });
+      return { status: { connected: true }, categories: { categories: [{ id: 11 }] }, prepare: { requestId: 1, images: 1 } }[path];
+    } }, draft, false);
+    const lost = await run('NETWORK');
+    const busy = await run('busy');
+    return { lost, busy, toast: document.querySelector('#toast').textContent };
+  });
+  assert.deepEqual([out.lost, out.busy], [{ unsure: true, next: false }, { next: false }]);
+  assert.match(told.join(), /ved ikke, om annoncen blev udgivet/);
+  assert.match(out.toast, /travlt/);
+});
+
+test('an item the seller calls a copy stops before any sales site opens', async t => {
+  const page = await session(t, { ident: words.shoes, ocr: [[]] });
+  await page.locator('#file-camera').setInputFiles(await photo('copy'));
+  await page.locator('.shot').waitFor();
+  await run(page);
+  await page.locator('#btn-confirm').click();
+  await page.locator('#price-input').fill('300');
+  await page.evaluate(() => { state.result.notes = 'Det er en kopi'; });
+  page.once('dialog', d => { assert.match(d.message(), /kopi/i); d.dismiss(); });
+  await page.locator('#btn-publish-all').click();
+  assert.equal(await page.evaluate(() => flow.exports.length), 0);
 });

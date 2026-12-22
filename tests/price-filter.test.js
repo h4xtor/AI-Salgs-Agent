@@ -1,6 +1,6 @@
 const assert = require('node:assert/strict');
 const { test } = require('node:test');
-const { reasonFor, priceGroups } = require('../www/price-filter.js');
+const { reasonFor, priceGroups, looksCopy } = require('../www/price-filter.js');
 const { makeMatcher } = require('../www/market.js');
 
 const phone = { vare: 'Apple iPhone 13', product: 'Apple iPhone 13 smartphone', typeDa: 'mobiltelefon', itemType: 'electronics', maerke: 'Apple', model: 'iPhone 13' };
@@ -41,4 +41,9 @@ test('two clear price groups are found, ordinary spread is not', () => {
   assert.equal(priceGroups([100, 150, 220, 300, 420]), null);
   assert.equal(priceGroups([100, 500, 520, 560]), null); // én skæv annonce er ikke en gruppe
   assert.equal(priceGroups([100, 600]), null);
+});
+
+test('a seller who calls the item a copy is caught, fake fur and denials are not', () => {
+  for (const text of ['Gucci taske, kopi', 'Rolex replica', 'Er ikke ægte']) assert.equal(looksCopy(text), true, text);
+  for (const text of ['Jakke i fake fur', 'Taske i imitation af læder', 'Ægte, ingen kopi', 'Kopimaskine', 'AAA batterier']) assert.equal(looksCopy(text), false, text);
 });

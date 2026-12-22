@@ -53,11 +53,25 @@ async function unseal(env, value) {
   return new TextDecoder().decode(await crypto.subtle.decrypt({ name: 'AES-GCM', iv }, await tokenKey(env), data));
 }
 
+const pause = ms => new Promise(done => setTimeout(done, ms));
+
 async function tradera(env, path, { method = 'GET', body, user } = {}) {
   const headers = { 'X-App-Id': String(env.TRADERA_APP_ID), 'X-App-Key': env.TRADERA_APP_KEY, accept: 'application/json' };
   if (body) headers['content-type'] = 'application/json';
   if (user) Object.assign(headers, { 'X-User-Id': String(user.id), 'X-User-Token': user.token });
-  const res = await fetch(API + path, { method, headers, body: body && JSON.stringify(body), redirect: 'manual' });
+  // 429 means Tradera refused the call, so any method may be retried. After a crash only reads are safe to repeat:
+  // a repeated create or commit could put the item up twice.
+  let res;
+  for (let attempt = 0; ; attempt++) {
+    res = await fetch(API + path, { method, headers, body: body && JSON.stringify(body), redirect: 'manual' }).catch(e => {
+      if (method !== 'GET' || attempt >= 2) throw e;
+    });
+    if (attempt >= 2 || (res && res.status !== 429 && !(method === 'GET' && res.status >= 500))) break;
+    const asked = Number(res?.headers.get('retry-after')) * 1000;
+    if (asked > 10000) break;
+    await pause(asked || (env.RETRY_MS ?? 1000) * 3 ** attempt);
+  }
+  if (res.status === 429) throw new Fail(429, 'busy');
   const text = await res.text();
   let data = null;
   try { data = text ? JSON.parse(text) : null; } catch { /* not JSON */ }

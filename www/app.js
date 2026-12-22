@@ -224,6 +224,7 @@ const SHIPPING = {
   koeber: 'Køber betaler fragt',
   delt: 'Fragten deles',
   gratis: 'Jeg betaler fragten',
+  afhentning: 'Kun afhentning',
 };
 const STAND = ['', 'Ny', 'Som ny', 'Brugt, god stand', 'Brugt, slidt', 'Defekt eller til reservedele'];
 
@@ -719,7 +720,9 @@ function assessPrice(ident, comps, target, { stand = '', group = '' } = {}) {
     return { stats: computeStats(pool, target), priceCheck: { reason, count } };
   }
   const exact = comps.filter((c) => !c.sandbox && (c.match === 'model' || !c.match));
-  const similar = comps.filter((c) => !c.sandbox && c.match === 'similar' && c.stand === target);
+  const similar = comps.filter((c) => !c.sandbox && c.match === 'similar' &&
+    // eBay skriver kun "Pre-Owned" om alt brugt tøj, også det næsten nye. Brugte priser er derfor et forsigtigt bud.
+    (c.stand === target || (Clothing.isWear(ident) && c.stand === 'brugt')));
   // En defekt vare får aldrig en automatisk pris fra hele varer.
   if (/^defekt/i.test(stand)) return { stats: null, priceCheck: { reason: 'damaged', count: 0 } };
   // Tøj uden præcist modelmatch må prissættes efter samme mærke og type. Andre varer må ikke.
@@ -833,6 +836,7 @@ function onLogin(id) {
     }
     if (account.id === id && !running && screen === 'home') render();
   });
+  setTimeout(() => { if (account.id === id) checkLogins(); }, 4000);
   refreshFx(); // dagens valutakurser i baggrunden; fejler det, beholdes ca.-kurserne
 }
 
@@ -848,7 +852,7 @@ async function setupMarket(key) {
     if (account.id !== owner) return;
     const google = key === 'tradera' && localAi().traderaWindow &&
       window.confirm('Bruger du Google til Tradera? Tryk OK for Google eller Annuller for e-mail. Ved Google-login skal du selv indsætte kladden på Tradera.');
-    let result = google ? null : await localAi().openPublisher({ account: owner, url: site.login, title: site.name, setup: true });
+    let result = google ? null : await localAi().openPublisher({ account: owner, url: site.login, title: site.name, setup: true, cookieScript: cookieScript() });
     const viaGoogle = google || (key === 'tradera' && result?.google === true && !!localAi().traderaWindow);
     if (viaGoogle) {
       await localAi().traderaWindow({ listing: false });
@@ -861,24 +865,24 @@ async function setupMarket(key) {
     if (result?.confirmed || result?.loginRequired) {
       LS.set('sr.market.' + key, result?.confirmed === true);
       LS.set('sr.market.confirmedAt.' + key, result.confirmed ? Date.now() : 0);
+      LS.set('sr.login.' + key, result.confirmed ? null : { state: 'login', at: Date.now() });
     }
   } catch {
     if (account.id === owner) toast('Kunne ikke åbne ' + site.name + '. Prøv igen senere.');
   } finally {
     openingMarket = null;
     render();
+    if (account.id === owner) checkLogins();
   }
 }
 
 function marketChoices() {
   const canOpen = !!localAi()?.openPublisher;
-  return h('div', { class: 'market-list' }, PUB_ORDER.map(key => {
+  return h('div', { class: 'market-list' }, siteOrder().map(key => {
     const name = PLATFORMS[key].name;
     const selected = settings.platforms[key];
     const confirmed = LS.get('sr.market.' + key, false) === true;
-    const when = LS.get('sr.market.confirmedAt.' + key, 0);
-    const date = Number.isFinite(when) && when > 0 ? new Date(when).toLocaleDateString('da-DK', { day: 'numeric', month: 'short' }) : '';
-    return h('div', { class: 'market-row' + (confirmed && selected ? ' confirmed' : ''), id: 'market-' + key },
+    return h('div', { class: 'market-row' + (confirmed && selected ? ' confirmed' : '') + (selected ? ' login-' + loginInfo(key).state : ''), id: 'market-' + key },
       h('label', {},
         h('input', { type: 'checkbox', 'aria-label': name, checked: selected, disabled: !!openingMarket, onchange: e => {
           if (!e.target.checked && !PUB_ORDER.some(k => k !== key && settings.platforms[k])) {
@@ -892,29 +896,35 @@ function marketChoices() {
           $('#market-' + key + ' input')?.focus({ preventScroll: true });
         } }),
         h('span', {}, h('strong', {}, name),
-          canOpen ? h('small', {}, !selected ? 'Ikke valgt' : confirmed ? 'Bekræftet af dig' + (date ? ' · ' + date : '') : 'Login ikke bekræftet') : null,
+          canOpen ? h('small', {}, !selected ? 'Ikke valgt' : loginText(key)) : null,
           PLATFORMS[key].fee ? h('small', {}, PLATFORMS[key].fee) : null)),
+      selected ? favouriteButton(key) : null,
       canOpen && selected ? h('button', { class: 'btn small quiet', id: 'market-login-' + key,
         'aria-label': (confirmed ? 'Tjek login på ' : 'Log ind på ') + name, disabled: !!openingMarket,
         onclick: () => setupMarket(key) }, openingMarket === key ? 'Åbner…' : confirmed ? 'Tjek login' : 'Log ind', icon('out')) : null);
   }));
 }
 
+const canOpenMarkets = () => !!localAi()?.openPublisher;
+
 function viewMarkets() {
-  const pending = PUB_ORDER.filter(k => settings.platforms[k] && !LS.get('sr.market.' + k, false));
+  const pending = siteOrder().filter(k => settings.platforms[k] && !LS.get('sr.market.' + k, false));
   const next = pending[0];
   return [topBar({ title: 'Salgsassistent' }),
     h('div', { class: 'stack' },
       h('div', { class: 'market-intro' }, h('h1', {}, 'Hvor vil du sælge?'),
         h('p', {}, 'Vælg, hvor du vil have lavet kladder. Log ind på hver salgsside nu eller ved dit første opslag.')),
       marketChoices(),
-      h('p', { class: 'hint' }, 'Log ind på siden og tryk “Jeg er logget ind”. Så kommer du tilbage til næste valg. Du kan ændre dine valg i Indstillinger.'),
+      h('p', { class: 'hint' }, 'Log ind på siden og tryk “Jeg er logget ind”. Så kommer du tilbage til næste valg. Du kan ændre dine valg i Indstillinger. ☆ gør en side til din favorit, så den kommer først.'),
+      canOpenMarkets() ? cookieField() : null,
       next ? h('button', { class: 'btn go', id: 'markets-next', disabled: !!openingMarket,
         onclick: () => setupMarket(next) }, 'Næste · Log ind på ' + PLATFORMS[next].name + ' (' + pending.length + ' tilbage)') : null,
       h('button', { class: next ? 'btn quiet' : 'btn go', id: 'markets-continue', disabled: !!openingMarket || !PUB_ORDER.some(k => settings.platforms[k]),
         onclick: () => {
           LS.set('sr.marketsSeen', true);
           LS.set('sr.marketsGuide', true);
+          settings.cookies = cookieChoice();
+          saveSettings();
           demo = false;
           showMarkets = false;
           go('home');
@@ -1111,6 +1121,8 @@ function viewHome() {
       h('button', { class: 'btn small quiet', onclick: () => openModelScreen('home') }, 'Se modeller'),
       h('button', { class: 'btn small quiet', onclick: () => { settings.modelChosen = true; saveSettings(); render(); } }, 'Behold E4B')));
   }
+  const loggedOut = loginNotice();
+  if (loggedOut) body.append(loggedOut);
   if (quickVision()) body.append(photoSteps(0));
   if (needsKey && isLocal()) {
     body.append(h('div', { class: 'notice warn' },
@@ -1213,26 +1225,20 @@ function removeHistory(id) {
 function viewOverview() {
   const out = [
     topBar({ left: h('button', { class: 'icon-btn', id: 'btn-overview-back', 'aria-label': 'Tilbage', onclick: () => go('home') }, icon('back'), 'Tilbage'), right: h('span', { class: 'bar-title' }, 'Mine opslag') }),
-    h('p', { class: 'hint' }, 'Alle dine varer fra robotten. "Åbnet" betyder, at salgssiden blev åbnet med kladden – du udgiver selv på siden, og appen ved ikke, om du har trykket Udgiv.'),
+    h('p', { class: 'hint' }, 'Alle dine varer fra robotten. "Åbnet" betyder, at salgssiden blev åbnet med kladden – du udgiver selv på siden, og appen ved ikke, om du har trykket Udgiv. Har du det, så tryk på salgssiden herunder. Så kan du altid se, hvad der er til salg hvor.'),
   ];
   if (!history.length) {
     out.push(h('div', { class: 'notice' }, h('strong', {}, 'Ingen opslag endnu'), 'Tag et billede af en vare for at lave dit første opslag.'));
     return out;
   }
   out.push(h('div', { class: 'overview' }, history.map((it) => {
-    const platforms = Object.keys(it.listings || {});
+    const chips = siteChips(it);
     return h('div', { class: 'overview-row' },
       h('button', { class: 'hist-item', onclick: () => openHistory(it.id) },
         h('img', { src: it.thumb || '', alt: '' }),
         h('span', {}, h('span', { class: 'hist-name' }, it.name), h('span', { class: 'hist-date' }, new Date(it.ts).toLocaleDateString('da-DK', { day: 'numeric', month: 'short', year: 'numeric' }))),
         h('span', { class: 'hist-price' }, it.priceDkk ? `${fmt(it.priceDkk)} kr.` : '–')),
-      h('div', { class: 'overview-chips' }, platforms.length ? platforms.map((pf) => {
-        const opened = it.listingOpened && it.listingOpened[pf];
-        const name = (PLATFORMS[pf] || {}).name || pf;
-        return h('span', { class: 'chip' + (opened ? ' chip-open' : '') }, opened
-          ? `${name}: åbnet ${new Date(opened).toLocaleDateString('da-DK', { day: 'numeric', month: 'short' })}`
-          : `${name}: kladde`);
-      }) : [h('span', { class: 'chip' }, 'Ingen kladder')]),
+      h('div', { class: 'overview-chips' }, chips.length ? chips : [h('span', { class: 'chip' }, 'Ingen kladder')]),
       h('button', { class: 'btn quiet small overview-del', 'aria-label': `Fjern ${it.name}`, onclick: () => removeHistory(it.id) }, 'Fjern'));
   })));
   return out;
@@ -2308,6 +2314,7 @@ const SHIP_TXT = {
   koeber: { en: 'Buyer pays shipping. Ships from Denmark.', da: 'Køber betaler fragt.', sv: 'Köparen betalar frakten. Skickas från Danmark.' },
   delt: { en: 'Shipping cost is shared. Ships from Denmark.', da: 'Fragten deles.', sv: 'Frakten delas. Skickas från Danmark.' },
   gratis: { en: 'Free shipping. Ships from Denmark.', da: 'Gratis fragt.', sv: 'Fri frakt. Skickas från Danmark.' },
+  afhentning: { en: 'Local pickup in Denmark only.', da: 'Kun afhentning.', sv: 'Endast avhämtning i Danmark.' },
 };
 
 function finishListing(raw, lang, stand, shipping) {
@@ -3211,8 +3218,11 @@ function viewResult() {
     const names = { sold: 'eBay solgte', ebay: 'eBay', dba: 'DBA', gul: 'GulogGratis' };
     out.push(h('p', { class: 'stats' }, Object.entries(r.sources).map(([k, v]) => v.ok ? `${names[k] || k}: ${v.matched} af ${v.found} annoncer matchede søgningen` : `${names[k] || k}: ${v.error}`).join(' · ') + '.'));
   }
+  if (r.stats && r.target === 'ny' && Clothing.isWear(r.ident) && r.comps.filter(c => c.stand === 'ny').length < 3) {
+    out.push(h('p', { class: 'stats', id: 'worn-prices' }, 'Prisen bygger på brugt tøj. Er dit som nyt, kan du prøve lidt højere.'));
+  }
   if (r.stats?.usedSold) out.push(h('p', { class: 'stats' }, 'Prisen bygger på varer, der er solgt på eBay.'));
-  else if (r.priceKind === 'udbudt' && r.comps.length) {
+  else if (r.priceKind === 'udbudt' && r.comps.some((c) => c.type !== 'solgt')) {
     const checkedEbay = r.comps.every((c) => c.kilde === 'eBay DE' && c.checkedAt);
     out.push(h('p', { class: 'stats' }, (checkedEbay ? 'Udbudspriser fra eBay Tyskland.' : 'Udbudspriser fra de viste annoncer.') +
       (r.stats && settings.askingDiscount > 0 ? ` Jeg har trukket ${settings.askingDiscount} % fra, fordi varer sjældent sælges til fuld annoncepris.` : '') +
@@ -3268,11 +3278,13 @@ function viewResult() {
     ['Vinted', 'https://www.vinted.dk/catalog?search_text=' + encodeURIComponent(manualQueryDa), manualQueryDa],
     ['Facebook', 'https://www.facebook.com/marketplace/search/?query=' + encodeURIComponent(manualQueryDa), manualQueryDa],
   ].filter(([, , q]) => q);
-  if (manualLinks.length) out.push(h('div', { class: 'row', style: 'flex-wrap:wrap;gap:8px;margin-top:12px' },
+  const priceTools = [];
+  if (manualLinks.length) priceTools.push(h('div', { class: 'row', style: 'flex-wrap:wrap;gap:8px;margin-top:12px' },
     manualLinks.map(([name, href]) => h('a', { class: 'btn quiet small', href, target: '_blank', rel: 'noopener noreferrer' }, `Søg selv på ${name}`))));
-  out.push(h('div', { class: 'row', style: 'flex-wrap:wrap;gap:8px;margin-top:10px' },
+  priceTools.push(h('div', { class: 'row', style: 'flex-wrap:wrap;gap:8px;margin-top:10px' },
     h('button', { class: 'btn quiet small', id: 'btn-refresh-prices', onclick: refreshPrices }, 'Opdater priser'),
     h('button', { class: 'btn quiet small', id: 'btn-deep-search', onclick: deepSearch }, 'Søg dybt – grundig søgning')));
+  out.push(moreOptions(!!r.stats, 'Søg flere priser', ...priceTools));
   if (r.deepQueries?.length) out.push(h('p', { class: 'hint' }, `Dyb søgning brugte: ${r.deepQueries.join(' · ')}`));
 
   // annoncer
@@ -3282,7 +3294,7 @@ function viewResult() {
       h('button', { class: 'btn small quiet', style: 'margin-top:10px', onclick: regenerateListings }, 'Skriv annoncerne igen')));
   }
   if (keys.length) {
-    if (!keys.includes(state.tab)) state.tab = keys[0];
+    if (!keys.includes(state.tab)) state.tab = keys.includes(settings.favourite) ? settings.favourite : keys[0];
     if (demo) out.push(h('div', { class: 'notice' }, 'Prøvetilstand. Du kan rette kladden, men upload er slået fra.'));
     else {
       r.uploadChoices ||= {};
@@ -3293,14 +3305,20 @@ function viewResult() {
         upload.textContent = n ? 'Upload til ' + n + (n === 1 ? ' salgsside' : ' salgssider') : 'Vælg en salgsside';
       };
       out.push(h('fieldset', { class: 'upload-choices' }, h('legend', {}, 'Hvor skal denne vare sælges?'),
-        PUB_ORDER.filter(k => keys.includes(k)).map(k => h('label', { class: 'check' },
+        h('div', { class: 'chip-line', id: 'upload-quick' },
+          [['Alle', keys], ...(keys.includes(settings.favourite) ? [['Kun ★ ' + PLATFORMS[settings.favourite].name, [settings.favourite]]] : []), ['Ingen', []]].map(([text, on]) =>
+            h('button', { type: 'button', class: 'choice-chip', onclick: () => {
+              r.uploadChoices = Object.fromEntries(keys.map(k => [k, on.includes(k)])); persistResult(r); render();
+            } }, text))),
+        siteOrder().filter(k => keys.includes(k)).map(k => h('label', { class: 'check' },
           h('input', { type: 'checkbox', id: 'upload-' + k, checked: r.uploadChoices[k] ?? settings.platforms[k], onchange: e => {
             r.uploadChoices[k] = e.target.checked; persistResult(r); update();
-          } }), PLATFORMS[k].name))),
+          } }), PLATFORMS[k].name, r.published?.[k] ? h('small', {}, ' · udgivet') : loginInfo(k).state === 'login' ? h('small', { class: 'warn-text' }, ' · log ind først') : null))),
         h('div', { class: 'field' }, h('label', { for: 'r-stand' }, 'Varens stand'),
           h('select', { id: 'r-stand', onchange: (e) => { setStand(r, e.target.value); render(); } },
             STAND.map((s) => h('option', { value: s, selected: s === (r.stand || '') }, s || 'Vælg stand'))),
           r.stand ? null : h('span', { class: 'hint' }, 'Vælg den her, så udfylder appen den på alle salgssider. eBay kan ikke fortsætte uden.')),
+        r.ident.itemType === 'vehicle' ? null : shippingChoice(r),
         upload, h('p', { class: 'hint' }, 'Én side ad gangen. Du tjekker annoncen og trykker selv Udgiv og derefter Næste.'));
       update();
     }
@@ -3362,6 +3380,8 @@ function readParcel(text) {
 
 async function estimateParcel(r, photo, owner) {
   if (r.parcelEstimate) return r.parcelEstimate;
+  // Tøj fylder næsten det samme hver gang. Så skal sælgeren ikke vente på AI'en.
+  if (Clothing.isWear(r.ident)) return (r.parcelEstimate = Clothing.parcel(r.ident));
   if (!autoWeb() || !modelReady() || !photo || r.ident.sizeCm?.length || activeRequest) return null;
   try {
     const id = runId;
@@ -3463,7 +3483,7 @@ function confirmTraderaPublish(d, images) {
 // Tradera's own API. Returns null when the relay is not running, so the browser route is used instead.
 async function traderaByApi(relay, d, hasNext) {
   const call = (path, data = {}) => relay.tradera({ path, data });
-  let connected;
+  let connected, sent = false;
   try { connected = (await call('status')).connected; } catch { return null; }
   try {
     if (!connected) {
@@ -3483,14 +3503,20 @@ async function traderaByApi(relay, d, hasNext) {
     toast('Sender annoncen til Tradera …');
     const ready = await call('prepare', { title: d.title, description: d.description, priceSek: d.priceSek, ...choice, images });
     if (await confirmTraderaPublish(d, ready.images)) {
-      await call('publish', { requestId: ready.requestId });
+      try { await call('publish', { requestId: ready.requestId }); }
+      catch (e) {
+        if (['login', 'busy'].includes(e?.code)) throw e; // afvist, så intet er udgivet
+        window.alert('Jeg fik ikke svar fra Tradera og ved ikke, om annoncen blev udgivet. Se under dine annoncer på Tradera, før du prøver igen.');
+        return { unsure: true, next: false };
+      }
+      sent = true;
       toast('Annoncen er sendt til Tradera.');
     } else toast('Annoncen blev ikke udgivet.');
   } catch (e) {
-    toast(e?.code === 'login' ? 'Log ind på Tradera igen.' : (e?.message || 'Tradera svarede ikke. Prøv igen.'));
+    toast(e?.code === 'login' ? 'Log ind på Tradera igen.' : e?.code === 'busy' ? 'Tradera har travlt lige nu. Annoncen er gemt. Prøv igen om et par minutter.' : (e?.message || 'Tradera svarede ikke. Prøv igen.'));
     return { next: false };
   }
-  return { next: hasNext && window.confirm('Gå til næste markedsplads?') };
+  return { published: sent, next: hasNext && window.confirm('Gå til næste markedsplads?') };
 }
 
 async function openPublisher(pf, site, d, hasNext) {
@@ -3505,45 +3531,10 @@ async function openPublisher(pf, site, d, hasNext) {
     window.open(site.start, '_blank', 'noopener');
     return { next: hasNext && window.confirm('Gå til næste markedsplads?') };
   }
-  const result = await ai.openPublisher({ url: site.start, title: site.name, script: window.Publishers.script(pf, d), account: account.id, hasNext });
+  const result = await ai.openPublisher({ url: site.start, title: site.name, script: window.Publishers.script(pf, d), account: account.id, hasNext, cookieScript: cookieScript() });
   // Sælgeren trykkede på Traderas Google-knap. Fortsæt i browseren med samme kladde.
   if (pf === 'tradera' && result?.google && ai.traderaWindow) return traderaByGoogle(ai, d, hasNext);
   return result;
-}
-
-function askParcel(pf, d) {
-  const size = pf === 'dba';
-  const choices = size ? [
-    ['Ekstra lille', 3, 45, 30, 15], ['Lille', 5, 50, 40, 20], ['Mellem', 10, 50, 40, 20],
-    ['Stor', 15, 80, 50, 30], ['Ekstra stor', 20, 100, 50, 40],
-  ] : [['Op til 1 kg', 1], ['1 – 2 kg', 2], ['2 – 3 kg', 3], ['3 – 5 kg', 5], ['5 – 10 kg', 10], ['10 – 15 kg', 15], ['15 – 20 kg', 20], ['Over 20 kg', 21]];
-  const sides = [...(d.packedSizeCm || d.sizeCm.map(cm => cm + 2))].sort((a,b) => b - a);
-  const suggested = d.weightKg > 0 && !(size && !sides.length && d.itemType === 'furniture') &&
-    choices.find(([, kg, ...box]) => (d.weightKg <= kg || kg === 21) && (!size || sides.every((cm, i) => cm <= box[i])));
-  return new Promise(resolve => {
-    const dialog = h('dialog', { class: 'quick-question', id: 'parcel-dialog', 'aria-labelledby': 'parcel-question' },
-      h('div', { class: 'stack' },
-        h('strong', { id: 'parcel-question' }, size ? 'Hvilken pakkestørrelse skal jeg vælge på DBA?' : 'Hvad vejer pakken til GulogGratis?'),
-        h('p', { class: 'hint' }, size ? 'Tjek mål og vægt med emballage. Så udfylder jeg resten.' : 'Vælg vægten med emballage. Så udfylder jeg resten.'),
-        h('select', { id: 'parcel-choice', 'aria-label': size ? 'Pakkestørrelse' : 'Pakkens vægt',
-          onchange: () => { dialog.querySelector('#parcel-use').disabled = false; } },
-          !suggested && h('option', { value: '', selected: true, disabled: true }, 'Vælg her'),
-          choices.map((row, i) => h('option', { value: String(i), selected: row === suggested },
-            row[0] + (size ? ' · ' + row.slice(2).join(' × ') + ' cm · ' + row[1] + ' kg' : '') + (row === suggested ? ' (forslag)' : '')))),
-        h('button', { class: 'btn go', id: 'parcel-use', disabled: !suggested, onclick: () => {
-          const value = dialog.querySelector('select').value;
-          if (value !== '') dialog.close(value);
-          else dialog.querySelector('select').focus();
-        } }, 'Brug mit valg'),
-        h('button', { class: 'btn quiet', onclick: () => dialog.close('manual') }, 'Vælg på salgssiden')));
-    dialog.addEventListener('close', () => {
-      dialog.remove();
-      const row = choices[dialog.returnValue];
-      resolve(row ? (size ? row[0] : row[1]) : dialog.returnValue);
-    }, { once: true });
-    document.body.append(dialog);
-    dialog.showModal();
-  });
 }
 
 async function publish(sites) {
@@ -3554,6 +3545,10 @@ async function publish(sites) {
   for (const { d } of data) {
     const safety = window.SaleGuard.check({ ...r.ident, product: [r.name, d.title, d.description].join(' ') });
     if (!safety.allowed) { toast(safety.message); return; }
+    if (!r.genuine && PriceFilter.looksCopy([r.name, r.notes, d.title, d.description].join(' '))) {
+      if (!window.confirm('Teksten tyder på, at varen er en kopi. Kopier må ikke sælges, og salgssiden kan lukke din konto.\n\nTryk kun OK, hvis varen er ægte.')) return;
+      r.genuine = true;
+    }
   }
   // Feltvalidering før salgssiden åbnes: platformens egne krav til overskrift,
   // beskrivelse og pris. Køretøjer kopieres som tekst uden priskrav, som før.
@@ -3572,6 +3567,11 @@ async function publish(sites) {
     return;
   }
   if (!r.priceDkk) { toast('Skriv en pris på prisskiltet først.'); return; }
+  // Appen ser ikke, om sælgeren trykkede Udgiv på siden. Er den åbnet før, spørger den hellere end at lave to annoncer.
+  const names = map => sites.filter(pf => map?.[pf]).map(pf => PLATFORMS[pf].name).join(' og ');
+  const live = names(r.published), before = names({ ...r.listingOpened, ...r.unsure });
+  if (live ? !window.confirm(`Varen er allerede udgivet på ${live}. Vil du lave en annonce mere dér?`)
+    : before && !window.confirm(`Du har haft varen åben på ${before} før. Tryk OK, hvis den ikke blev udgivet dér.`)) return;
   publishing = true;
   const owner = account.id;
   try {
@@ -3590,44 +3590,42 @@ async function publish(sites) {
     await checkImages(images);
     if (account.id !== owner || state.result !== r) return;
     // Arbejd videre på telefonen mens den første salgsside er åben.
-    const parcel = sites.includes('dba') && !r.parcelChoices?.dba ? estimateParcel(r, images[0], owner) : null;
+    const parcel = parcelMissing(r, sites).length ? estimateParcel(r, images[0], owner) : null;
+    let manualParcel = false;
     for (const [index, { pf, site, d }] of data.entries()) {
       if (account.id !== owner || state.result !== r) return;
-      if (pf === 'dba' && parcel) {
-        if (!r.parcelEstimate && autoWeb() && !d.sizeCm.length && modelReady()) toast('Vurderer pakkens størrelse ud fra billedet…');
+      // Spørg én gang for alle resterende sider, første gang en side har brug for svaret.
+      const missing = manualParcel ? [] : parcelMissing(r, sites.slice(index));
+      if (missing.length && (PARCEL_SITES.includes(pf) || suggestsPickup(r))) {
+        if (!r.parcelEstimate && autoWeb() && !d.sizeCm.length && !Clothing.isWear(r.ident) && modelReady()) toast('Vurderer pakkens størrelse ud fra billedet…');
         const estimate = await parcel;
         if (account.id !== owner || state.result !== r) return;
-        if (estimate) {
-          d.packedSizeCm = estimate.cm;
-          d.weightKg = r.packageWeightKg || estimate.kg;
-          d.weightEstimated = !r.packageWeightKg;
-        }
-      }
-      if (pf === 'dba' || (pf === 'gul' && !r.packageWeightKg)) {
-        r.parcelChoices ||= {};
-        const choice = r.parcelChoices[pf] || await askParcel(pf, d);
+        const choice = await askParcel(r, missing, { ...d, ...(estimate ? { packedSizeCm: estimate.cm, weightKg: r.packageWeightKg || estimate.kg } : {}) });
         if (!choice || account.id !== owner || state.result !== r) return;
-        if (choice === 'manual') {
-          d.manualParcel = true;
-          if (pf === 'gul') d.weightKg = 0;
+        if (choice === 'manual') manualParcel = true;
+        else if (choice === 'pickup') {
+          choosePickup(r);
+          for (const entry of data) entry.d.description = r.listings[entry.pf].beskrivelse;
+          if (screen === 'result') render();
         } else {
-          r.parcelChoices[pf] = choice;
-          if (pf === state.tab) $('#change-parcel')?.removeAttribute('hidden');
-          if (pf === 'dba') d.parcelSize = choice;
-          else { d.weightKg = choice; d.weightEstimated = false; }
+          r.parcelChoices = { ...r.parcelChoices, ...choice };
+          if (r.parcelChoices[state.tab]) $('#change-parcel')?.removeAttribute('hidden');
           persistResult(r);
         }
       }
+      if (r.shipping === 'afhentning' && !selectedSites(r).includes(pf) && sites.length > 1) continue;
+      applyParcel(r, pf, d, manualParcel);
       await account.check();
       if (account.id !== owner || state.result !== r) return;
       const result = await openPublisher(pf, site, d, index < data.length - 1);
       if (account.id !== owner || state.result !== r) return;
       if (result?.restart) { startOver(); return; }
-      if (result?.loginRequired) LS.set('sr.market.' + pf, false);
+      if (result?.loginRequired) saveLogin(pf, 'login');
       // Faktisk status: salgssiden blev åbnet med kladden. Om brugeren selv udgiver,
       // ved appen ikke - overblikket viser derfor "åbnet", aldrig "udgivet".
-      r.listingOpened ||= {};
-      r.listingOpened[pf] = Date.now();
+      if (!result?.loginRequired) r.listingOpened = { ...r.listingOpened, [pf]: Date.now() };
+      if (result?.unsure) r.unsure = { ...r.unsure, [pf]: Date.now() };
+      if (result?.published) { r.unsure = { ...r.unsure, [pf]: 0 }; setPublished(r, pf, true); }
       persistResult(r);
       if (result?.next !== true) break;
     }
@@ -3639,7 +3637,7 @@ async function publish(sites) {
 }
 
 function selectedSites(r) {
-  return PUB_ORDER.filter(k => r?.listings[k] && (r.uploadChoices?.[k] ?? settings.platforms[k]));
+  return siteOrder().filter(k => r?.listings[k] && (r.uploadChoices?.[k] ?? settings.platforms[k]));
 }
 function publishAll() {
   return publish(selectedSites(state.result));
@@ -3689,10 +3687,11 @@ function listingPanel(pf) {
       ['dba', 'gul'].includes(pf) && h('button', { id: 'change-parcel', class: 'btn quiet small',
         hidden: !r.parcelChoices?.[pf], onclick: async () => {
           if (publishing) return;
-          const choice = await askParcel(pf, publishData(pf));
+          const choice = await askParcel(r, [pf], publishData(pf));
           if (!choice || r !== state.result) return;
-          if (choice === 'manual') delete r.parcelChoices[pf];
-          else r.parcelChoices[pf] = choice;
+          if (choice === 'pickup') choosePickup(r);
+          else if (choice === 'manual') delete r.parcelChoices[pf];
+          else r.parcelChoices = { ...r.parcelChoices, ...choice };
           persistResult(r);
           render();
         } }, pf === 'dba' ? 'Skift pakkestørrelse' : 'Skift vægtinterval'),
@@ -3876,7 +3875,7 @@ async function regenerateListings() {
 
 /* ---------- indstillinger ---------- */
 function marketAccounts() {
-  const chosen = PUB_ORDER.filter(k => settings.platforms[k]);
+  const chosen = siteOrder().filter(k => settings.platforms[k]);
   const confirmed = chosen.filter(k => LS.get('sr.market.' + k, false) === true);
   if (!localAi()?.openPublisher) return h('div', { class: 'field' }, h('span', { class: 'field-label' }, 'Lav annoncer til'), marketChoices());
   return h('section', { class: 'field', id: 'market-accounts' },
@@ -3884,6 +3883,8 @@ function marketAccounts() {
       h('small', {}, confirmed.length + ' af ' + chosen.length + ' bekræftet')),
     h('p', { class: 'hint' }, 'Vælg salgssider og log ind hos dem her. Dine login kan bruges igen efter en opdatering på denne telefon, indtil salgssiden beder dig logge ind igen.'),
     marketChoices(),
+    localAi()?.checkLogin && confirmed.length ? h('button', { class: 'btn quiet small', id: 'check-logins', disabled: checkingLogins, onclick: () => { toast('Tjekker dine login…'); checkLogins(true); render(); } }, checkingLogins ? 'Tjekker…' : 'Tjek mine login nu') : null,
+    cookieField(),
     h('p', { class: 'hint' }, 'Du kan gemme adgangskoden i telefonens adgangskodeadministrator, når den tilbyder det.'),
     h('button', { class: 'btn quiet small', id: 'login-guide', onclick: () => { showMarkets = true; render(); } }, 'Gennemgå login til salgssider'));
 }
