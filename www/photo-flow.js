@@ -24,9 +24,9 @@ const VisionLookup = (() => {
   }
   const save = change => LS.set('sr.vision-usage', { period: period(), used: usage().used, ...change });
   const cached = key => LS.get('sr.vision-cache', {})?.[key] || null;
-  function remember(key, { labels = [], entities = [] }) {
+  function remember(key, { labels = [], entities = [], hints = [] }) {
     const old = Object.entries(LS.get('sr.vision-cache', {}) || {}).filter(([k]) => k !== key);
-    LS.set('sr.vision-cache', Object.fromEntries([...old.slice(1 - KEEP), [key, { available: true, labels, entities }]]));
+    LS.set('sr.vision-cache', Object.fromEntries([...old.slice(1 - KEEP), [key, { available: true, labels, entities, hints }]]));
   }
 
   async function find(photo, detect) {

@@ -7,9 +7,9 @@
   'use strict';
 
   const SITES = {
-    facebook: { name: 'Facebook Marketplace', login: 'https://www.facebook.com/marketplace/', start: 'https://www.facebook.com/marketplace/create/item', lang: 'da' },
+    facebook: { name: 'Facebook Marketplace', login: 'https://www.facebook.com/marketplace/create/item', start: 'https://www.facebook.com/marketplace/create/item', lang: 'da' },
     dba: { name: 'DBA', login: 'https://www.dba.dk/auth/login?redirectUrl=https%3A%2F%2Fwww.dba.dk%2F', start: 'https://www.dba.dk/create-item/start', lang: 'da' },
-    gul: { name: 'GulogGratis', login: 'https://www.guloggratis.dk/', start: 'https://www.guloggratis.dk/annonce/opret', lang: 'da' },
+    gul: { name: 'GulogGratis', login: 'https://www.guloggratis.dk/annonce/opret', start: 'https://www.guloggratis.dk/annonce/opret', lang: 'da' },
     ebay: { name: 'eBay', login: 'https://www.ebay.com/mys/home', start: 'https://www.ebay.com/sl/prelist/suggest', lang: 'en' },
     tradera: { name: 'Tradera', login: 'https://www.tradera.com/login', start: 'https://www.tradera.com/selling/new', lang: 'sv' },
   };
@@ -97,6 +97,30 @@
         return leaf.length > 0 && leaf.every(w => hints.has(w) || hints.has(w.replace(/(?:er|e)$/, '')));
       });
       return matches.length === 1 ? matches[0] : null;
+    }
+    // Det forslag, der ligner varen mest. Hovedordet tæller mest: "træfigurer af aber" er figurer.
+    // Reservedele og tilbehør vælges aldrig, medmindre varen selv er det. null, når intet ligner.
+    const stem = w => w.length > 4 ? w.replace(/(?:erne|er|es|e|s)$/, '') : w;
+    const extras = /accessor|tilbehør|tillbehör|reservede?l|parts|cases|covers/i;
+    const wares = options => options.filter(({ text }) => !extras.test(text) || extras.test([d.productType, d.searchQuery].join(' ')));
+    function closest(options, label) {
+      const words = s => norm(s).split(/[^a-zæøå0-9]+/).filter(w => w.length >= 3).map(stem);
+      const heads = [], others = [];
+      for (const name of [d.productType, d.searchQuery]) {
+        const [first, ...rest] = String(name || '').split(/ (?:af|til|med|for|of|with) /i);
+        const noun = words(first);
+        heads.push(...noun.slice(-1));
+        others.push(...noun.slice(0, -1), ...words(rest.join(' ')));
+      }
+      const like = (list, w) => list.some(h => h === w || (w.length >= 4 && h.endsWith(w)));
+      const rated = wares(options.map(el => ({ el, text: label(el) || '' }))).map(({ el, text }) => {
+        const path = text.split(/[>›»/]/);
+        const leaf = words(path.pop());
+        const hits = leaf.some(w => like(heads, w)) ? 3 : leaf.some(w => like(others, w)) ? 1 : 0;
+        const noise = new Set([...words(path.join(' ')), ...leaf].filter(w => !like(heads, w) && !like(others, w))).size;
+        return { el, score: hits && hits - noise / 100 };
+      }).filter(x => x.score);
+      return rated.sort((a, b) => b.score - a.score)[0]?.el || null;
     }
     const norm = s => String(s || '').trim().toLowerCase().replace(/[\s_-]+/g, ' ').replace(/[:*]+$/, '').trim();
     const visible = el => el?.isConnected && !el.disabled && !el.closest('[hidden],[inert],[aria-hidden=true]') && el.getClientRects().length > 0;
@@ -254,7 +278,7 @@
         if (el && !targets.includes(el)) targets.push(el);
       };
       if (ebayDraft()) {
-        for (const field of ['Type', 'Brand']) {
+        for (const field of ['Type', ...(d.brand ? ['Brand'] : [])]) {
           const selector = 'button[name="attributes.' + field + '"]';
           if (!document.querySelector(selector)?.innerText.trim()) add(selector);
         }
@@ -599,7 +623,8 @@
 
     /* ---------------- GulogGratis ---------------- */
     // Vælger i GulogGratis' pop-op-lister: tryk på feltet, tryk på den valgmulighed, hvis tekst passer.
-    async function ggPick(labelRe, wanted) {
+    const other = /^(?:andet|andre|øvrig)/i;
+    async function ggPick(labelRe, wanted, loose = false) {
       if (!canEdit() || !wanted.some(Boolean)) return null;
       const candidates = [...document.querySelectorAll('button[type=button],[role=combobox]')].filter(el => visible(el) &&
         !el.matches('button:not([type=button]),a,input[type=submit]') && !edited(el) &&
@@ -619,7 +644,8 @@
         panels.find(p => labelRe.test(norm(p.querySelector('h2,h3')?.innerText))) || (panels.length === 1 ? panels[0] : null);
       if (!panel) return null;
       const options = [...panel.querySelectorAll('[role=option],button[type=button]')].filter(el => visible(el) && !el.matches('button:not([type=button]),a,[type=submit]'));
-      const choice = selectChoice(options, wanted, el => el.innerText);
+      const choice = selectChoice(options, wanted, el => el.innerText) ||
+        (loose && (closest(options, el => el.innerText) || options.find(el => other.test(el.innerText.trim()))));
       if (!choice) {
         const close = panel.querySelector('button[title=Luk]');
         if (close) close.click(); else btn.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true }));
@@ -688,12 +714,16 @@
           furniture: 'bolig & have', decor: 'bolig & have', kitchen: 'bolig & have', garden: 'bolig & have', tool: 'værktøj & byggematerialer',
           toy: 'til børn', baby: 'til børn', sport: 'sport & fritid', vehicle_part: 'bil, mc & køretøjer', book_media: 'underholdning & læring' }[d.itemType];
         const exact = matchingCategory(sugg || [], label);
-        const pick = exact || (main && (sugg || []).find(r => norm(label(r).split('/')[0]) === main));
+        const group = (sugg || []).filter(r => !main || norm(label(r).split('/')[0]) === main);
+        const pick = exact || closest(group, label) || group[0];
         if (pick && canEdit() && !edited(pick)) {
           const txt = label(pick);
           pick.click(); await sleep(1500);
           // Listen med forslag forsvinder, når valget er taget; så står kategorien på en knap.
-          const taken = pick.isConnected ? pick.checked : [...document.querySelectorAll('button')].some(b => visible(b) && norm(b.innerText) === norm(txt));
+          // Knappen viser kun de sidste led: "Indretning / Brugskunst" for "Bolig & have / Indretning / Brugskunst".
+          const shown = b => norm(b.innerText).replace(/ ?\/ ?/g, '/');
+          const taken = pick.isConnected ? pick.checked : [...document.querySelectorAll('button')].some(b => visible(b) && shown(b) &&
+            ('/' + norm(txt).replace(/ ?\/ ?/g, '/')).endsWith('/' + shown(b)));
           mark('cat', taken && (exact ? true : 'guess'), 'Kategori: ' + txt + (exact ? '' : ' (mit bedste gæt)'));
         } else if (!S.done.sub && !S.done.cat) mark('cat', false, 'Vælg hovedkategori og underkategori på GulogGratis');
       }
@@ -702,7 +732,7 @@
       // Valglister først – de kan nulstille tekstfelterne, når de ændres.
       completeDetails();
       for (const [key, name, pattern, choices] of [
-        ['ptype', 'Produkttype', /^produkttype$/i, [d.productType]],
+        ['ptype', 'Produkttype', /^produkttype$/i, [d.productType || d.title]],
         ['cond', 'Stand', /^(?:varens stand|stand)$/i, conditionLabels[d.condition] || []],
         ['brand', 'Mærke', /^(?:mærke|brand)$/i, [d.brand]],
         ['size', 'Størrelse', /^(?:størrelse|skostørrelse)$/i, wordsFor(d.size)],
@@ -710,8 +740,8 @@
         ['ship', 'Forsendelse', /^(?:forsendelse|vægtinterval)$/i, [d.pickupOnly ? 'Nej' : ggWeight(d.weightKg)]],
       ]) {
         if (S.done[key] || !choices.some(Boolean)) continue;
-        const got = await ggPick(pattern, choices);
-        if (got) mark(key, key !== 'ship' || !d.weightEstimated ? true : 'guess', name + ' · ' + got + (key === 'ship' && d.weightEstimated ? ' (skøn, tjek vægt)' : ''));
+        const got = await ggPick(pattern, choices, key === 'ptype');
+        if (got) mark(key, (key === 'ship' && d.weightEstimated) || (key === 'ptype' && other.test(got)) ? 'guess' : true, name + ' · ' + got + (key === 'ship' && d.weightEstimated ? ' (skøn, tjek vægt)' : ''));
       }
       for (let round = 0; round < 3 && canEdit(); round++) {
         refillText();
@@ -737,8 +767,8 @@
         if (!canEdit() || location.href !== url || button.innerText.trim() || button.getAttribute('aria-expanded') !== 'true') return null;
         const menu = document.getElementById(button.getAttribute('aria-controls'));
         // eBay viser samme værdi både under Suggested og All options.
-        return [...(menu?.querySelectorAll('[role=menuitemradio]') || [])].find(el =>
-          visible(el) && el.getAttribute('aria-disabled') !== 'true' && norm(el.innerText) === norm(value));
+        const options = [...(menu?.querySelectorAll('[role=menuitemradio]') || [])].filter(el => visible(el) && el.getAttribute('aria-disabled') !== 'true');
+        return options.find(el => norm(el.innerText) === norm(value)) || (key === 'ptype' && closest(options, el => el.innerText));
       }, 1800);
       if (!canEdit() || location.href !== url || !button.isConnected || button.innerText.trim()) return;
       if (!option) {
@@ -746,8 +776,9 @@
         mark(key, false, 'Vælg ' + label.toLowerCase() + ' på eBay');
         return;
       }
+      const chosen = norm(option.innerText);
       option.click();
-      const ok = await waitFor(() => norm(control()?.innerText) === norm(value), 2000);
+      const ok = await waitFor(() => norm(control()?.innerText) === chosen, 2000);
       mark(key, !!ok, label);
     }
 
@@ -777,6 +808,9 @@
       const doc = editor.ownerDocument;
       doc.execCommand('insertText', false, d.description);
       if (!active() || norm(editor.innerText) !== norm(d.description)) return;
+      // eBay gemmer først teksten, når feltet forlades. Ellers er beskrivelsen tom efter Done.
+      editor.dispatchEvent(new doc.defaultView.Event('focusout', { bubbles: true }));
+      await sleep(300);
       const panel = doc.defaultView.frameElement.closest('[role=dialog]');
       const done = [...(panel?.querySelectorAll('button[type=button]') || [])].filter(b => visible(b) && b.innerText.trim() === 'Done');
       if (done.length !== 1) return;
@@ -857,11 +891,15 @@
             'smartphone': 'Cell Phones & Accessories > Cell Phones & Smartphones',
             'mobiltelefon': 'Cell Phones & Accessories > Cell Phones & Smartphones',
           }[norm(d.productType)];
-          const pick = known ? selectChoice(choices, [known], b => b.innerText) : matchingCategory(choices, b => b.innerText);
+          const text = b => b.innerText.replace(/\s+/g, ' ').trim();
+          const exact = known ? selectChoice(choices, [known], text) : matchingCategory(choices, text);
+          // eBay har selv sorteret forslagene efter varens navn, så det øverste er bedre end at spørge.
+          const pick = exact || closest(choices, text) || wares(choices.map(el => ({ el, text: text(el) })))[0]?.el;
+          const name = pick && text(pick);
           if (pick) pick.click();
           else banner('Vælg en kategori på eBay. Jeg fortsætter bagefter.');
           if (!await waitFor(() => canEdit() && ![...document.querySelectorAll(category)].some(visible), 45000)) return;
-          mark('cat', true, 'Kategori');
+          mark('cat', exact || !pick ? true : 'guess', 'Kategori' + (exact || !pick ? '' : ': ' + name + ' (mit bedste gæt)'));
         }
         if (!document.querySelector('input[name=condition]')) {
           const skip = await waitFor(() => stepButton(/^continue without match$/), 3500);
@@ -870,9 +908,13 @@
         await waitFor(() => { if (!canEdit()) return false; completeDetails(); return 'cond' in S.done; }, 8000);
         const next = S.done.cond && await waitFor(() => stepButton(/^continue to listing$/), 4000);
         if (!next) return banner('Vælg varens stand, og tryk "Continue to listing". Så fortsætter jeg.');
-        next.click();
-        if (await waitFor(() => canEdit() && !/\/sl\/prelist\//.test(location.pathname), 8000)) await genericForm();
-        return;
+        // Siden opdaterer efter valget af stand og overhører et tryk, der kommer for tidligt.
+        for (let tries = 0; tries < 3; tries++) {
+          await sleep(1200);
+          stepButton(/^continue to listing$/)?.click();
+          if (await waitFor(() => canEdit() && !/\/sl\/prelist\//.test(location.pathname), 6000)) return genericForm();
+        }
+        return banner('Tryk "Continue to listing". Så fortsætter jeg.');
       }
       if (ebayDraft()) return ebayListing();
       if (/^\/(sl|lstng|sell)\//.test(location.pathname)) await genericForm('eBay');
@@ -977,7 +1019,13 @@
           if (key === 'cond' && !mobileFacebook()) return null;
           return mobileAction(value);
         }, 3500);
-        if (!option) { mark(key, false, 'Vælg ' + label.toLowerCase()); return; }
+        if (!option) {
+          // Luk listen igen, ellers er formularen væk, og resten bliver ikke udfyldt.
+          document.querySelector('[role=button][aria-label=Back],[role=button][aria-label=Tilbage]')?.click();
+          await waitFor(mobileFacebook, 3500);
+          mark(key, false, 'Vælg ' + label.toLowerCase());
+          return;
+        }
         option.click();
       }
       const ok = await waitFor(() => canEdit() && mobileChoice(label)?.innerText.split('\n')[0].trim() === value, 3500);
@@ -1016,6 +1064,19 @@
         if (!await waitFor(() => canEdit() && photoCount() === i + 1, 10000)) break;
       }
     }
+    // De engelske navne er aflæst på Facebook 23.12.2026. Findes et navn ikke i listen, vælger sælgeren selv.
+    function facebookCategory() {
+      const type = norm(d.productType);
+      if (/^(?:mobiltelefon|smartphone)$/.test(type)) return ['Mobile phones', 'Mobiltelefoner'];
+      if (/cykel$/.test(type) && d.itemType === 'sport') return ['Bicycles', 'Cykler'];
+      const wear = { Dame: ["Women's clothing & shoes", 'Dametøj og -sko'], Herre: ["Men's clothing & shoes", 'Herretøj og -sko'] }[d.gender] || [];
+      return { electronics: ['Electronics & computers', 'Elektronik og computere'], clothing: wear, shoes: wear,
+        furniture: ['Furniture', 'Møbler'], kitchen: ['Household', 'Husholdning'], decor: ['Household', 'Husholdning'],
+        garden: ['Garden', 'Have'], tool: ['Tools', 'Værktøj'], toy: ['Toys & Games', 'Legetøj og spil'], baby: ['Baby & kids', 'Baby og børn'],
+        sport: ['Sports & Outdoors', 'Sport og udendørsliv'], vehicle_part: ['Auto parts', 'Reservedele til biler'],
+        book_media: ['Books, Movies & Music', 'Bøger, film og musik'], jewelry: ['Jewelry & Accessories', 'Smykker og tilbehør'],
+        other: ['Miscellaneous', 'Diverse'] }[d.itemType] || [];
+    }
     async function facebook() {
       if (!canEdit()) return;
       const input = await waitFor(() => canEdit() && imageField(), 3500);
@@ -1023,9 +1084,7 @@
       if (mobileFacebook()) {
         refillText();
         const en = english();
-        const phone = /^(mobiltelefon|smartphone)$/i.test(d.productType);
-        const category = d.itemType !== 'electronics' ? '' : phone ? (en ? 'Mobile phones' : 'Mobiltelefoner') :
-          (en ? 'Electronics & computers' : 'Elektronik og computere');
+        const category = facebookCategory()[en ? 0 : 1];
         const condition = (en ? { 'Brugt, god stand': 'Used - Good', 'Som ny': 'Used - Like New', 'Ny': 'New', 'Brugt, slidt': 'Used - Fair' } :
           { 'Brugt, god stand': 'Brugt – god', 'Som ny': 'Brugt – som ny', 'Ny': 'Ny', 'Brugt, slidt': 'Brugt – nogenlunde' })[d.condition];
         await chooseMobile(en ? 'Category' : 'Kategori', category, 'cat');
@@ -1044,7 +1103,7 @@
         furniture: ['Møbler', 'Furniture'], kitchen: ['Køkkenudstyr', 'Kitchenware'],
       };
       for (const [key, labels, choices] of [
-        ['cat', ['Kategori', 'Category'], [d.productType, ...(groups[d.itemType] || [])]],
+        ['cat', ['Kategori', 'Category'], [d.productType, ...(groups[d.itemType] || []), ...facebookCategory()]],
         ['cond', ['Stand', 'Condition'], conditionLabels[d.condition] || []],
       ]) {
         if (S.done[key] || !canEdit() || !choices.some(Boolean)) continue;
@@ -1079,17 +1138,16 @@
       });
   }
 
-  /* Trykker sælgerens eget cookievalg. Kun en entydig knap i en boks, der handler om cookies, og kun på selve siden.
-     Ligger spørgsmålet i en fremmed ramme, kan og må koden ikke nå det, og så vælger sælgeren selv. */
-  function SA_COOKIES(choice) {
+  /* Vælger altid kun nødvendige cookies. Didomi (GulogGratis og Tradera) har en funktion til det; Tradera viser ingen afvis-knap.
+     Ellers trykkes kun en entydig knap i en boks, der handler om cookies. Appen kører koden på salgssiden og i DBA's cookieramme. */
+  function SA_COOKIES() {
     if (window.__saCookies) return;
     window.__saCookies = true;
-    const wanted = choice === 'all'
-      ? /^(?:accepter|acceptér|tillad|godkend|acceptera|godkänn|accept|allow) (?:alle|alla|all)(?: cookies| kakor)?$/
-      : /^(?:(?:kun|endast|only) (?:nødvendige|nödvändiga|necessary|essential)(?: cookies| kakor)?|(?:afvis|avvisa|neka|decline|reject) (?:alle|alla|all|valgfrie|valgfri|valfria|optional)(?: cookies| kakor)?|decline all)$/;
+    const wanted = /^(?:(?:tillad |accepter |allow |accept |tillåt )?(?:kun|endast|only) (?:nødvendige|nödvändiga|necessary|essential)(?: cookies| kakor)?|(?:afvis|avvisa|neka|decline|reject) (?:alle|alla|all|valgfrie|valgfri|valfria|optional)(?: cookies| kakor)?)$/;
     const seen = el => el.isConnected && el.getClientRects().length > 0;
-    let left = 16;
+    let left = 60;
     const press = () => {
+      if (window.Didomi?.notice?.isVisible?.()) return window.Didomi.setUserDisagreeToAll();
       const hits = [...document.querySelectorAll('button,[role=button]')].filter(el => {
         const text = String(el.innerText || el.getAttribute('aria-label') || '').trim().toLowerCase().replace(/\s+/g, ' ');
         if (!seen(el) || !wanted.test(text) || el.closest('form[action*="login"]')) return false;
@@ -1102,7 +1160,7 @@
     press();
   }
 
-  const api = { SITES, SA_FILL, SA_COOKIES, cookieScript: (choice) => `(${SA_COOKIES.toString()})(${JSON.stringify(choice)});`, script: (site, data) => `(${SA_FILL.toString()})(${JSON.stringify(site)}, ${JSON.stringify(data)});` };
+  const api = { SITES, SA_FILL, SA_COOKIES, cookieScript: () => `(${SA_COOKIES.toString()})();`, script: (site, data) => `(${SA_FILL.toString()})(${JSON.stringify(site)}, ${JSON.stringify(data)});` };
   if (typeof module !== 'undefined' && module.exports) module.exports = api;
   else root.Publishers = api;
 })(typeof window !== 'undefined' ? window : globalThis);

@@ -40,7 +40,11 @@ Prøvet med to rigtige varefotos, Gemma E2B på telefonens grafikchip og Lennart
 - Pris-feltet findes først, når forsendelse er valgt.
 - Mangler cookien `firstid`, sender siden browseren til `gate.first-id.fr`. Annonceblokerende DNS stopper den adresse, og derfor sætter appen `firstid=0`.
 
-**eBay** er ikke færdig. Trinnet "Confirm details" vælger standen og trykker **Continue to listing**. Derefter krævede eBay login, og resten er ikke prøvet.
+- Efter **Opret annonce** går siden til `/annonce/fremhaev/<id>?isNew=true`, som er en reklame. Appen lukker vinduet dér.
+
+**eBay**
+- Trinnet "Confirm details" får kategori og stand, og appen trykker **Continue to listing**. Et tryk lige efter valget af stand kan blive overhørt, så det gentages.
+- Beskrivelsen skrives i en ramme og gemmes først, når feltet får `focusout`.
 
 ### Valg af lokal vision
 

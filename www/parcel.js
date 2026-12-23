@@ -45,6 +45,15 @@ function suggestedSize(d) {
 }
 const suggestedWeight = d => d.weightKg > 0 ? PARCEL_WEIGHTS.find(([, kg]) => d.weightKg <= kg || kg === 21) : null;
 
+/** AI'ens eget valg, når den har skønnet både mål og vægt. Ellers null, og sælgeren bliver spurgt. */
+function autoParcel(r, sites, d) {
+  if (suggestsPickup(r) || !(d.packedSizeCm?.length || d.sizeCm.length)) return null;
+  const size = suggestedSize(d), weight = suggestedWeight(d);
+  if ((sites.includes('dba') && !size) || (sites.includes('gul') && !weight)) return null;
+  return { ...(sites.includes('dba') ? { dba: size[0] } : {}), ...(sites.includes('gul') ? { gul: weight[1] } : {}) };
+}
+const parcelText = choice => [choice.dba, choice.gul && PARCEL_WEIGHTS.find(([, kg]) => kg === choice.gul)[0]].filter(Boolean).join(', ');
+
 /** Ét spørgsmål for alle sider. Svarer { dba, gul }, 'pickup', 'manual' eller '' ved luk. */
 function askParcel(r, sites, d) {
   const size = sites.includes('dba') ? suggestedSize(d) : null, weight = sites.includes('gul') ? suggestedWeight(d) : null;

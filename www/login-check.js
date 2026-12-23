@@ -1,4 +1,4 @@
-/* Login-tjek, favorit og cookievalg for salgssiderne. Højst ét tjek pr. valgt side i døgnet.
+/* Login-tjek og favorit for salgssiderne. Højst ét tjek pr. valgt side i døgnet.
    Klassisk script: bruger h, LS, settings m.m. fra app.js, når funktionerne kaldes. */
 const DAY_MS = 24 * 60 * 60 * 1000;
 const LOGIN_PATH = /\/(?:auth|login|log-in|signin|sign-in|challenge|checkpoint|captcha)(?:\/|$)/i;
@@ -12,7 +12,8 @@ function loginState(key, page) {
   if (/captcha|challenge|checkpoint/i.test(url.pathname)) return 'unknown'; // robot-tjek er ikke det samme som logget ud
   if (LOGIN_PATH.test(url.pathname) || /^(?:signin|login|auth|account)\./i.test(url.hostname) || page.password) return 'login';
   if (url.hostname !== start.hostname) return 'unknown';
-  const onForm = url.pathname.startsWith(start.pathname) || (key === 'ebay' && /^\/(?:sl|lstng)(?:\/|$)/.test(url.pathname)) ||
+  // eBays startside åbnede i test uden bekræftet login, så den beviser intet. Kun annonceformularen (/lstng) giver grønt.
+  const onForm = (key === 'ebay' ? /^\/lstng(?:\/|$)/.test(url.pathname) : url.pathname.startsWith(start.pathname)) ||
     (key === 'dba' && url.pathname.startsWith('/recommerce/create'));
   return onForm && !page.loginLink ? 'ok' : 'unknown';
 }
@@ -81,16 +82,6 @@ function favouriteButton(key) {
     'aria-label': (picked ? 'Fjern favorit: ' : 'Gør til favorit: ') + PLATFORMS[key].name,
     onclick: () => { settings.favourite = picked ? '' : key; saveSettings(); render(); } }, picked ? '★' : '☆');
 }
-
-/* ---------- cookies ---------- */
-const COOKIE_CHOICES = { necessary: 'Kun nødvendige', all: 'Accepter alle', ask: 'Spørg mig hver gang' };
-const cookieChoice = () => COOKIE_CHOICES[settings.cookies] ? settings.cookies : 'necessary';
-const cookieField = () => h('div', { class: 'field' }, h('label', { for: 'cookie-choice' }, 'Cookies på salgssiderne'),
-  h('select', { id: 'cookie-choice', onchange: e => { settings.cookies = e.target.value; saveSettings(); } },
-    Object.entries(COOKIE_CHOICES).map(([k, text]) => h('option', { value: k, selected: cookieChoice() === k }, text))),
-  h('span', { class: 'hint' }, 'Dit valg trykkes for dig, når en salgsside spørger. Kan jeg ikke finde knappen, vælger du selv.'));
-// Valget gælder først, når sælgeren har set det og trykket videre.
-const cookieScript = () => ['necessary', 'all'].includes(settings.cookies) ? window.Publishers.cookieScript(settings.cookies) : '';
 
 /* ---------- hvad og hvor ---------- */
 function setPublished(item, pf, published) {

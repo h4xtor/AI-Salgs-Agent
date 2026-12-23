@@ -261,9 +261,9 @@ function mockScript({ ident, listing, ebay, dba, mode, downloaded, ocr }) {
   ok(await t.page.inputValue('#c-name') === 'kontorstol', 'varen genkendt som kontorstol');
   ok(await t.page.inputValue('#c-model') === '' && await t.page.inputValue('#c-brand') === '', 'intet opdigtet mærke eller model');
   ok(await t.page.locator('text=Robotten mangler').count() === 1 && await t.page.locator('#c-q0').count() === 1, 'viser robottens spørgsmål');
-  await t.page.fill('#quick-answer', 'højde og vippefunktion');
-  await t.page.click('.quick-question button[type=submit]');
-  ok(await t.page.inputValue('#c-q0') === 'højde og vippefunktion', 'hurtigt svar føres videre til varen');
+  ok(await t.page.locator('dialog[open]').count() === 0, 'spørgsmålet popper ikke op');
+  await t.page.locator('#confirm-details').evaluate((el) => { el.open = true; });
+  await t.page.fill('#c-q0', 'højde og vippefunktion');
   await t.page.click('#btn-confirm');
   await t.page.waitForSelector('#price-input', { timeout: 10000 });
   await t.page.screenshot({ path: path.join(__dirname, 'shots/05f-result-chair.png'), fullPage: true });
@@ -439,7 +439,6 @@ function mockScript({ ident, listing, ebay, dba, mode, downloaded, ocr }) {
   await t.page.click('#btn-run');
   await t.page.waitForSelector('#btn-confirm'); await t.page.locator('#confirm-details').evaluate((el) => { el.open = true; });
   ok(!(await t.page.isChecked('#c-visual')) && await t.page.evaluate(() => !window.__accountCalls.some((r) => r.path === '/v1/listings/visual')), 'intet foto sendes før samtykke');
-  await t.page.click('.quick-question button[type=button]');
   await t.page.check('#c-visual');
   await t.page.locator('#btn-reanalyze').click();
   await t.page.waitForSelector('#btn-confirm'); await t.page.locator('#confirm-details').evaluate((el) => { el.open = true; });

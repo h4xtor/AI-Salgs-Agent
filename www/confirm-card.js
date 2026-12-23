@@ -28,10 +28,19 @@ function setDetail(ident, key, value) {
   ident.detailConflicts = (ident.detailConflicts || []).filter(k => k !== key);
 }
 
+// Uden stand stopper alle salgssider. Appen sætter derfor sit bedste bud, som sælgeren ser og kan ændre på kortet.
+// Den skriver aldrig "Ny" eller "Defekt" selv: det første er et løfte til køberen, det andet fjerner prisen.
+function suggestStand(ident) {
+  if ((state.stand && state.stand !== state.standGuess) || ident.stand_gaet === 'defekt') return;
+  state.standGuess = { ny: 'Som ny', 'som ny': 'Som ny', slidt: 'Brugt, slidt' }[ident.stand_gaet] || 'Brugt, god stand';
+  state.stand = state.standGuess;
+}
+
 const standChips = ident => chipRow({
   id: 'c-stand', label: 'Stand', options: STAND.filter(Boolean), value: state.stand, suggestion: ident.stand_gaet,
   onPick: value => { state.stand = value; saveDraftForm(); },
-  hint: state.stand ? '' : ident.stand_gaet ? 'Billedet ligner “' + ident.stand_gaet + '”. Du bestemmer.' : 'Vælg stand. Så udfylder jeg den overalt.',
+  hint: state.stand ? (state.stand === state.standGuess ? 'Mit bedste bud. Tryk på en anden, hvis den er forkert.' : '')
+    : ident.stand_gaet ? 'Billedet ligner “' + ident.stand_gaet + '”. Du bestemmer.' : 'Vælg stand. Så udfylder jeg den overalt.',
 });
 
 function wearChips(ident) {

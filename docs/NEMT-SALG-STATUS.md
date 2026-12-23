@@ -20,6 +20,30 @@ eBay, DBA og GulogGratis læses som almindelige websider på telefonen. Det er s
 - Nye filer: `photo-flow.js`, `confirm-card.js`, `clothing.js`, `price-filter.js`, `parcel.js`, `login-check.js`, `dba-categories.js`.
 - Appen trykker aldrig Udgiv på en salgsside. Eneste undtagelse er sælgerens eget tryk på **Udgiv på Tradera** i appen.
 
+## Test-APK 24 på Galaxy S24 Ultra, 23. december 2026
+
+- GulogGratis og Facebook åbner direkte på loginformularen (adressen for "opret annonce").
+- Appen vælger altid kun nødvendige cookies. Valget er fjernet fra opsætningen. Prøvet i en tom browserprofil på telefonen for GulogGratis, Facebook, DBA og Tradera. eBay er kun prøvet i en computerbrowser.
+- Google Lens-knappen er fjernet.
+- "Telefonens adgang til billedsøgning skal fornyes" betyder, at telefonens offentlige nøgle mangler i tabellen `devices` (se `VISION-A36.md`). Det sker på en ny telefon og efter afinstallation. En opdatering bevarer nøglen.
+
+## Bedre varegenkendelse, Test-APK 25
+
+- Kender Google ikke varen, eller er svaret usikkert, kigger telefonens egen Gemma-model på fotoet (`secondLook` i `www/app.js`). Det kræver, at modellen er hentet.
+- Vision-serveren sender nu `hints`: Googles forslag uanset score og sidetitler. De er støtteord til Gemma og aldrig et facit. Samme ene opslag som før. Serverversion `7aa57c89`, forrige version `747d9ca4`.
+- Målt på S24 med to fotos af tre udskårne træaber: før gav appen op med "chainsaw carving", nu "træfigurer af aber" på 35 sekunder. Det er én vare og ikke en samlet måling.
+
+## Færre manuelle trin, Test-APK 27
+
+Gennemgået på S24 den 23. december 2026 med tre udskårne træaber. Intet blev udgivet.
+
+- **Stand** foreslås på kortet "Er det din vare?" (`suggestStand`), ellers stopper alle salgssider. Appen vælger aldrig selv "Ny" eller "Defekt".
+- **Kategori** vælges på GulogGratis, eBay og Facebook ud fra varens hovedord (`closest` i `www/publishers.js`). Ligner intet, tages sidens øverste forslag og vises som "mit bedste gæt". Reservedele og tilbehør vælges aldrig.
+- **Pakken** sættes uden spørgsmål, når AI'en har skønnet mål og vægt. Skønnet fejlede før hver gang, fordi modellen udelader ordet "Size:". Møbler og ukendte mål spørger stadig.
+- **Spørgsmålet "Må jeg spørge om én ting?"** popper ikke længere op. Det ligger under "Ret eller tilføj oplysninger".
+- **GulogGratis** sender sælgeren til en reklame for betalt fremhævning efter "Opret annonce" (`/annonce/fremhaev/<id>?isNew=true`). Appen lukker vinduet dér, markerer varen som udgivet og går til næste side.
+- **eBay** når nu hele annoncen: "Continue to listing" trykkes igen, hvis siden overhører det, og beskrivelsen gemmes ved `focusout`.
+
 ## De 12 onde tests
 
 | # | Situation | Status |

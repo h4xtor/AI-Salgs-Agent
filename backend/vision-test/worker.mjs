@@ -10,6 +10,14 @@ export const reserve = `INSERT INTO calls(period, nonce)
   SELECT ?1, ?2 WHERE (SELECT COUNT(*) FROM calls WHERE period = ?1) < 900
   ON CONFLICT(nonce) DO NOTHING`;
 
+/** Støtteord til telefonens egen model. Googles score er ikke normaliseret, så de er forslag og aldrig et facit. */
+export function webHints(web) {
+  const entities = (web.webEntities || []).slice(0, 6).map(x => x.description);
+  const titles = (web.pagesWithMatchingImages || []).slice(0, 6).map(p => String(p.pageTitle || '')
+    .replace(/<[^>]*>/g, '').replace(/&#39;|&quot;|&amp;/g, ' ').replace(/\s+/g, ' ').trim().slice(0, 90));
+  return [...new Set([...entities, ...titles].filter(s => typeof s === 'string' && s.trim() && s.length <= 90))];
+}
+
 export default {
   async fetch(req, env) {
     if (req.method !== 'POST' || new URL(req.url).pathname !== '/web') return reply(404);
@@ -54,7 +62,7 @@ export default {
       const entities = clean((web.webEntities || []).filter(x => x.score >= 0.7).map(x => x.description));
       // Kun til advarslen i appen. Fejler optællingen, er selve svaret stadig brugbart.
       const count = await env.DB.prepare('SELECT COUNT(*) AS used FROM calls WHERE period = ?').bind(period).first().catch(() => null);
-      return reply(200, { available: true, labels, entities, ...(count ? { used: count.used } : {}) });
+      return reply(200, { available: true, labels, entities, hints: webHints(web), ...(count ? { used: count.used } : {}) });
     } catch { return reply(503); }
   }
 };

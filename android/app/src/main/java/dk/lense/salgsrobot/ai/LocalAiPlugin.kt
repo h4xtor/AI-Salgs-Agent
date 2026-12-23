@@ -385,35 +385,11 @@ class LocalAiPlugin : Plugin() {
         }
     }
 
-    // ---------------- Google Lens ----------------
-    /** Deler ét varefoto med Google Lens, når sælgeren selv trykker. Lens giver ikke noget svar tilbage. */
-    @PluginMethod
-    fun openLens(call: PluginCall) {
-        val image = call.getString("image") ?: return call.reject("Mangler billede")
-        ioThread.execute {
-            try {
-                val file = File(File(context.cacheDir, "lens").apply { mkdirs() }, "vare.jpg")
-                file.writeBytes(Base64.decode(image.substringAfter(","), Base64.DEFAULT))
-                val uri = androidx.core.content.FileProvider.getUriForFile(context, context.packageName + ".fileprovider", file)
-                val google = "com.google.android.googlequicksearchbox"
-                val intent = android.content.Intent(android.content.Intent.ACTION_SEND).apply {
-                    type = "image/jpeg"
-                    putExtra(android.content.Intent.EXTRA_STREAM, uri)
-                    clipData = android.content.ClipData.newRawUri("vare", uri)
-                    addFlags(android.content.Intent.FLAG_GRANT_READ_URI_PERMISSION)
-                    setClassName(google, "com.google.android.apps.search.lens.LensShareEntryPointActivity")
-                }
-                main.post {
-                    try {
-                        try { activity.startActivity(intent); call.resolve(JSObject().put("opened", true)) }
-                        catch (e: android.content.ActivityNotFoundException) {
-                            activity.startActivity(android.content.Intent(android.content.Intent.ACTION_VIEW, android.net.Uri.parse("market://details?id=$google")))
-                            call.resolve(JSObject().put("opened", false))
-                        }
-                    }
-                    catch (e: Exception) { call.reject("Google Lens kunne ikke åbnes", "NOLENS", e) }
-                }
-            } catch (e: Exception) { call.reject("Billedet kunne ikke gøres klar til Google Lens", "NOLENS", e) }
+    // Går en sides browserproces ned (typisk for lidt RAM), lukker Android hele appen, medmindre hver WebView selv svarer.
+    private open class PageClient(private val onGone: () -> Unit) : WebViewClient() {
+        override fun onRenderProcessGone(view: WebView, detail: android.webkit.RenderProcessGoneDetail): Boolean {
+            onGone()
+            return true
         }
     }
 
@@ -430,6 +406,8 @@ class LocalAiPlugin : Plugin() {
             val act = activity ?: return@post call.reject("Appen er ikke åben")
             val root = act.window.decorView as ViewGroup
             val web = WebView(act)
+            // Egen profil giver egen browserproces. Ellers tager en prisside, der går ned, appens egen skærm med sig.
+            if (WebViewFeature.isFeatureSupported(WebViewFeature.MULTI_PROFILE)) WebViewCompat.setProfile(web, "prices")
             val done = AtomicBoolean(false)
             fun finish(html: String?, error: String?) {
                 if (!done.compareAndSet(false, true)) return
@@ -447,7 +425,7 @@ class LocalAiPlugin : Plugin() {
             web.settings.blockNetworkImage = true
             web.setBackgroundColor(Color.TRANSPARENT)
             web.visibility = View.INVISIBLE
-            web.webViewClient = object : WebViewClient() {
+            web.webViewClient = object : PageClient({ finish(null, "Siden gik ned") }) {
                 var pending: Runnable? = null
                 override fun shouldOverrideUrlLoading(view: WebView, request: WebResourceRequest): Boolean {
                     val u = request.url.toString()
@@ -523,7 +501,7 @@ class LocalAiPlugin : Plugin() {
             web.settings.domStorageEnabled = true
             web.settings.blockNetworkImage = true
             web.visibility = View.INVISIBLE
-            web.webViewClient = object : WebViewClient() {
+            web.webViewClient = object : PageClient({ failed = true; finish(false, false) }) {
                 override fun shouldOverrideUrlLoading(view: WebView, request: WebResourceRequest) = request.url.scheme != "https"
                 override fun onReceivedError(view: WebView, request: WebResourceRequest, error: android.webkit.WebResourceError) {
                     if (request.isForMainFrame) failed = true
@@ -740,6 +718,17 @@ class LocalAiPlugin : Plugin() {
             // Tradera's Google button opens a popup. It is caught below and never loaded here.
             web.settings.setSupportMultipleWindows(sellerHost == "www.tradera.com")
             web.settings.javaScriptCanOpenWindowsAutomatically = false
+            // Kun nødvendige cookies. Køres fra sidens start, så boksen er væk før reklamer m.m. er hentet.
+            // DBA's cookieboks ligger i en ramme fra cmpv2.dba.dk, som kun kan nås på denne måde.
+            val cookiesAtStart = cookieScript.isNotEmpty() && WebViewFeature.isFeatureSupported(WebViewFeature.DOCUMENT_START_SCRIPT)
+            if (cookiesAtStart) {
+                val origins = when (sellerHost) {
+                    "www.dba.dk" -> setOf("https://www.dba.dk", "https://cmpv2.dba.dk")
+                    "www.facebook.com" -> setOf("https://www.facebook.com", "https://m.facebook.com")
+                    else -> setOf("https://$sellerHost")
+                }
+                WebViewCompat.addDocumentStartJavaScript(web, cookieScript, origins)
+            }
             val authPath = Regex("/(auth|login|log-in|signin|sign-in|challenge|checkpoint|captcha|checkout|payment)(/|$)", RegexOption.IGNORE_CASE)
             var failed = false
             fun needsLogin(target: String?) = failed || !isSellerPage(target) ||
@@ -825,7 +814,16 @@ class LocalAiPlugin : Plugin() {
                 main.post { if (publisherWeb === web) closePublisher(true, google = true) }
                 return true
             }
-            web.webViewClient = object : WebViewClient() {
+            web.webViewClient = object : PageClient({ if (publisherWeb === web) closePublisher(true, crashed = true) }) {
+                // Efter "Opret annonce" går GulogGratis selv til en reklame for betalt fremhævning (isNew=true).
+                // Så er annoncen oprettet, og vinduet lukkes, før reklamen skal klikkes væk.
+                override fun doUpdateVisitedHistory(view: WebView, url: String, isReload: Boolean) {
+                    val page = android.net.Uri.parse(url)
+                    if (!setup && page.host == "www.guloggratis.dk" && page.path.orEmpty().startsWith("/annonce/fremhaev/") &&
+                        page.getQueryParameter("isNew") == "true") {
+                        main.post { if (publisherWeb === web) closePublisher(true, next = hasNext, published = true) }
+                    }
+                }
                 override fun shouldOverrideUrlLoading(view: WebView, request: WebResourceRequest): Boolean {
                     if (request.isForMainFrame && unsupportedSignIn(request.url)) return true
                     val u = request.url.toString()
@@ -873,11 +871,10 @@ class LocalAiPlugin : Plugin() {
                             failed -> " · Siden kunne ikke åbnes. Luk og prøv igen."
                             sellerHost == "www.tradera.com" && loginRequired -> " · Log ind med Google eller e-mail"
                             blocked -> " · Fortsæt på siden"
-                            setup -> " · Vælg Log ind på siden"
+                            setup -> " · Log ind på siden"
                             else -> ""
                         }
-                    // Sælgerens eget cookievalg fra opsætningen. Kører kun på salgssidens egne sider.
-                    if (cookieScript.isNotEmpty() && !failed && isSellerPage(finishedUrl)) web.evaluateJavascript(cookieScript, null)
+                    if (!cookiesAtStart && cookieScript.isNotEmpty() && !failed && isSellerPage(finishedUrl)) web.evaluateJavascript(cookieScript, null)
                     main.removeCallbacks(runFill)
                     if (canFill()) main.postDelayed(runFill, 1500)
                 }
@@ -893,7 +890,7 @@ class LocalAiPlugin : Plugin() {
                         main.post { runCatching { probe.stopLoading(); probe.destroy() } }
                         if (!unsupportedSignIn(uri)) origin.text = "www.tradera.com · Vælg Google eller e-mail"
                     }
-                    probe.webViewClient = object : WebViewClient() {
+                    probe.webViewClient = object : PageClient({ if (decided.compareAndSet(false, true)) main.post { runCatching { probe.destroy() } } }) {
                         override fun shouldOverrideUrlLoading(v: WebView, r: WebResourceRequest): Boolean { decide(r.url); return true }
                         override fun onPageStarted(v: WebView, u: String, f: android.graphics.Bitmap?) { decide(android.net.Uri.parse(u)) }
                     }
@@ -929,7 +926,7 @@ class LocalAiPlugin : Plugin() {
     @PluginMethod
     fun closePublisherWindow(call: PluginCall) { main.post { closePublisher(true); call.resolve() } }
 
-    private fun closePublisher(notify: Boolean, next: Boolean = false, confirmed: Boolean = false, restart: Boolean = false, google: Boolean = false) {
+    private fun closePublisher(notify: Boolean, next: Boolean = false, confirmed: Boolean = false, restart: Boolean = false, google: Boolean = false, crashed: Boolean = false, published: Boolean = false) {
         cancelFill?.invoke(); cancelFill = null
         backCallback?.remove(); backCallback = null
         publisherWeb?.let { try { publisherCookies?.flush(); it.stopLoading(); (it.parent as? ViewGroup)?.removeView(it); it.destroy() } catch (_: Throwable) {} }
@@ -938,7 +935,7 @@ class LocalAiPlugin : Plugin() {
         publisherCookies = null
         publisherCall?.let {
             if (notify) it.resolve(JSObject().apply {
-                put("closed", true); put("next", next); put("confirmed", confirmed); put("loginRequired", loginRequired); put("restart", restart); put("google", google)
+                put("closed", true); put("next", next); put("confirmed", confirmed); put("loginRequired", loginRequired); put("restart", restart); put("google", google); put("crashed", crashed); put("published", published)
             })
             bridge.releaseCall(it)
         }
