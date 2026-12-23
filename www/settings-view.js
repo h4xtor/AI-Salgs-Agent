@@ -92,7 +92,7 @@ function aiSettings() {
   const p = settings.provider;
   const bind = (obj, key) => (e) => { obj[key] = e.target.value.trim(); saveSettings(); };
   const field = (label, input, hint) => h('div', { class: 'field' }, h('label', { for: input.id }, label), input, hint ? h('span', { class: 'hint' }, hint) : null);
-  const provider = field('AI', h('select', { id: 's-provider', onchange: (e) => { settings.provider = e.target.value; saveSettings(); refreshLocalStatus().then(render); } },
+  const provider = field('AI', h('select', { id: 's-provider', onchange: (e) => { settings.provider = e.target.value; state.advancedOpen = true; saveSettings(); refreshLocalStatus().then(render); } },
     h('option', { value: 'local', selected: p === 'local' }, 'På telefonen (gratis, anbefalet)'),
     h('option', { value: 'anthropic', selected: p === 'anthropic' }, 'Anthropic (Claude) med API-nøgle'),
     h('option', { value: 'openai', selected: p === 'openai' }, 'OpenAI-kompatibel (fx OpenRouter)')));

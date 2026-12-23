@@ -399,6 +399,15 @@ function mockScript({ ident, listing, ebay, dba, mode, downloaded, ocr }) {
   await t.page.selectOption('#s-provider', 'anthropic');
   ok(await t.page.locator('#s-key').count() === 1, 'Claude-valget viser nøglefelt');
   await t.page.selectOption('#s-provider', 'local');
+  // Skiftet må ikke afhænge af browserens forsinkede toggle-hændelse, som kan komme efter optegningen på en langsom maskine.
+  ok(await t.page.evaluate(async () => {
+    state.advancedOpen = false; render();
+    document.querySelector('.fold').open = true;
+    const select = document.querySelector('#s-provider');
+    select.dispatchEvent(new Event('change'));
+    while (document.querySelector('#s-provider') === select) await new Promise(r => setTimeout(r, 5));
+    return document.querySelector('.fold').open;
+  }), 'menuen forbliver åben, når AI skiftes');
   await t.page.click('#btn-model'); await t.page.waitForSelector('#btn-delete-model');
   await t.page.click('#btn-delete-model'); await t.page.waitForSelector('#btn-download');
   ok(true, 'model kan slettes');
