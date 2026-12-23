@@ -8,6 +8,7 @@ const ok = (c, m) => { if (c) { pass++; console.log('  ✓', m); } else { fail++
   const b = await chromium.launch();
   const p = await b.newPage();
   await p.setContent('<html><body></body></html>');
+  await p.addScriptTag({ path: path.join(root, 'item-names.js') });
   await p.addScriptTag({ path: path.join(root, 'price-filter.js') });
   await p.addScriptTag({ path: path.join(root, 'market.js') });
   console.log('[Priser]');

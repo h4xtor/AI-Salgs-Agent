@@ -14,6 +14,7 @@ before(async () => {
   browser = await chromium.launch();
   page = await browser.newPage();
   await page.setContent('<html><body></body></html>');
+  await page.addScriptTag({ path: path.join(root, 'item-names.js') });
   await page.addScriptTag({ path: path.join(root, 'price-filter.js') });
   await page.addScriptTag({ path: path.join(root, 'market.js') });
 });
@@ -114,6 +115,7 @@ const card = (id, title, price, { caption = '', struck = false, extra = '' } = {
   <span class="s-card__price${struck ? ' strikethrough' : ''}">${price}</span>${extra}</li>`;
 
 test('eBay sold prices come first, and a hidden best-offer price never counts as sold', async () => {
+  await page.addScriptTag({ path: path.join(root, 'market.js') }); // glem, at en tidligere test mødte eBays login
   const sold = { caption: 'Sold  Dec 21, 2026' };
   const html = card(1000001, 'Ganni dress black', '$40.00', sold) + card(1000002, 'Ganni dress red', '$50.00', { ...sold, extra: '<span>3 bids</span>' }) +
     card(1000003, 'Ganni dress blue', '$90.00', { ...sold, struck: true, extra: '<span>Best offer accepted</span>' }) + card(1000004, 'Ganni dress', '$45.00', { extra: '<span>2 bids</span>' });
@@ -129,7 +131,7 @@ test('eBay sold prices come first, and a hidden best-offer price never counts as
     return { types: Market.parseEbay(html).map(c => [c.pris, c.type]), few: few.ebay, enough: enough.ebay, blocked: blocked.ebay, sources: blocked.r.sources };
   }, { html, third: card(1000005, 'Ganni dress green', '$60.00', sold) });
   assert.deepEqual(result.types, [[40, 'solgt'], [50, 'solgt'], [90, 'udbudt']]);
-  assert.deepEqual([result.few, result.enough, result.blocked], [2, 1, 1]);
+  assert.deepEqual([result.few, result.enough, result.blocked], [2, 1, 2]); // robot-tjek på solgt-siden må ikke skjule de åbne annoncer
   assert.equal(result.sources.ebay.ok, false);
 });
 
@@ -140,5 +142,33 @@ test('DBA uses the brand field, and an exact search without hits falls back to b
     const r = await Market.research(ident, async url => ({ html: url.includes('dba') ? dba : '', finalUrl: url, title: 'x' }));
     return { wide: r.wide, prices: r.comps.map(c => c.pris), query: r.query };
   }, dba);
-  assert.deepEqual(result, { wide: true, prices: [550], query: 'Ganni dress' });
+  assert.deepEqual(result, { wide: 'Ganni kjole', prices: [550], query: 'Ganni dress' });
+});
+
+test('eBay hides sold prices behind login: active listings are still read, and few exact RAM hits are topped up by size and type', async () => {
+  await page.addScriptTag({ path: path.join(root, 'market.js') }); // glem, at en tidligere test mødte eBays login
+  const dba = ['8GB DDR4 RAM modul', '8 GB DDR4 ram', 'SK hynix 8GB DDR4 SO-DIMM', '8GB DDR4 DIMM'].map((title, i) =>
+    `<article><a href="/recommerce/forsale/item/${i + 1}"></a><h2>${title}</h2><span>${300 + i * 10} kr.</span></article>`).join('');
+  const result = await page.evaluate(async ({ dba, ebay }) => {
+    const ident = { vare: 'RAM-modul SK hynix HMA81GU6CJR8N-XN', product: 'SK hynix 8GB DDR4-3200 UDIMM', typeDa: 'RAM-modul', itemType: 'electronics', maerke: 'SK hynix', model: 'HMA81GU6CJR8N-XN',
+      searchQuery: 'SK hynix 8GB DDR4 RAM module', searchQueryDa: 'SK hynix 8GB DDR4 RAM modul' };
+    const seen = [];
+    const r = await Market.research(ident, async url => {
+      seen.push(url);
+      if (url.includes('LH_Sold')) return { html: '', finalUrl: 'https://signin.ebay.com/ws/eBayISAPI.dll?SignIn', title: 'Sign in or Register | eBay' };
+      return { html: url.includes('ebay') && url.includes('HMA81') ? ebay : url.includes('dba') && url.includes('DDR4') ? dba : '', finalUrl: url, title: 'x' };
+    });
+    return { wide: r.wide, comps: r.comps.map(c => [c.titel, !!c.similar]), sold: seen.filter(u => u.includes('LH_Sold')).length, ebayOk: r.sources.ebay.ok, first: decodeURIComponent(seen.find(u => u.includes('ebay'))) };
+  }, { dba, ebay: card(1000009, 'used SK Hynix 8GB DDR4 HMA81GU6CJR8N-XN PC Desktop', '$42.00') });
+  assert.match(result.first, /_nkw=HMA81GU6CJR8N-XN&/);
+  assert.equal(result.sold, 1); // spørges kun første gang
+  assert.equal(result.ebayOk, true);
+  assert.equal(result.wide, '8GB DDR4 RAM');
+  assert.deepEqual(result.comps, [['used SK Hynix 8GB DDR4 HMA81GU6CJR8N-XN PC Desktop', false], ['8GB DDR4 RAM modul', true], ['8 GB DDR4 ram', true], ['8GB DDR4 DIMM', true]]);
+});
+
+test('eBay condition is the last line on the card, and parts-only items are defects', async () => {
+  const sub = (...lines) => card(1000010, 'ASUS RTX 3060', '$500.00').replace('<div class="s-card__subtitle">Pre-Owned</div>', lines.map(l => `<div class="s-card__subtitle">${l}</div>`).join(''));
+  const stands = await page.evaluate(html => html.map(h => Market.parseEbay(h)[0].stand), [sub('ASUS', 'Brand New'), sub('Pre-Owned'), sub('Parts Only'), sub()]);
+  assert.deepEqual(stands, ['ny', 'brugt', 'defekt', 'brugt']);
 });

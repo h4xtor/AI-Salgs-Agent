@@ -128,7 +128,7 @@ async function approvePhotos() {
     return runPipeline({ web: autoWeb() });
   } finally {
     approvingPhotos = false;
-    if (button?.isConnected) { button.disabled = false; button.textContent = 'Godkend billeder & find varen'; }
+    if (button?.isConnected) { button.disabled = false; button.textContent = 'Find varen'; }
   }
 }
 
@@ -143,18 +143,18 @@ function photoCollection() {
     : photos.length > 1 ? 'Tag gerne ét mere, fx af mærket eller en fejl. Tryk på et foto for at gøre det til hovedfoto.'
       : 'Tag gerne ' + (GOOD_PHOTOS - 1) + ' mere: bagsiden og et nærbillede af mærket.';
   return h('div', { class: 'stack collection' },
-    h('div', { class: 'photo-count' }, h('strong', {}, 'Er du tilfreds med billederne?'), h('span', {}, photos.length + ' af ' + MAX_PHOTOS)),
+    h('div', { class: 'photo-count' }, h('h1', { class: 'home-title' }, 'Er billederne gode?'), h('span', {}, photos.length + ' af ' + MAX_PHOTOS)),
     h('div', { class: 'shots' },
       photos.map((photo, i) => h('div', { class: 'shot' },
         h('button', { class: 'pick-main', 'aria-label': i ? 'Brug billede ' + (i + 1) + ' som hovedfoto' : 'Hovedfoto',
-          onclick: () => chooseMain(i) }, h('img', { src: photo.thumb, alt: '' }), i ? null : h('span', {}, 'Hovedfoto')),
+          onclick: () => chooseMain(i) }, h('img', { src: photo.dataUrl || photo.thumb, alt: '' }), i ? null : h('span', {}, 'Hovedfoto')),
         h('button', { 'aria-label': 'Fjern billede ' + (i + 1), onclick: () => { photos.splice(i, 1); saveDraft(); render(); } }, '×')))),
     h('p', { class: 'hint', id: 'photo-search' }, tip),
     photos.length < MAX_PHOTOS ? h('div', { class: 'row' },
       h('button', { class: 'btn quiet small', id: 'btn-camera', onclick: () => $('#file-camera').click() }, icon('camera'), 'Tag et mere'),
       h('button', { class: 'btn quiet small', id: 'btn-gallery', onclick: () => $('#file-gallery').click() }, icon('image'), 'Galleri')) : null,
     visionNotice(),
-    h('button', { class: 'btn go', id: 'finish-photos', onclick: approvePhotos }, 'Godkend billeder & find varen'),
+    h('button', { class: 'btn go big', id: 'finish-photos', onclick: approvePhotos }, 'Find varen'),
     moreOptions(true, 'Stand og noter',
       h('select', { id: 'f-stand', 'aria-label': 'Stand', onchange: e => { state.stand = e.target.value; saveDraftForm(); } },
         STAND.map(s => h('option', { value: s, selected: s === state.stand }, s || 'Vælg stand'))),

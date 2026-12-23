@@ -63,7 +63,7 @@ function mockScript({ ident, listing, ebay, dba, mode, downloaded, ocr }) {
   const [photo, closeup] = await makeImages();
   const browser = await chromium.launch();
   const mk = async (opts) => {
-    const ctx = await browser.newContext({ viewport: { width: 390, height: 844 }, deviceScaleFactor: 2, permissions: ['clipboard-read', 'clipboard-write'], locale: 'da-DK' });
+    const ctx = await browser.newContext({ reducedMotion: 'reduce', viewport: { width: 390, height: 844 }, deviceScaleFactor: 2, permissions: ['clipboard-read', 'clipboard-write'], locale: 'da-DK' });
     const page = await ctx.newPage();
     const errors = [];
     page.on('pageerror', (e) => errors.push(e.message));
@@ -114,21 +114,22 @@ function mockScript({ ident, listing, ebay, dba, mode, downloaded, ocr }) {
   await t.page.waitForSelector('#price-input', { timeout: 10000 });
   await t.page.screenshot({ path: path.join(__dirname, 'shots/05-result.png'), fullPage: true });
   const fetched = await t.page.evaluate(() => window.__fetched);
-  ok(fetched.length === 4 && fetched[0].includes('_nkw=Allied%20Telesis%20AT-FS750%2F48&_ipg=120&LH_Sold=1') && !fetched[3].includes('LH_Sold') && fetched[1].startsWith('https://www.dba.dk/recommerce/forsale/search?q=') && fetched[2].startsWith('https://www.guloggratis.dk/kategori/q-'), 'søgte på eBay, DBA og GulogGratis');
+  ok(fetched.length === 7 && ['_nkw=Allied%20Telesis%20AT-FS750%2F48&_ipg=120&LH_Sold=1', 'https://www.dba.dk/recommerce/forsale/search?q=', 'https://www.guloggratis.dk/kategori/q-', 'https://www.vinted.dk/catalog?search_text=', 'itemStatus=Ended']
+    .every(part => fetched.filter(u => u.includes(part)).length === 1) && fetched.filter(u => /ebay|tradera/.test(u)).length === 4, 'søgte solgte og aktive varer på eBay og Tradera, og annoncer på DBA, GulogGratis og Vinted');
   ok(await t.page.inputValue('#price-input') === '470', 'pris 470 kr. (normalt salg = midt i prislejet, 519 minus 10 %): ' + await t.page.inputValue('#price-input'));
   const statsTxt = (await t.page.locator('.stats').allTextContents()).join(' | ');
-  ok(/af \d+ annoncer/.test(statsTxt), 'viser hvor mange annoncer prisen bygger på');
-  ok(statsTxt.includes('Udbudspriser'), 'forklarer at priserne er fra aktive annoncer');
+  ok(/fra \d+ (?:danske )?annoncer/.test(statsTxt), 'viser hvor mange annoncer prisen bygger på');
+  ok(!/solgt/.test(statsTxt) && /til salg nu/.test(await t.page.textContent('#price-source')), 'forklarer at priserne er fra aktive annoncer');
   ok(await t.page.locator('details.comps li').count() === 4, '4 sammenligninger i listen');
   await t.page.click('summary:has-text("Søg flere priser")');
-  ok(await t.page.locator('a:has-text("Søg selv på")').count() === 6, 'manuelle søge-links til alle seks sider (DBA, GulogGratis, eBay, Tradera, Vinted, Facebook)');
+  ok(await t.page.locator('a[aria-label^="Søg selv på"]').count() === 6, 'manuelle søge-links til alle seks sider (DBA, GulogGratis, eBay, Tradera, Vinted, Facebook)');
   ok((await t.page.getByRole('link', {name:'Søg selv på Vinted'}).getAttribute('href')).startsWith('https://www.vinted.dk/catalog?search_text='), 'Vinted åbnes kun via manuelt søgelink');
   ok((await t.page.getByRole('link', {name:'Søg selv på Facebook'}).getAttribute('href')).startsWith('https://www.facebook.com/marketplace/search/?query='), 'Facebook åbnes kun via manuelt søgelink');
-  ok((await t.page.locator('a:has-text("Søg selv på Tradera")').getAttribute('href')).startsWith('https://www.tradera.com/search?q='), 'Tradera-link er manuel bruger-handoff');
-  ok((await t.page.locator('a:has-text("Søg selv på GulogGratis")').getAttribute('href')).startsWith('https://www.guloggratis.dk/kategori/q-'), 'GulogGratis-link bruger den verificerede søgesti');
+  ok((await t.page.locator('a[aria-label="Søg selv på Tradera"]').getAttribute('href')).startsWith('https://www.tradera.com/search?q='), 'Tradera-link er manuel bruger-handoff');
+  ok((await t.page.locator('a[aria-label="Søg selv på GulogGratis"]').getAttribute('href')).startsWith('https://www.guloggratis.dk/kategori/q-'), 'GulogGratis-link bruger den verificerede søgesti');
   const c2 = await t.page.evaluate(() => window.__calls[1]);
   ok(c2.n === 0 && c2.prompt.includes('"en"') && !c2.prompt.includes('"da"') && c2.prompt.includes('"sv"') && !/A04272|Serial/i.test(c2.prompt), 'engelsk og svensk uden serienummer');
-  const tabs = await t.page.locator('.tabs button').allTextContents();
+  const tabs = await t.page.locator('.tabs button').evaluateAll(els => els.map(el => el.getAttribute('aria-label')));
   ok(JSON.stringify(tabs) === '["eBay","DBA","GulogGratis","Tradera"]', 'faner: ' + JSON.stringify(tabs));
   await t.page.click('.tabs button:has-text("eBay")');
   const enTitle = await t.page.inputValue('#l-title'), enDesc = await t.page.inputValue('#l-desc');
@@ -141,21 +142,20 @@ function mockScript({ ident, listing, ebay, dba, mode, downloaded, ocr }) {
   ok((await t.page.textContent('#panel-price')) === 'Pris: 470 kr.', 'DBA-pris 470 kr.');
   await t.page.click('.tabs button:has-text("eBay")');
   ok((await t.page.textContent('#panel-price')).startsWith('Pris: 71 USD'), 'eBay-pris i dollars: ' + await t.page.textContent('#panel-price'));
-  ok(await t.page.locator('text=Swipe til venstre').count() === 1, 'swipe-hint vises på resultatet');
   await t.page.evaluate(() => {
     const el = document.querySelector('.item-name');
     const touch = (x, y) => new Touch({ identifier: 1, target: el, clientX: x, clientY: y });
     el.dispatchEvent(new TouchEvent('touchstart', { bubbles: true, touches: [touch(250, 300)], changedTouches: [touch(250, 300)] }));
     el.dispatchEvent(new TouchEvent('touchend', { bubbles: true, touches: [], changedTouches: [touch(50, 305)] }));
   });
-  ok((await t.page.locator('.tabs button[aria-selected="true"]').textContent()) === 'DBA', 'venstre-swipe skifter til næste platform (DBA)');
+  ok((await t.page.locator('.tabs button[aria-selected="true"]').getAttribute('aria-label')) === 'DBA', 'venstre-swipe skifter til næste platform (DBA)');
   await t.page.click('.tabs button:has-text("eBay")');
   ok(t.errors.length === 0, 'ingen JS-fejl' + (t.errors.length ? ': ' + t.errors.join(' | ') : ''));
   await t.page.reload();
   await signInFixture(t.page);
   await t.page.waitForSelector('#price-input');
   ok(true, 'appen åbner igen på samme trin');
-  await t.page.evaluate(() => go('home'));
+  await t.page.evaluate(() => go('overview'));
   ok(await t.page.locator('.hist-item').count() === 1, 'gemt i historikken');
   await t.ctx.close();
 
@@ -395,6 +395,7 @@ function mockScript({ ident, listing, ebay, dba, mode, downloaded, ocr }) {
   ok((await t.page.textContent('#btn-model')).includes('klar'), 'viser at modellen er klar');
   ok(await t.page.locator('#s-key').count() === 0, 'ingen API-nøgle-felt i lokal tilstand');
   await t.page.screenshot({ path: path.join(__dirname, 'shots/07-settings.png'), fullPage: true });
+  await t.page.locator('.fold > summary').click();
   await t.page.selectOption('#s-provider', 'anthropic');
   ok(await t.page.locator('#s-key').count() === 1, 'Claude-valget viser nøglefelt');
   await t.page.selectOption('#s-provider', 'local');

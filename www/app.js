@@ -1,7 +1,7 @@
 'use strict';
 
 /* =====================================================================
-   Salgsrobot – tag et billede, få en færdig annonce
+   AI Salgs Agent – tag et billede, få en færdig annonce
    ===================================================================== */
 
 const $ = (sel, el = document) => el.querySelector(sel);
@@ -72,35 +72,12 @@ function frameButton() {
   return h('button', { id: 'frame-item', class: screen === 'error' ? 'btn go' : 'btn quiet small', onclick: () => frameItem(web) },
     icon('image'), selections.has(photo) ? 'Justér udsnit' : 'Klip varen fri');
 }
-function visionIntro() {
-  const choose = allow => {
-    settings.visionConsent = allow;
-    settings.quickVision = true;
-    saveSettings();
-    onboarded = true;
-    LS.set('sr.onboarded', true);
-    if (screen === 'intro') window.history.back();
-    else render();
-  };
-  return [topBar({ title: 'Salgsassistent' }),
-    h('div', { class: 'stack intro-vision' },
-      h('div', { class: 'capture' },
-        h('span', { class: 'viewfinder', svg: ICONS.camera }),
-        h('strong', {}, 'Fra foto til annonce'),
-        h('span', {}, 'Tag et eller flere fotos. Vi finder lignende varer og skriver annoncen. Du tjekker den og trykker Udgiv.')),
-      h('h2', {}, 'Skal vi gøre annoncen klar?'),
-      h('p', {}, 'Vi sender det første foto af hver vare til Google for at finde et match. Hvis du indrammer varen og søger igen, sender vi kun udsnittet.'),
-      h('p', {}, 'Vi finder priser og udfylder kladden med fotos og tekst på de salgssider, du vælger. Kun du kan trykke Udgiv.'),
-      h('p', { class: 'hint' }, 'Du kan ændre dit valg i introduktionen under Indstillinger.'),
-      h('button', { class: 'btn go', id: 'intro-search', onclick: () => choose(true) }, 'Ja, gør annoncen klar'),
-      h('button', { class: 'btn quiet', id: 'intro-local', onclick: () => choose(false) }, 'Genkend kun på telefonen'))];
-}
 let updateInfo = { enabled: false };
 let updateBusy = false;
 async function runUpdate(btn, provider = appUpdate) {
   if (updateBusy || $('#release-dialog')) return;
   updateBusy = true;
-  if (btn) { btn.disabled = true; btn.textContent = 'Søger efter opdatering…'; }
+  if (btn) { btn.disabled = true; toast('Søger efter opdatering…'); }
   try {
     const release = await provider.checkRelease({ interactive: !!btn });
     if (!release.available) {
@@ -129,7 +106,7 @@ async function runUpdate(btn, provider = appUpdate) {
     if (btn) toast('Kunne ikke tjekke for opdateringer. Kontrollér login og forbindelse.');
   } finally {
     updateBusy = false;
-    if (btn) { btn.disabled = false; btn.textContent = 'Søg efter opdatering'; }
+    if (btn) btn.disabled = false;
   }
 }
 
@@ -537,9 +514,10 @@ async function researchWithoutServer(ident) {
     const query = (key, lang) => (!ident.customSearch?.[key] && Market.chairQuery(ident, lang)) || ident[key];
     const r = await Market.research({ ...ident, searchQuery: query('searchQuery', 'en'), searchQueryDa: query('searchQueryDa', 'da') }, fetchPage);
     const anyOk = Object.values(r.sources).some((src) => src.ok);
-    if (!anyOk) throw new ApiError('scrape', 'Ingen af søgesiderne kunne læses: ' + Object.entries(r.sources).map(([k, v]) => `${({ sold: 'eBay solgte', ebay: 'eBay', dba: 'DBA', gul: 'GulogGratis' })[k] || k}: ${v.error}`).join(', '));
-    const comps = r.comps.map((c) => ({ ...c, match: ident.model && !r.wide ? 'model' : 'similar', id: c.url || c.titel }));
-    return { comps, sources: r.sources, nypris: null, note: r.wide ? 'Ingen havde præcis samme vare. Prisen bygger på samme mærke og type og er usikker.' : '' };
+    if (!anyOk) throw new ApiError('scrape', 'Ingen af søgesiderne kunne læses: ' + Object.entries(r.sources).map(([k, v]) => `${Market.SITE_NAMES[k] || k}: ${v.error}`).join(', '));
+    const comps = r.comps.map((c) => ({ ...c, match: ident.model && !c.similar ? 'model' : 'similar', id: c.url || c.titel }));
+    const same = comps.filter((c) => c.match === 'model').length;
+    return { comps, sources: r.sources, nypris: Market.isChair(ident) ? null : r.nypris || null, note: r.wide && ident.model ? `${same === 1 ? 'Kun 1 anden annonce' : (same ? 'Kun ' + same : 'Ingen') + ' andre annoncer'} har varenummeret ${ident.model} lige nu. Listen viser derfor også ${r.wide}.` : '' };
   }
   if (!isLocal()) return researchWebSearch(ident);
   throw new ApiError('price', 'Prissøgning kræver telefonen. Du kan skrive din egen pris.');
@@ -690,10 +668,15 @@ function comparableDkk(c) {
   return toDkk(c.pris, c.valuta) * (1 - cut / 100);
 }
 
+const DANISH_SOURCES = ['DBA', 'GulogGratis'];
 function pricedPool(comps, target) {
   const withDkk = comps.map((c) => ({ ...c, dkk: comparableDkk(c) })).filter((c) => c.dkk);
-  let pool = withDkk.filter((c) => c.stand === target);
-  if (pool.length < 3) pool = withDkk;
+  // En enkelt brugt annonce siger mere om en brugt vare end mange nye.
+  const same = withDkk.filter((c) => c.stand === target);
+  const pool = same.length >= (target === 'brugt' ? 1 : 3) ? same : withDkk;
+  // Køberne er i Danmark, så danske annoncer bestemmer prisen. Samme RAM koster 400 kr. på DBA og 170 kr. på en svensk auktion.
+  const danish = pool.filter((c) => c.manual || DANISH_SOURCES.includes(c.kilde));
+  if (danish.length >= 3) return danish;
   const sold = pool.filter((c) => c.type === 'solgt');
   return sold.length >= 3 ? sold : pool;
 }
@@ -711,7 +694,7 @@ function computeStats(comps, target, group) {
   }
   const median = quantile(vals, 0.5);
   const mean = vals.reduce((s, v) => s + v, 0) / vals.length;
-  return { n: vals.length, median, mean, q1: quantile(vals, 0.25), q3: quantile(vals, 0.75), min: vals[0], max: vals[vals.length - 1], usedSold: pool.every((c) => c.type === 'solgt') };
+  return { n: vals.length, median, mean, q1: quantile(vals, 0.25), q3: quantile(vals, 0.75), min: vals[0], max: vals[vals.length - 1], usedSold: pool.every((c) => c.type === 'solgt'), danish: pool.every((c) => c.manual || DANISH_SOURCES.includes(c.kilde)) };
 }
 
 function assessPrice(ident, comps, target, { stand = '', group = '' } = {}) {
@@ -719,18 +702,27 @@ function assessPrice(ident, comps, target, { stand = '', group = '' } = {}) {
     const { pool, reason, count } = Market.pricePool(ident, comps, target, settings.rates);
     return { stats: computeStats(pool, target), priceCheck: { reason, count } };
   }
-  const exact = comps.filter((c) => !c.sandbox && (c.match === 'model' || !c.match));
+  const exact = ident.model ? comps.filter((c) => !c.sandbox && (c.match === 'model' || !c.match)) : [];
   const similar = comps.filter((c) => !c.sandbox && c.match === 'similar' &&
     // eBay skriver kun "Pre-Owned" om alt brugt tøj, også det næsten nye. Brugte priser er derfor et forsigtigt bud.
     (c.stand === target || (Clothing.isWear(ident) && c.stand === 'brugt')));
   // En defekt vare får aldrig en automatisk pris fra hele varer.
   if (/^defekt/i.test(stand)) return { stats: null, priceCheck: { reason: 'damaged', count: 0 } };
-  // Tøj uden præcist modelmatch må prissættes efter samme mærke og type. Andre varer må ikke.
-  const usable = exact.length && ident.model ? exact
-    : (!ident.model || Clothing.isWear(ident)) && similar.length >= (ident.maerke ? 1 : 3) ? similar : [];
+  // Uden annoncer med samme varenummer bruges lignende varer, og prisen vises som et usikkert bud.
+  // RAM og drev med samme størrelse og type er reelt samme vare og tæller med, når der er få præcise.
+  const known = ident.model && !Clothing.isWear(ident);
+  const near = similar.length >= (ident.maerke && !known ? 1 : 3) ? similar : [];
+  const part = PriceFilter.component(ident);
+  const usable = part && exact.length < 3 ? [...exact, ...near] : exact.length ? exact : near;
   const groups = !group && PriceFilter.priceGroups(pricedPool(usable, target).map((c) => c.dkk));
-  if (groups) return { stats: null, priceCheck: { reason: 'groups', count: usable.length, ...groups } };
-  return { stats: computeStats(usable, target, group), priceCheck: null };
+  // "Animal Crossing Nintendo Switch" ligner konsollen i navnet. Spil og tilbehør er altid den billige gruppe.
+  if (groups && /konsol|console/i.test([ident.vare, ident.product, ident.typeDa].join(' '))) group = 'high';
+  else if (groups) return { stats: null, priceCheck: { reason: 'groups', count: usable.length, ...groups } };
+  const stats = computeStats(usable, target, group);
+  if (!stats) return { stats, priceCheck: null };
+  // "ASUS grafikkort" dækker både 100 og 20.000 kr. Så er et tal værre end intet. Samme grænse som "Priserne svinger meget".
+  if (known && !part && usable !== exact && stats.q3 >= 4 * stats.q1) return { stats: null, priceCheck: { reason: 'spread', count: usable.length } };
+  return { stats: { ...stats, similar: !!known && usable !== exact, onlyNew: target === 'brugt' && usable.every((c) => c.stand === 'ny') }, priceCheck: null };
 }
 
 function reassessPrice(result) {
@@ -738,7 +730,7 @@ function reassessPrice(result) {
   const followsSuggestion = result.priceChoice === 'suggested' ||
     (!result.priceChoice && (!result.priceDkk || result.priceDkk === previous));
   Object.assign(result, assessPrice(result.ident, result.comps || [], result.target, { stand: result.stand, group: result.priceGroup }));
-  if ((result.priceCheck || !result.priceDkk) && followsSuggestion) {
+  if (followsSuggestion) {
     result.priceDkk = result.stats ? niceDkk(strategyPrice(result.stats, result.strategy)) : 0;
     result.priceChoice = 'suggested';
   }
@@ -877,61 +869,8 @@ async function setupMarket(key) {
   }
 }
 
-function marketChoices() {
-  const canOpen = !!localAi()?.openPublisher;
-  return h('div', { class: 'market-list' }, siteOrder().map(key => {
-    const name = PLATFORMS[key].name;
-    const selected = settings.platforms[key];
-    const confirmed = LS.get('sr.market.' + key, false) === true;
-    return h('div', { class: 'market-row' + (confirmed && selected ? ' confirmed' : '') + (selected ? ' login-' + loginInfo(key).state : ''), id: 'market-' + key },
-      h('label', {},
-        h('input', { type: 'checkbox', 'aria-label': name, checked: selected, disabled: !!openingMarket, onchange: e => {
-          if (!e.target.checked && !PUB_ORDER.some(k => k !== key && settings.platforms[k])) {
-            e.target.checked = true;
-            toast('Vælg mindst én salgsside til dine kladder.');
-            return;
-          }
-          settings.platforms[key] = e.target.checked;
-          saveSettings();
-          render();
-          $('#market-' + key + ' input')?.focus({ preventScroll: true });
-        } }),
-        h('span', {}, h('strong', {}, name),
-          canOpen ? h('small', {}, !selected ? 'Ikke valgt' : loginText(key)) : null,
-          PLATFORMS[key].fee ? h('small', {}, PLATFORMS[key].fee) : null)),
-      selected ? favouriteButton(key) : null,
-      canOpen && selected ? h('button', { class: 'btn small quiet', id: 'market-login-' + key,
-        'aria-label': (confirmed ? 'Tjek login på ' : 'Log ind på ') + name, disabled: !!openingMarket,
-        onclick: () => setupMarket(key) }, openingMarket === key ? 'Åbner…' : confirmed ? 'Tjek login' : 'Log ind', icon('out')) : null);
-  }));
-}
 
-const canOpenMarkets = () => !!localAi()?.openPublisher;
 
-function viewMarkets() {
-  const pending = siteOrder().filter(k => settings.platforms[k] && !LS.get('sr.market.' + k, false));
-  const next = pending[0];
-  return [topBar({ title: 'Salgsassistent' }),
-    h('div', { class: 'stack' },
-      h('div', { class: 'market-intro' }, h('h1', {}, 'Hvor vil du sælge?'),
-        h('p', {}, 'Vælg, hvor du vil have lavet kladder. Log ind på hver salgsside nu eller ved dit første opslag.')),
-      marketChoices(),
-      h('p', { class: 'hint' }, 'Log ind på siden og tryk “Jeg er logget ind”. Så kommer du tilbage til næste valg. Du kan ændre dine valg i Indstillinger. ☆ gør en side til din favorit, så den kommer først.'),
-      next ? h('button', { class: 'btn go', id: 'markets-next', disabled: !!openingMarket,
-        onclick: () => setupMarket(next) }, 'Næste · Log ind på ' + PLATFORMS[next].name + ' (' + pending.length + ' tilbage)') : null,
-      h('button', { class: next ? 'btn quiet' : 'btn go', id: 'markets-continue', disabled: !!openingMarket || !PUB_ORDER.some(k => settings.platforms[k]),
-        onclick: () => {
-          LS.set('sr.marketsSeen', true);
-          LS.set('sr.marketsGuide', true);
-          saveSettings();
-          demo = false;
-          showMarkets = false;
-          go('home');
-        } }, onboarded ? 'Fortsæt til kamera' : 'Fortsæt til valg af AI'),
-      !account.server ? h('button', { class: 'btn quiet small', id: 'markets-demo', onclick: () => {
-        demo = true; showMarkets = false; go('home');
-      } }, 'Prøv uden upload') : null)];
-}
 
 async function loginAction(action) {
   if (login.busy) return;
@@ -953,10 +892,10 @@ async function loginAction(action) {
 
 function viewLogin() {
   return [
-    topBar({ title: 'Salgsassistent' }),
+    topBar({ title: APP_NAME }),
     h('div', { class: 'stack' },
-      h('div', { class: 'notice' }, h('strong', {}, 'Log ind for at komme i gang'),
-        'Login åbner i din browser. Brug din egen konto hos loginudbyderen. Du logger separat ind på DBA, eBay og andre salgssider.'),
+      h('h1', { class: 'home-title' }, 'Log ind'),
+      h('p', { class: 'lead' }, 'Login åbner i din browser. Salgssiderne logger du ind på bagefter.'),
       login.message ? h('p', { class: 'hint', role: 'status' }, login.message) : null,
       account.pending ? h('div', { class: 'notice' }, h('strong', { id: 'login-pairing' }, account.pairing),
         'Indtast koden i din browser. Brug kun koden fra din egen app.') : null,
@@ -1016,13 +955,7 @@ window.history.replaceState({ s: 'home' }, '');
 
 /* ---------- swipe-navigation ---------- */
 // Højre-swipe = tilbage. Venstre-swipe på resultatet = næste platformsfane.
-// Systemets tilbage-knap/gesture håndteres native i MainActivity: WebView-historik
-// først, derefter baggrund - appen lukkes aldrig ved tilbage/swipe.
-function navigateBack() {
-  if (navDepth > 0) { window.history.back(); return; }
-  if (screen !== 'home') { go('home'); return; }
-  toast('Du er på forsiden – appen lukkes ikke ved swipe.');
-}
+// Androids tilbage-knap kalder appBack() i shell.js. Appen lukkes aldrig ved tilbage eller swipe.
 
 let swipeStart = null;
 document.addEventListener('touchstart', (e) => {
@@ -1040,7 +973,7 @@ document.addEventListener('touchend', (e) => {
   if (dt > 700 || Math.abs(dx) < 60 || Math.abs(dx) < 2 * Math.abs(dy)) return;
   // Kapr ikke vandret scroll eller tryk på interaktive elementer.
   if (el && el.closest && el.closest('.tabs, .seg, .shots, .comp-list, details.comps, input, textarea, select, button, a')) return;
-  if (dx > 0) navigateBack();
+  if (dx > 0) { if (screen !== 'home') navigateBack(); }
   else if (screen === 'result' && state.result) {
     const keys = Object.keys(state.result.listings || {});
     const i = keys.indexOf(state.tab);
@@ -1052,7 +985,7 @@ function render() {
   const views = { intro: visionIntro, home: viewHome, working: viewWorking, result: viewResult, settings: viewSettings, error: viewError, confirm: viewConfirm, model: viewModel, overview: viewOverview };
   let view;
   try {
-    view = account.mode === 'pending' ? [topBar({ title: 'Salgsassistent' })] : !account.active ? viewLogin() :
+    view = account.mode === 'pending' ? [topBar({ title: APP_NAME })] : !account.active ? viewLogin() :
       relayAvailable() && settings.visionConsent == null && screen === 'home' ? visionIntro() :
       showMarkets ? viewMarkets() : !onboarded ? viewModel(true) : views[screen]();
   } catch (e) {
@@ -1060,7 +993,7 @@ function render() {
     // skærm. Log fejlen og vis en sikker skærm, så brugeren kan komme videre.
     logError('render-' + screen, e);
     view = [
-      topBar({ title: 'Salgsassistent' }),
+      topBar({ title: APP_NAME }),
       h('div', { class: 'stack' },
         h('div', { class: 'notice warn' }, h('strong', {}, 'Noget gik galt ved visningen'), 'Dine gemte varer er ikke slettet. Gå til forsiden, eller fjern varen fra historikken.'),
         h('button', { class: 'btn go', onclick: () => { screen = 'home'; render(); } }, 'Til forsiden')),
@@ -1084,116 +1017,7 @@ function startOver() {
   go('home');
 }
 
-function restartButton() {
-  return h('button', { class: 'restart', id: 'btn-home', onclick: startOver },
-    h('span', { 'aria-hidden': 'true' }, '↺'), 'Start forfra');
-}
 
-function topBar({ title, left, right }) {
-  return h('header', { class: 'bar' }, left || h('span', { class: 'brand' }, title), right || h('span'));
-}
-
-/* ---------- forside ---------- */
-function photoSteps(step) {
-  return h('ol', { class: 'photo-steps', 'aria-label': 'Fra foto til annonce' },
-    ['Foto', 'Tjek vare', 'Annonce'].map((title, i) =>
-      h('li', { 'aria-current': i === step ? 'step' : null },
-        h('span', {}, i < step ? '✓' : i + 1), title)));
-}
-
-function viewHome() {
-  const needsKey = isLocal() ? !modelReady() && !quickVision() : !settings[settings.provider].key;
-  const out = [
-    topBar({
-      title: relayAvailable() ? 'Salgsassistent' : 'Salgsrobot',
-      right: h('button', { class: 'icon-btn', 'aria-label': 'Indstillinger', onclick: () => go('settings') }, icon('gear')),
-    }),
-  ];
-  const body = h('div', { class: 'stack' });
-  if (state.photos.length || state.notes?.trim()) body.append(restartButton());
-
-  if (demo) body.append(h('div', { class: 'notice' }, h('strong', {}, 'Prøvetilstand · ingen upload'),
-    h('button', { class: 'btn quiet small', onclick: () => { showMarkets = true; render(); } }, 'Vælg salgssider')));
-  if (isLocal() && lightPhone() && settings.localModel === 'e4b' && !settings.modelChosen) {
-    body.append(h('div', { class: 'notice' }, h('strong', {}, 'Vil du bruge mindre hukommelse?'),
-      'Vi anbefaler den kompakte model på denne telefon. Du kan beholde begge modeller.',
-      h('button', { class: 'btn small quiet', onclick: () => openModelScreen('home') }, 'Se modeller'),
-      h('button', { class: 'btn small quiet', onclick: () => { settings.modelChosen = true; saveSettings(); render(); } }, 'Behold E4B')));
-  }
-  const loggedOut = loginNotice();
-  if (loggedOut) body.append(loggedOut);
-  if (quickVision()) body.append(photoSteps(0));
-  if (needsKey && isLocal()) {
-    body.append(h('div', { class: 'notice warn' },
-      h('strong', {}, local.downloading ? 'AI-modellen hentes' : 'Hent AI-modellen for at starte'),
-      h('span', {}, `Første gang: Vælg en af de to gratis AI-modeller og hent den på wifi (${gb(currentModel().size)}). Modellen gemmes kun i appen og analyserer de varebilleder, du selv vælger. `),
-      h('button', { class: 'btn small quiet', id: 'btn-open-model', style: 'margin-top:10px', onclick: () => openModelScreen('home') }, local.downloading ? 'Se download' : 'Hent AI-model')));
-  } else if (needsKey) {
-    body.append(h('div', { class: 'notice warn' },
-      h('strong', {}, 'Indsæt din API-nøgle for at starte'),
-      h('span', {}, 'Robotten bruger en AI-tjeneste til at se billedet og søge priser. '),
-      h('button', { class: 'btn small quiet', style: 'margin-top:10px', onclick: () => go('settings') }, 'Åbn indstillinger')));
-  }
-
-  if (needsKey && isLocal()) body.append(h('p', { class: 'hint' }, 'Sådan virker det: 1. Tag et billede. 2. Vælg salgsside og godkend annoncen. Første gang logger du ind på salgssiden som normalt. Robotten gemmer ikke brugernavn eller adgangskode; salgssiden kan huske login med cookies.'));
-
-  if (state.photos.length && quickVision() && !account.server) {
-    body.append(photoCollection());
-    out.push(body);
-    return out;
-  }
-  if (!state.photos.length) {
-    body.append(
-      h('button', { class: 'capture', id: 'btn-camera', onclick: () => $('#file-camera').click() },
-        h('span', { class: 'viewfinder', svg: ICONS.camera }), h('strong', {}, 'Tag billede'),
-        h('span', {}, 'Tag gerne 3: hele varen, bagsiden og mærket. Ét er nok.')),
-      h('button', { class: 'btn quiet', id: 'btn-gallery', onclick: () => $('#file-gallery').click() }, icon('image'), 'Vælg fra galleri'));
-  } else {
-    const shots = h('div', { class: 'shots' },
-      state.photos.map((p, i) => h('div', { class: 'shot' },
-        h('img', { src: p.thumb, alt: `Billede ${i + 1}` }),
-        h('button', { 'aria-label': `Fjern billede ${i + 1}`, onclick: () => { state.photos.splice(i, 1); saveDraft(); render(); } }, '×'))),
-      state.photos.length < MAX_PHOTOS ? h('button', { class: 'shot-add', onclick: () => $('#file-camera').click() }, h('span', {}, icon('plus'), h('br'), 'Tag flere')) : null);
-    body.append(shots,
-      h('div', { class: 'row' },
-        h('button', { class: 'btn quiet small', onclick: () => $('#file-gallery').click() }, icon('image'), 'Galleri')),
-      h('div', { class: 'field' },
-        h('label', { for: 'f-stand' }, 'Stand'),
-        h('select', { id: 'f-stand', onchange: (e) => { state.stand = e.target.value; saveDraftForm(); } },
-          STAND.map((s) => h('option', { value: s, selected: s === state.stand }, s || 'Ikke oplyst')))),
-      h('div', { class: 'field' },
-        h('label', { for: 'f-notes' }, 'Noter til annoncen'),
-        h('input', { type: 'text', id: 'f-notes', value: state.notes, placeholder: 'Fx: følger med strømkabel, aldrig brugt', oninput: (e) => { state.notes = e.target.value; saveDraftForm(); } })),
-      ...(autoWeb() && quickVision() ? [
-        h('button', { class: 'btn go', id: 'web-detect', onclick: () => runPipeline({ web: true }) }, 'Genkend varen'),
-        moreOptions(true, 'Andre muligheder',
-          h('button', { class: 'btn quiet small', id: 'btn-run', onclick: runPipeline }, 'Analysér på telefonen'))
-      ] : []),
-      ...(account.server && quickVision() ? [
-        h('button', { class: 'btn go', id: 'web-detect', onclick: () => runPipeline({ web: true }) }, 'Send første foto til Google og genkend varen'),
-        h('p', { class: 'hint' }, 'Google kontrollerer billedet og søger efter varen. Mærkater læses lokalt.')
-      ] : account.server ? [visualChoice('home-visual')] : []),
-      autoWeb() && quickVision() ? null : h('button', { class: 'btn go', id: 'btn-run', onclick: runPipeline, disabled: needsKey }, quickVision() ? 'Analysér på telefonen' : 'Lav annonce'));
-  }
-  if (!relayAvailable() && quickVision()) body.append(h('div', { class: 'analysis-mode' },
-    h('div', {}, h('strong', {}, account.server ? 'Vælg analyse efter foto' : 'Lokal analyse'),
-      h('span', {}, account.server ? 'Google får kun et foto, hvis du vælger billedsøgning.' :
-        'Billederne bliver på telefonen.')),
-    h('button', { class: 'btn quiet small', onclick: () => openModelScreen('home') }, 'Modeller')));
-  out.push(body);
-
-  out.push(h('button', { class: 'btn quiet', id: 'btn-overview', style: 'margin-top:16px', onclick: () => go('overview') }, 'Mine opslag – overblik'));
-  if (history.length) {
-    out.push(h('h2', { class: 'section-title' }, 'Seneste varer'),
-      h('div', { class: 'hist' }, history.map((it) =>
-        h('button', { class: 'hist-item', onclick: () => openHistory(it.id) },
-          h('img', { src: it.thumb || '', alt: '' }),
-          h('span', {}, h('span', { class: 'hist-name' }, it.name), h('span', { class: 'hist-date' }, new Date(it.ts).toLocaleDateString('da-DK', { day: 'numeric', month: 'short' }))),
-          h('span', { class: 'hist-price' }, it.priceDkk ? `${fmt(it.priceDkk)} kr.` : '–')))),
-      h('button', { class: 'btn quiet small', id: 'btn-remove-last', style: 'margin-top:8px', onclick: () => removeHistory(history[0].id) }, 'Fjern seneste vare'));
-  }
-  return out;
-}
 
 function openHistory(id) {
   const it = history.find((x) => x.id === id);
@@ -1216,48 +1040,22 @@ function removeHistory(id) {
   toast('Fjernet fra historikken');
 }
 
-/* ---------- mine opslag (overblik) ---------- */
-// Ærligt overblik: appen ved, hvornår salgssiden blev åbnet med kladden, men IKKE
-// om brugeren selv har trykket Udgiv på platformen. Derfor vises "åbnet"/"kladde"
-// og aldrig et opdigtet "udgivet".
-function viewOverview() {
-  const out = [
-    topBar({ left: h('button', { class: 'icon-btn', id: 'btn-overview-back', 'aria-label': 'Tilbage', onclick: () => go('home') }, icon('back'), 'Tilbage'), right: h('span', { class: 'bar-title' }, 'Mine opslag') }),
-    h('p', { class: 'hint' }, 'Alle dine varer fra robotten. "Åbnet" betyder, at salgssiden blev åbnet med kladden – du udgiver selv på siden, og appen ved ikke, om du har trykket Udgiv. Har du det, så tryk på salgssiden herunder. Så kan du altid se, hvad der er til salg hvor.'),
-  ];
-  if (!history.length) {
-    out.push(h('div', { class: 'notice' }, h('strong', {}, 'Ingen opslag endnu'), 'Tag et billede af en vare for at lave dit første opslag.'));
-    return out;
-  }
-  out.push(h('div', { class: 'overview' }, history.map((it) => {
-    const chips = siteChips(it);
-    return h('div', { class: 'overview-row' },
-      h('button', { class: 'hist-item', onclick: () => openHistory(it.id) },
-        h('img', { src: it.thumb || '', alt: '' }),
-        h('span', {}, h('span', { class: 'hist-name' }, it.name), h('span', { class: 'hist-date' }, new Date(it.ts).toLocaleDateString('da-DK', { day: 'numeric', month: 'short', year: 'numeric' }))),
-        h('span', { class: 'hist-price' }, it.priceDkk ? `${fmt(it.priceDkk)} kr.` : '–')),
-      h('div', { class: 'overview-chips' }, chips.length ? chips : [h('span', { class: 'chip' }, 'Ingen kladder')]),
-      h('button', { class: 'btn quiet small overview-del', 'aria-label': `Fjern ${it.name}`, onclick: () => removeHistory(it.id) }, 'Fjern'));
-  })));
-  return out;
-}
-
 /* ---------- arbejder ---------- */
 const STEP_DEFS = {
   cloud: [
-    ['ocr', 'Læser tekst på mærkater', 'Modelnumre, størrelser og typeskilte'],
+    ['ocr', 'Læser mærkater', 'Modelnumre og størrelser'],
     ['see', 'Kigger på billederne', 'Finder mærke og model'],
-    ['price', 'Søger priser på eBay', 'Sammenligner aktive annoncer'],
-    ['write', 'Skriver annoncerne', 'Overskrift og tekst til hver side'],
+    ['price', 'Finder prisen', 'DBA, GulogGratis, Tradera, eBay og Vinted'],
+    ['write', 'Skriver annoncen', 'Overskrift og tekst til hver side'],
   ],
   localSee: [
-    ['ocr', 'Læser tekst på mærkater', 'Modelnumre, størrelser og typeskilte'],
+    ['ocr', 'Læser mærkater', 'Modelnumre og størrelser'],
     ['load', 'Gør klar', 'Forbereder billedet'],
     ['see', 'Kigger på billederne', 'Læser typeskilt, mærke og model'],
   ],
   localPrice: [
-    ['price', 'Søger priser på eBay', 'Sammenligner aktive annoncer'],
-    ['write', 'Skriver annoncerne', 'Overskrift og tekst til hver side'],
+    ['price', 'Finder prisen', 'DBA, GulogGratis, Tradera, eBay og Vinted'],
+    ['write', 'Skriver annoncen', 'Overskrift og tekst til hver side'],
   ],
 };
 
@@ -1299,32 +1097,6 @@ function updateProgress() {
     (activeRequest?.limit ? ' · tidsgrænse ' + activeRequest.limit + ' sek.' : '');
 }
 
-function viewWorking() {
-  clearInterval(progressClock);
-  progressClock = setInterval(updateProgress, 1000);
-  queueMicrotask(updateProgress);
-  const phoneSearch = !account.server && !!(localAi() && localAi().fetchPage);
-  const steps = STEP_DEFS[state.stepSet || 'cloud'];
-  const web = state.stepSet === 'localSee' && state.usingWeb && !state.secondLook;
-  const defs = steps.map((d) => web && d[0] === 'see' ? ['see', 'Finder varen', 'Sammenligner med lignende varer'] : d[0] === 'price' && phoneSearch ? ['price', 'Søger priser på eBay, DBA og GulogGratis', 'Solgte varer først'] : d);
-  return [
-    topBar({ left: restartButton(), right: h('strong', {}, 'Arbejder') }),
-    h('div', { class: 'job-status' }, h('strong', { id: 'job-count' }),
-      h('div', { class: 'progress', id: 'job-progress', role: 'progressbar', 'aria-label': 'Fremdrift', 'aria-valuemin': '0', 'aria-valuemax': '100' },
-        h('div', { class: 'progress-bar' })),
-      h('span', { class: 'hint', id: 'analysis-time' })),
-
-    h('p', { class: 'hint' }, web ? 'Du kan stoppe uden at miste billederne.' : isLocal() ? 'AI’en arbejder på telefonen. Du kan stoppe uden at miste billederne.' : 'Det kan tage op til et minut. Lad appen stå åben.'),
-    h('ol', { class: 'steps' }, defs.map(([key, title, sub]) =>
-      h('li', { class: 'step', 'data-step': key, 'data-state': state.steps[key] || 'wait' },
-        h('span', { class: 'dot' }), h('span', {}, h('strong', {}, title), h('small', {}, sub))))),
-    state.stepSet === 'localSee' ? h('button', { class: 'btn quiet small', id: 'manual-now', onclick: () => {
-      cancelLocalRequest(); runId++;
-      fail(new ApiError('manual', 'Du kan fortsætte med de billeder, du allerede har valgt.'));
-    } }, 'Skriv selv, hvad varen er') : null,
-    h('button', { class: 'btn quiet', id: 'btn-stop', onclick: stopRun }, 'Stop'),
-  ];
-}
 
 function setStep(key, value) {
   if (value === 'active') {
@@ -2148,9 +1920,13 @@ function applyLabelEvidence(ident, ocr) {
     ident.modelUnverified = true;
     ident.lowResolutionLabel = true;
   }
+  ident.ramFacts = PriceFilter.ramFacts(ident, [state.notes, ...(ocr?.lines || []).map((line) => line.text)].join(' | '));
   ident.usikkerhed = clarificationText(ident);
   return ident;
 }
+
+// Retter sælgeren varetypen, gælder RAM-tallene ikke længere.
+const ramFacts = (ident) => (ident.ramFacts && PriceFilter.component(ident)?.ram ? ident.ramFacts : '');
 
 function clarificationText(ident) {
   const hints = [];
@@ -2169,7 +1945,7 @@ function clarificationText(ident) {
   if (ident.detailConflicts?.length) {
     hints.push('Billederne viser modstridende oplysninger. Vælg den rigtige værdi herunder, eller fjern det forkerte billede.');
   }
-  if (ident.suggestedSize && !ident.details?.size) {
+  if (ident.suggestedSize && !ident.details?.size && !PriceFilter.component(ident)) {
     hints.push(`Størrelsen (${ident.suggestedSize}) kunne ikke bekræftes på mærkaten. Tag evt. et nærfoto af størrelsesmærket eller ret feltet.`);
   }
   if (!hints.length && ident.sikkerhed > 0 && ident.sikkerhed < 0.6) {
@@ -2202,7 +1978,8 @@ function listingNotes(ident, draft) {
 
 function groundedFacts(ident) {
   const facts = draftDetails(ident);
-  if (ident.observedColour) facts.push('Farve på billederne: ' + ident.observedColour);
+  if (ramFacts(ident)) facts.push('Specifikation: ' + ramFacts(ident));
+  else if (ident.observedColour) facts.push('Farve på billederne: ' + ident.observedColour);
   if (ident.observedWear && !/(?:virker|funktion|testet|garanti|medfølger|works?|tested|guarantee|included)/i.test(ident.observedWear)) {
     facts.push('Synligt på billederne: ' + ident.observedWear);
   }
@@ -2215,7 +1992,7 @@ function danishTitle(ident) {
   if (ident.titleEdited && ident.vare) return ident.vare;
   if (ident.strip && ident.typeDa === 'LED-strip') return stripTitle(ident, 'da');
   const rawType = ident.typeDa || withoutIdentity(ident.vare || '', ident.maerke, ident.model) || 'Vare';
-  const type = rawType.charAt(0).toLocaleUpperCase('da-DK') + rawType.slice(1);
+  const type = [rawType.charAt(0).toLocaleUpperCase('da-DK') + rawType.slice(1), ramFacts(ident)].filter(Boolean).join(' ');
   const identity = [ident.maerke, ident.model].filter(Boolean).join(' ');
   const max = PLATFORMS.dba.maxTitle;
   const title = ident.webMatch && ident.maerke
@@ -2368,9 +2145,10 @@ function fixedListing(ident, draft, lang) {
   const wear = Clothing.isWear(ident);
   const size = wear && ident.details?.size;
   const extra = wear ? Clothing.translatedDetails(ident, lang) : [];
-  if (!extra || (!lightPhone() && !autoWeb() && !wear) || !known || listingNotes(ident, draft) || groundedFacts(ident).some((f) => !f.startsWith('Farve på billederne: ') && !(size && f === 'Størrelse: ' + size) && !(wear && /^(?:Til|Materiale): /.test(f)))) return null;
+  if (!extra || (!lightPhone() && !autoWeb() && !wear) || !known || listingNotes(ident, draft) || groundedFacts(ident).some((f) => !/^(?:Farve på billederne|Specifikation): /.test(f) && !(size && f === 'Størrelse: ' + size) && !(wear && /^(?:Til|Materiale): /.test(f)))) return null;
   const name = known[lang].charAt(0).toUpperCase() + known[lang].slice(1);
-  const colour = ident.observedColour ? colourIn(lang, ident.observedColour) : '';
+  const ram = ramFacts(ident);
+  const colour = ident.observedColour && !ram ? colourIn(lang, ident.observedColour) : '';
   if (ident.strip && !ident.titleEdited && known.da === 'LED-strip' && !ident.observedColour) {
     const title = stripTitle(ident, lang);
     const en = lang === 'en';
@@ -2378,12 +2156,12 @@ function fixedListing(ident, draft, lang) {
       ident.strip.wireless && (en ? 'Supports Wi-Fi and Bluetooth.' : 'Stöd för Wi-Fi och Bluetooth.')].filter(Boolean).join(' ');
     return { title, description };
   }
-  if (ident.observedColour && !colour) return null; // fx "blå med ridser" må ikke forsvinde
+  if (ident.observedColour && !colour && !ram) return null; // fx "blå med ridser" må ikke forsvinde
   const word = lang === 'en' ? { brand: 'Brand', colour: 'Color' } : { brand: 'Märke', colour: 'Färg' };
   const identity = [ident.maerke, ident.model].filter(Boolean).join(' ');
   return {
-    title: [identity, identity ? known[lang] : name].filter(Boolean).join(' ') + (colour ? ', ' + colour : '') + (wear && size ? (lang === 'en' ? ', size ' : ', strl. ') + size : ''),
-    description: [name + '.', ident.maerke && `${word.brand}: ${ident.maerke}`, ident.model && `${lang === 'en' ? 'Model' : 'Modell'}: ${ident.model}`,
+    title: [identity, ram, identity || ram ? known[lang] : name].filter(Boolean).join(' ') + (colour ? ', ' + colour : '') + (wear && size ? (lang === 'en' ? ', size ' : ', strl. ') + size : ''),
+    description: [name + '.', ram && `Specifi${lang === 'en' ? 'cation' : 'kation'}: ${ram}`, ident.maerke && `${word.brand}: ${ident.maerke}`, ident.model && `${lang === 'en' ? 'Model' : 'Modell'}: ${ident.model}`,
       size && (lang === 'en' ? 'Size: ' : 'Storlek: ') + size, ...extra, colour && `${word.colour}: ${colour}`].filter(Boolean).join('\n'),
   };
 }
@@ -2831,20 +2609,19 @@ function viewConfirm() {
         }) : null);
   const refreshName = () => { const name = $('#confirm-name'); if (name) name.textContent = confirmName(ident); };
   return [
-    topBar({ left: h('button', { class: 'icon-btn', 'aria-label': 'Tilbage', onclick: () => go('home') }, icon('back'), 'Tilbage'), right: restartButton() }),
-    h('h1', { class: 'item-name' }, 'Er det din vare?'),
+    flowBar(1),
+    h('h1', { class: 'home-title' }, 'Er det din vare?'),
     h('div', { class: 'stack', onclick: refreshName, oninput: refreshName },
-      quickVision() ? photoSteps(1) : null,
       h('div', { class: 'confirm-card', id: 'confirm-summary' },
         state.photos.length ? h('img', { src: analysisPhoto(state.photos[0]).dataUrl, alt: 'Din vare' }) : null,
         h('div', {}, h('strong', { id: 'confirm-name' }, confirmName(ident)),
-          h('span', {}, ident.manual ? 'Skrevet af dig' : 'Forslag ud fra dine billeder'))),
+          h('span', {}, ident.manual ? 'Skrevet af dig' : 'Fundet ud fra dine billeder'))),
       ident.usikkerhed ? h('div', { class: needsAttention(ident) ? 'notice warn' : 'hint', id: 'confirm-hint' }, ident.usikkerhed) : null,
       wear ? brandField : null,
       ...wearChips(ident),
       standChips(ident),
       h('details', { class: 'more-options', id: 'confirm-details', open: state.confirmOpen ?? needsAttention(ident),
-        ontoggle: e => { state.confirmOpen = e.target.open; } }, h('summary', {}, 'Ret eller tilføj oplysninger'), h('div', { class: 'stack' },
+        ontoggle: e => { state.confirmOpen = e.target.open; } }, h('summary', {}, 'Ret oplysninger'), h('div', { class: 'stack' },
       h('div', { class: 'shots' },
         state.photos.map((p, i) => h('div', { class: 'shot' },
           h('img', { src: p.thumb, alt: `Billede ${i + 1}` }),
@@ -2862,10 +2639,10 @@ function viewConfirm() {
         h('div', { class: 'row' },
         state.photos.length < MAX_PHOTOS ? h('button', { class: 'btn quiet small', id: 'btn-confirm-gallery', onclick: () => $('#file-gallery').click() }, icon('image'), 'Vælg fra galleri') : null,
         quickVision() && state.photosDirty ? null : h('button', { class: state.photosDirty ? 'btn small' : 'btn quiet small', id: 'btn-reanalyze', onclick: reanalyzeFromConfirm }, 'Læs billeder igen'))),
-      state.photosDirty ? h('p', { class: 'hint' }, 'Du har ændret billederne. Tryk "Læs billeder igen" for at opdatere med de nye fotos (dine rettelser bevares).') :
+      state.photosDirty ? h('p', { class: 'hint' }, 'Billederne er ændret. Tryk på “Læs billeder igen”. Dine rettelser bliver.') :
         state.photos.some(p => canEnlarge(photoReads.get(p))) ?
           h('p', { class: 'hint' }, 'Prøv “Læs billeder igen” for at forstørre små fotos med svært læsbar tekst.') : null,
-      ident.itemType === 'vehicle' ? h('div', { class: 'notice warn' }, h('strong', {}, 'Køretøjer'), 'Prisen afhænger især af årgang og kilometer. Skriv dem herunder. Appen udfylder ikke DBA Motor og Bilbasen endnu, men du får tekst og prisforslag.') : null,
+      ident.itemType === 'vehicle' ? h('div', { class: 'notice warn' }, h('strong', {}, 'Køretøjer'), 'Skriv årgang og kilometer herunder. De betyder mest for prisen. Appen kan ikke udfylde DBA Motor og Bilbasen endnu.') : null,
       ident.webNote && !relayAvailable() ? h('p', { class: 'hint' }, ident.webNote) : null,
       field('c-name', 'Varen', ident.vare, 'vare'),
       h('div', { class: 'field' },
@@ -2927,21 +2704,20 @@ function viewModel(intro = false) {
   const m = currentModel();
   const st = local.status;
   const out = [intro ? topBar({ title: 'Kom godt i gang' }) :
-    topBar({ left: h('button', { class: 'icon-btn', 'aria-label': 'Tilbage', onclick: () => go(state.backFromModel || 'home') }, icon('back'), 'Tilbage'), right: h('span', { class: 'bar-title' }, 'AI-model') })];
+    pageBar('AI-model', () => go(state.backFromModel || 'home'))];
   const body = h('div', { class: 'stack' });
   if (intro) {
     body.append(h('div', { class: 'notice' },
       h('strong', {}, 'Din AI kører på telefonen'),
-      'Den lokale AI genkender varen, læser mærkater og skriver annoncen på din telefon. Dine fotos og kladder gemmes på telefonen.',
-      h('p', {}, 'Vælg én af de to gratis modeller nedenfor. Du henter den én gang, gerne på Wi-Fi. Derefter er den klar uden abonnement eller AI-nøgle.')),
-      h('p', { class: 'hint' }, 'Prisopslag bruger nettet og sender oplysninger om varen, fx mærke og model. Når du vælger at lave et opslag på en salgsside, kan siden modtage annoncetekst og billeder til kladden. Du gør selv annoncen offentlig ved at trykke Udgiv på salgssiden.'));
+      'Hent den én gang på wifi. Så er den gratis at bruge, og dine billeder bliver på telefonen.'),
+      h('p', { class: 'hint' }, 'Når vi søger priser, sendes varens navn og model over nettet. Når du sætter til salg, får salgssiden tekst og billeder. Annoncen bliver først offentlig, når du selv trykker Udgiv.'));
     if (account.server || !isLocal()) {
-      body.append(h('p', { class: 'hint' }, 'Sky-AI og frivillig billedsøgning kan sende varefotos til den valgte tjeneste. Hvis din konto kræver billedkontrol, får du besked, før billederne sendes.'));
+      body.append(h('p', { class: 'hint' }, 'Bruger du sky-AI eller billedsøgning, sendes dine varefotos til den tjeneste, du har valgt.'));
     }
   } else {
     body.append(h('div', { class: 'notice' },
       h('strong', {}, 'Gratis AI på telefonen'),
-      'Vælg den lille eller store model. Den hentes én gang og gemmes i appens private lager. Modellen læser de varefotos, du vælger, og skriver annoncetekst uden en AI-nøgle.'));
+      'Hent den én gang. Den læser dine billeder og skriver annoncen.'));
   }
   if (!localAi()) {
     body.append(h('div', { class: 'notice warn' }, h('strong', {}, 'Kun i appen'), 'Den lokale AI-model kan kun hentes og bruges i appen på telefonen.'));
@@ -2949,8 +2725,8 @@ function viewModel(intro = false) {
   }
   if (st?.totalRam) body.append(h('div', { class: 'notice' },
     h('strong', {}, lightPhone(st) ? 'Anbefalet til din telefon · E2B' : 'Anbefalet til din telefon · E4B'),
-    lightPhone(st) ? 'E2B bruger mindre hukommelse. AI’en ser op til to vinkler samlet. Tekstlæseren tjekker alle fotos.' :
-      'Der er plads i hukommelsen til den større model. Du kan også vælge E2B for en mindre download.'));
+    lightPhone(st) ? 'Den lille model bruger mindst hukommelse.' :
+      'Der er plads til den store model.'));
   body.append(h('div', { class: 'field' }, h('label', { for: 'm-pick' }, 'Model'),
     h('select', { id: 'm-pick', disabled: local.downloading, onchange: async (e) => { settings.localModel = e.target.value; settings.modelChosen = true; saveSettings(); local.loaded = false; local.status = null; await refreshLocalStatus(); render(); } },
       Object.entries(MODELS).map(([k, d]) => h('option', { value: k, selected: settings.localModel === k }, `${d.label} (${gb(d.size)})`))),
@@ -2969,7 +2745,7 @@ function viewModel(intro = false) {
       h('button', { class: 'btn quiet', id: 'btn-delete-model', onclick: async () => { if (!confirm(`Slette AI-modellen og frigøre ${gb(m.size)}?`)) return; await localAi().deleteModel({ fileName: m.fileName }); local.loaded = false; await refreshLocalStatus(); render(); toast('AI-modellen er slettet'); } }, 'Slet modellen'));
   } else {
     const partial = st && st.partialBytes > 0;
-    body.append(h('div', { class: 'notice' }, h('strong', {}, `Hent AI-modellen (${gb(m.size)})`), 'Den hentes én gang og kører derefter på telefonen uden nøgle og abonnement. Brug wifi.'));
+    body.append(h('div', { class: 'notice' }, h('strong', {}, `Hent AI-modellen (${gb(m.size)})`), 'Brug wifi, og hold appen åben imens.'));
     if (local.error) body.append(h('div', { class: 'notice warn' }, h('strong', {}, 'Download stoppede'), local.error));
     body.append(h('button', { class: 'btn go', id: 'btn-download', onclick: downloadModel }, partial ? `Fortsæt download (${gb(st.partialBytes)} hentet)` : 'Hent AI-model'));
   }
@@ -3019,7 +2795,7 @@ function viewError() {
   const restricted = e.kind === 'restricted';
   const uncertain = e.kind === 'manual' && state.stepSet === 'localSee' && quickVision() && state.photos.length > 0;
   return [
-    topBar({ left: h('button', { class: 'icon-btn', 'aria-label': 'Tilbage', onclick: () => go('home') }, icon('back'), 'Tilbage'), right: restartButton() }),
+    flowBar(state.stepSet === 'localPrice' ? 2 : 1),
     h('div', { class: 'stack' },
       uncertain ? h('img', { class: 'uncertain-image', alt: 'Dit varefoto', src: analysisPhoto(state.photos[0]).dataUrl }) : null,
       e.alternatives ? h('div', { class: 'notice' }, h('strong', {}, 'Varen er svær at genkende'),
@@ -3046,284 +2822,6 @@ function viewError() {
       h('button', { class: 'btn quiet', onclick: async () => { try { await navigator.clipboard.writeText(errorReport()); toast('Fejlrapporten er kopieret'); } catch (x) { toast('Kunne ikke kopiere'); } } }, icon('copy'), 'Kopiér fejlrapport'),
       h('button', { class: 'btn quiet', onclick: () => go('home') }, 'Tilbage til billederne'))),
   ];
-}
-
-/* ---------- resultat ---------- */
-function setPrice(dkk, { tick = true, suggested = false } = {}) {
-  const r = state.result;
-  r.priceChoice = suggested ? 'suggested' : 'manual';
-  r.priceDkk = Math.max(0, Math.round(dkk));
-  const input = $('#price-input');
-  if (input && document.activeElement !== input) input.value = r.priceDkk || '';
-  const tag = $('.tag');
-  if (tag && tick) { tag.classList.remove('tick'); void tag.offsetWidth; tag.classList.add('tick'); }
-  const el = $('#panel-price');
-  if (el) fillPanelPrice(el);
-  const warn = $('#panel-price-warn');
-  if (warn) warn.hidden = !!(r.priceDkk > 0);
-  persistResult();
-}
-
-function persistResult(result = state.result) {
-  const i = history.findIndex((x) => x.id === result.id);
-  if (i >= 0) { history[i] = result; saveHistory(); }
-}
-
-function applyDraftEdit(result, platform, field, value) {
-  result.listingEdits ||= Object.fromEntries(Object.entries(result.listings).map(([key, listing]) => [key, { ...listing }]));
-  result.listingEdits[platform] ||= {};
-  result.listingEdits[platform][field] = value;
-  result.listings[platform][field] = value;
-  persistResult(result);
-}
-
-function fillPanelPrice(el) {
-  const p = platformPrice(state.tab, state.result.priceDkk);
-  const nodes = [h('b', {}, `Pris: ${p.main}`)];
-  if (p.extra) nodes.push(h('span', {}, ` · ${p.extra}`));
-  el.replaceChildren(...nodes);
-}
-
-function stepPrice(direction) {
-  const r = state.result;
-  const v = r.priceDkk || 0;
-  const step = v < 200 ? 5 : v < 1000 ? 10 : v < 5000 ? 50 : 100;
-  setPrice(Math.max(0, v + direction * step));
-}
-
-function priceSourceSummary(r) {
-  if (!r.comps || !r.comps.length) return '';
-  const counts = new Map();
-  for (const c of r.comps) {
-    const label = c.manual ? 'Manuel sammenligning' : (c.kilde || 'Ukendt kilde');
-    counts.set(label, (counts.get(label) || 0) + 1);
-  }
-  const bySource = Array.from(counts, ([source, count]) => `${source} (${count})`).join(', ');
-  return `Kilder i listen: ${bySource}.`;
-}
-
-function viewResult() {
-  const r = state.result;
-  const out = [
-    topBar({
-      left: restartButton(),
-      right: h('button', { class: 'icon-btn', 'aria-label': 'Indstillinger', onclick: () => go('settings') }, icon('gear')),
-    }),
-  ];
-
-  if (quickVision()) out.push(photoSteps(2));
-  out.push(h('h1', { class: 'item-name' }, r.name),
-    h('p', { class: 'item-sub' }, [r.ident.kategori, r.stand].filter(Boolean).join(' · ')));
-
-  if (!isLocal() || localAi()) {
-    out.push(h('button', { class: 'btn quiet small', id: 'btn-fix', style: 'margin-top:10px', onclick: async () => {
-      if (state.photosFor !== r.id || !state.photos.length) {
-        const owner = account.id;
-        const saved = await savedListingPhotos(r.id);
-        if (owner !== account.id || state.result !== r || !document.getElementById('btn-fix')) return;
-        const thumbs = listingThumbs(r);
-        state.photos = (saved || thumbs).map((dataUrl, i) => ({ dataUrl, thumb: thumbs[i] || dataUrl }));
-      }
-      state.pendingIdent = structuredClone(r.ident);
-      state.photosFor = null;
-      state.stand = r.stand || '';
-      state.notes = r.notes || '';
-      state.visualRequested = false;
-      state.confirmOpen = true;
-      go('confirm');
-    } }, 'Forkert vare? Ret og søg igen'));
-  }
-  if (!r.ident.model) out.push(h('p', { class: 'hint', style: 'margin-top:10px' }, 'Intet modelnummer fundet. Robotten søger efter lignende varer ud fra mærke og type. Tjek pris og detaljer før udgivelse.'));
-
-  if (r.ident.sikkerhed && r.ident.sikkerhed < 0.6) {
-    out.push(h('div', { class: 'notice warn', style: 'margin-top:12px' },
-      h('strong', {}, 'Robotten er usikker på varen'),
-      r.ident.usikkerhed || 'Tjek navnet og modelnummeret, før du bruger prisen.'));
-  }
-
-  // Varer uden mærke/model (møbler, tøj ...) har ofte en meget bred prisspredning.
-  if (r.stats && r.stats.n >= 4 && r.stats.q1 > 0 && r.stats.q3 / r.stats.q1 >= 4) {
-    out.push(h('div', { class: 'notice', style: 'margin-top:12px' },
-      h('strong', {}, 'Priserne svinger meget'),
-      `Lignende varer sælges fra ${fmt(r.stats.q1)} til ${fmt(r.stats.q3)} kr. Mærke, størrelse og stand betyder meget her, så se på de fundne annoncer og ret prisen, hvis din vare er finere eller mere almindelig.`));
-  }
-
-  // prisskiltet
-  const priceInput = h('input', {
-    id: 'price-input', class: 'tag-input', type: 'text', inputmode: 'numeric', 'aria-label': 'Pris i kroner', placeholder: '–',
-    value: r.priceDkk || '',
-    oninput: (e) => { const n = Number(e.target.value.replace(/\D/g, '')); e.target.value = n ? String(n) : ''; setPrice(n || 0, { tick: false }); },
-  });
-  out.push(h('section', { class: 'tag-wrap', 'aria-label': 'Salgspris' },
-    h('div', { class: 'tag' },
-      h('span', { class: 'tag-hole' }),
-      h('div', { class: 'tag-shape' },
-        h('div', { class: 'tag-body' }, h('div', { class: 'tag-label' }, r.priceCheck?.reason ? 'Din pris' : 'Sælg til'),
-          h('div', { class: 'tag-price' }, priceInput, h('span', { class: 'tag-cur' }, 'kr.'))))),
-    h('div', { class: 'seg', role: 'group', 'aria-label': 'Prisstrategi' },
-      Object.entries(STRATEGIES).map(([k, s]) => h('button', {
-        'data-strategy': k,
-        'aria-pressed': String(r.strategy === k),
-        onclick: () => {
-          r.strategy = k;
-          if (r.stats) setPrice(niceDkk(strategyPrice(r.stats, k)), { suggested: true });
-          else persistResult(r);
-          for (const b of document.querySelectorAll('.seg button')) b.setAttribute('aria-pressed', String(b.dataset.strategy === k));
-        },
-      }, s.label, r.stats ? h('small', { class: 'seg-price' }, fmt(niceDkk(strategyPrice(r.stats, k))) + ' kr.') : null))),
-    h('div', { class: 'row', style: 'width:100%' },
-      h('button', { class: 'btn quiet small', 'aria-label': 'Sænk prisen', onclick: () => stepPrice(-1) }, '− Billigere'),
-      h('button', { class: 'btn quiet small', 'aria-label': 'Hæv prisen', onclick: () => stepPrice(1) }, '+ Dyrere'))));
-
-  // beviser for prisen
-  const srcText = priceSourceSummary(r);
-  if (r.stats) {
-    const s = r.stats;
-    out.push(h('p', { class: 'stats' },
-      'Midtpris ', h('b', {}, `${fmt(s.median)} kr.`), ` af ${s.n} ${s.usedSold ? 'solgte' : 'annoncer'} · gennemsnit `, h('b', {}, `${fmt(s.mean)} kr.`),
-      ` · fra ${fmt(s.min)} til ${fmt(s.max)} kr.`));
-    if (srcText) out.push(h('p', { class: 'price-source', id: 'price-source' }, srcText));
-    if (s.n < 3) out.push(h('div', { class: 'notice warn', style: 'margin-top:10px' }, h('strong', {}, 'Få sammenligninger'), 'Prisen er et groft bud. Tjek listen herunder, før du bruger den.'));
-  } else {
-    const check = r.priceCheck;
-    const explanation = check?.reason === 'damaged'
-      ? (Market.isChair(r.ident) ? 'Stole med skader prissættes individuelt.' : 'En defekt vare får ikke en automatisk pris. Skriv i teksten, hvad der er galt, og sæt selv prisen.')
-      : check?.reason === 'groups'
-      ? 'Annoncerne deler sig i to klare prisgrupper. Den billige kan være kopier, tilbehør eller en ældre udgave. Hvilken passer til din vare?'
-      : check?.reason === 'spread'
-      ? 'Priserne på de sammenlignelige annoncer ligger for langt fra hinanden.'
-      : check?.reason === 'few'
-        ? `Fandt ${check.count} af de mindst 3 annoncer, der skal til. Vi sammenligner hele stole i samme stand.`
-        : '';
-    const pickGroup = (key) => h('button', { class: 'btn quiet small', 'data-group': key, onclick: () => choosePriceGroup(r, key) },
-      `Omkring ${fmt(quantile(check[key], 0.5))} kr. · ${check[key].length} annoncer`);
-    out.push(h('div', { class: 'notice warn', id: 'noprice-guide' },
-      h('strong', {}, check?.reason === 'groups' ? 'To forskellige prisniveauer' : check ? 'Intet sikkert prisforslag' : r.comps.length ? 'Skriv din egen pris' : 'Ingen priser fundet'),
-      r.errors?.research || explanation || r.note || 'Skriv din egen pris på skiltet.',
-      check?.reason === 'groups' ? h('div', { class: 'row', style: 'flex-wrap:wrap;gap:8px;margin-top:10px' }, pickGroup('high'), pickGroup('low')) : null,
-      h('p', { class: 'hint', style: 'margin-top:8px' }, 'Sådan kommer du videre: skriv din egen pris på det gule skilt, søg dybere, eller tilføj en sammenligning fra en anden side.'),
-      h('div', { class: 'row', style: 'flex-wrap:wrap;gap:8px;margin-top:10px' },
-        h('button', { class: 'btn quiet small', id: 'btn-focus-price', onclick: () => { const el = $('#price-input'); if (el) { el.focus(); el.scrollIntoView({ behavior: 'smooth', block: 'center' }); } } }, 'Skriv pris på skiltet'),
-        h('button', { class: 'btn quiet small', id: 'btn-open-manual-comp', onclick: () => { const d = $('#manual-comp'); if (d) { d.open = true; d.scrollIntoView({ behavior: 'smooth', block: 'center' }); $('#mc-title')?.focus(); } } }, 'Tilføj sammenligning'))));
-    if (r.previousPriceDkk && !r.priceDkk) out.push(h('p', { class: 'hint' }, `Tidligere automatisk forslag: ${fmt(r.previousPriceDkk)} kr.`));
-  }
-  if (r.sources) {
-    const names = { sold: 'eBay solgte', ebay: 'eBay', dba: 'DBA', gul: 'GulogGratis' };
-    out.push(h('p', { class: 'stats' }, Object.entries(r.sources).map(([k, v]) => v.ok ? `${names[k] || k}: ${v.matched} af ${v.found} annoncer matchede søgningen` : `${names[k] || k}: ${v.error}`).join(' · ') + '.'));
-  }
-  if (r.stats && r.target === 'ny' && Clothing.isWear(r.ident) && r.comps.filter(c => c.stand === 'ny').length < 3) {
-    out.push(h('p', { class: 'stats', id: 'worn-prices' }, 'Prisen bygger på brugt tøj. Er dit som nyt, kan du prøve lidt højere.'));
-  }
-  if (r.stats?.usedSold) out.push(h('p', { class: 'stats' }, 'Prisen bygger på varer, der er solgt på eBay.'));
-  else if (r.priceKind === 'udbudt' && r.comps.some((c) => c.type !== 'solgt')) {
-    const checkedEbay = r.comps.every((c) => c.kilde === 'eBay DE' && c.checkedAt);
-    out.push(h('p', { class: 'stats' }, (checkedEbay ? 'Udbudspriser fra eBay Tyskland.' : 'Udbudspriser fra de viste annoncer.') +
-      (r.stats && settings.askingDiscount > 0 ? ` Jeg har trukket ${settings.askingDiscount} % fra, fordi varer sjældent sælges til fuld annoncepris.` : '') +
-      (r.ident.model ? ' Beløbene i kroner er omtrentlige.' : ' Lignende varer kan have en anden model, stand eller størrelse.')));
-  }
-  if (r.comps.some((c) => c.valuta && c.valuta !== 'DKK')) {
-    out.push(h('p', { class: 'hint', id: 'fx-hint' }, settings.ratesAt
-      ? `Valutakurser: ${settings.ratesSource || 'ukendt kilde'}, ${settings.ratesAt}.`
-      : 'Fremmed valuta er omregnet med indbyggede ca.-kurser uden dato.'));
-  }
-  if (r.nypris) out.push(h('p', { class: 'stats' }, `Ny pris: ca. ${fmt(r.nypris.pris)} ${r.nypris.valuta || ''}${r.nypris.kilde ? ' hos ' + r.nypris.kilde : ''}.`));
-  if (r.note && r.stats) out.push(h('p', { class: 'stats' }, r.note));
-  if (r.ident.webSpecs?.length) out.push(h('details', { class: 'comps' }, h('summary', {}, 'Produktdata med kilder'),
-    h('ul', {}, r.ident.webSpecs.map(({ name, value, sources }) => h('li', {}, `${name}: ${value} · `,
-      sources.map((url, i) => h('a', { href: url, target: '_blank', rel: 'noopener noreferrer' }, `Kilde ${i + 1} `)))))));
-
-  if (r.comps.length) {
-    out.push(h('details', { class: 'comps' }, h('summary', {}, `Se de ${r.comps.length} sammenligninger`),
-      h('ul', { class: 'comp-list' }, r.comps.map((c) => {
-        const dkk = toDkk(c.pris, c.valuta);
-        return h('li', { class: 'comp' },
-          h('span', { class: 'comp-title' }, c.url ? h('a', { href: c.url, target: '_blank', rel: 'noopener' }, c.titel || c.kilde) : (c.titel || c.kilde)),
-          h('span', { class: 'comp-price' }, `${fmt(c.pris)} ${c.valuta}`),
-          h('span', { class: 'comp-meta' }, [c.kilde, c.type, r.priceCheck ? (c.listedCondition ?? c.stand) || 'stand ukendt' : c.stand,
-            c.priceEvidence === 'ai-summary' && r.priceCheck ? 'AI-fund · tjek annoncen' : '',
-            c.manual ? 'Manuelt tilføjet' : '',
-            c.google ? 'Google fandt billedet' : c.match === 'visual' || c.visual ? 'Billedmatch' : c.match === 'similar' ? 'Lignende vare' : '',
-            c.checkedAt ? 'Tjekket ' + new Date(c.checkedAt).toLocaleDateString('da-DK') : '',
-            dkk ? `ca. ${fmt(dkk)} kr.` : ''].filter(Boolean).join(' · ')));
-      }))));
-  }
-  out.push(h('details', { class: 'comps', id: 'manual-comp' },
-    h('summary', {}, 'Tilføj sammenligning fra en anden side'),
-    h('p', { class: 'hint', style: 'padding:0 16px' }, 'Find varen på en salgsside via søge-linksene nedenfor (fx Tradera eller Vinted), og indtast det, du ser. ' +
-      (r.priceCheck ? 'Din indtastning markeres som manuel.' : 'Din indtastning tæller med i prislejet og markeres som manuel.')),
-    h('div', { style: 'padding:0 16px 12px;display:grid;gap:8px' },
-      h('div', { class: 'field' }, h('label', { for: 'mc-title' }, 'Titel'), h('input', { type: 'text', id: 'mc-title', placeholder: 'Fx: IKEA kontorstol sort' })),
-      h('div', { class: 'field' }, h('label', { for: 'mc-price' }, 'Pris'), h('input', { type: 'text', id: 'mc-price', inputmode: 'decimal', placeholder: 'Fx: 250' })),
-      h('div', { class: 'field' }, h('label', { for: 'mc-currency' }, 'Valuta'), h('select', { id: 'mc-currency' }, ['DKK', 'SEK', 'USD', 'EUR', 'GBP', 'NOK'].map((c) => h('option', { value: c }, c)))),
-      h('div', { class: 'field' }, h('label', { for: 'mc-source' }, 'Kilde'), h('input', { type: 'text', id: 'mc-source', placeholder: 'Fx: Tradera, Vinted, Facebook' })),
-      h('div', { class: 'field' }, h('label', { for: 'mc-url' }, 'Link (valgfrit, https)'), h('input', { type: 'text', id: 'mc-url', placeholder: 'https://…' })),
-      h('button', { class: 'btn quiet small', id: 'btn-add-comp', onclick: addManualComp }, 'Tilføj sammenligning'))));
-  // Manuelle søge-links på tværs af platforme (brugerstyret handoff). Virker også
-  // når appen ikke kunne hente priser, og respekterer at brugeren selv søger/loger ind.
-  const manualQueryDa = r.ident.searchQueryDa || r.name;
-  const manualQuery = r.ident.searchQuery || r.name;
-  const manualLinks = [
-    ['DBA', 'https://www.dba.dk/recommerce/forsale/search?q=' + encodeURIComponent(manualQueryDa), manualQueryDa],
-    ['GulogGratis', 'https://www.guloggratis.dk/kategori/q-' + encodeURIComponent(manualQueryDa), manualQueryDa],
-    ['eBay', 'https://www.ebay.com/sch/i.html?_nkw=' + encodeURIComponent(manualQuery), manualQuery],
-    ['Tradera', 'https://www.tradera.com/search?q=' + encodeURIComponent(manualQuery), manualQuery],
-    // Brugeren åbner selv platformen og indtaster en sammenlignelig pris i appen.
-    ['Vinted', 'https://www.vinted.dk/catalog?search_text=' + encodeURIComponent(manualQueryDa), manualQueryDa],
-    ['Facebook', 'https://www.facebook.com/marketplace/search/?query=' + encodeURIComponent(manualQueryDa), manualQueryDa],
-  ].filter(([, , q]) => q);
-  const priceTools = [];
-  if (manualLinks.length) priceTools.push(h('div', { class: 'row', style: 'flex-wrap:wrap;gap:8px;margin-top:12px' },
-    manualLinks.map(([name, href]) => h('a', { class: 'btn quiet small', href, target: '_blank', rel: 'noopener noreferrer' }, `Søg selv på ${name}`))));
-  priceTools.push(h('div', { class: 'row', style: 'flex-wrap:wrap;gap:8px;margin-top:10px' },
-    h('button', { class: 'btn quiet small', id: 'btn-refresh-prices', onclick: refreshPrices }, 'Opdater priser'),
-    h('button', { class: 'btn quiet small', id: 'btn-deep-search', onclick: deepSearch }, 'Søg dybt – grundig søgning')));
-  out.push(moreOptions(!!r.stats, 'Søg flere priser', ...priceTools));
-  if (r.deepQueries?.length) out.push(h('p', { class: 'hint' }, `Dyb søgning brugte: ${r.deepQueries.join(' · ')}`));
-
-  // annoncer
-  const keys = Object.keys(r.listings || {});
-  if (r.errors?.listings) {
-    out.push(h('div', { class: 'notice warn', style: 'margin-top:20px' }, h('strong', {}, 'Annoncerne blev ikke skrevet'), r.errors.listings,
-      h('button', { class: 'btn small quiet', style: 'margin-top:10px', onclick: regenerateListings }, 'Skriv annoncerne igen')));
-  }
-  if (keys.length) {
-    if (!keys.includes(state.tab)) state.tab = keys.includes(settings.favourite) ? settings.favourite : keys[0];
-    if (demo) out.push(h('div', { class: 'notice' }, 'Prøvetilstand. Du kan rette kladden, men upload er slået fra.'));
-    else {
-      r.uploadChoices ||= {};
-      const upload = h('button', { class: 'btn go', id: 'btn-publish-all', onclick: publishAll });
-      const update = () => {
-        const n = selectedSites(r).length;
-        upload.disabled = !n;
-        upload.textContent = n ? 'Upload til ' + n + (n === 1 ? ' salgsside' : ' salgssider') : 'Vælg en salgsside';
-      };
-      out.push(h('fieldset', { class: 'upload-choices' }, h('legend', {}, 'Hvor skal denne vare sælges?'),
-        h('div', { class: 'chip-line', id: 'upload-quick' },
-          [['Alle', keys], ...(keys.includes(settings.favourite) ? [['Kun ★ ' + PLATFORMS[settings.favourite].name, [settings.favourite]]] : []), ['Ingen', []]].map(([text, on]) =>
-            h('button', { type: 'button', class: 'choice-chip', onclick: () => {
-              r.uploadChoices = Object.fromEntries(keys.map(k => [k, on.includes(k)])); persistResult(r); render();
-            } }, text))),
-        siteOrder().filter(k => keys.includes(k)).map(k => h('label', { class: 'check' },
-          h('input', { type: 'checkbox', id: 'upload-' + k, checked: r.uploadChoices[k] ?? settings.platforms[k], onchange: e => {
-            r.uploadChoices[k] = e.target.checked; persistResult(r); update();
-          } }), PLATFORMS[k].name, r.published?.[k] ? h('small', {}, ' · udgivet') : loginInfo(k).state === 'login' ? h('small', { class: 'warn-text' }, ' · log ind først') : null))),
-        h('div', { class: 'field' }, h('label', { for: 'r-stand' }, 'Varens stand'),
-          h('select', { id: 'r-stand', onchange: (e) => { setStand(r, e.target.value); render(); } },
-            STAND.map((s) => h('option', { value: s, selected: s === (r.stand || '') }, s || 'Vælg stand'))),
-          r.stand ? null : h('span', { class: 'hint' }, 'Vælg den her, så udfylder appen den på alle salgssider. eBay kan ikke fortsætte uden.')),
-        r.ident.itemType === 'vehicle' ? null : shippingChoice(r),
-        upload, h('p', { class: 'hint' }, 'Én side ad gangen. Du tjekker annoncen og trykker selv Udgiv og derefter Næste.'));
-      update();
-    }
-    out.push(h('div', { class: 'tabs', role: 'tablist' }, keys.map((k) => h('button', {
-      role: 'tab', 'aria-selected': String(state.tab === k),
-      onclick: () => { state.tab = k; render(); },
-    }, PLATFORMS[k].name))));
-    out.push(h('p', { class: 'hint', style: 'margin:6px 0 0' }, 'Swipe til venstre for næste platform · til højre for tilbage'));
-    out.push(listingPanel(state.tab));
-    if (!r.errors?.listings) out.push(h('button', { class: 'btn quiet small', id: 'btn-regenerate-listings', onclick: regenerateListings }, 'Skriv udkastet igen'));
-  }
-  return out;
 }
 
 /* ---------- opslag på salgssiderne ---------- */
@@ -3645,75 +3143,6 @@ function publishAll() {
   return publish(selectedSites(state.result));
 }
 
-function listingPanel(pf) {
-  const r = state.result;
-  const def = PLATFORMS[pf];
-  const l = r.listings[pf];
-  const priceEl = h('p', { class: 'panel-price', id: 'panel-price' });
-  fillPanelPrice(priceEl);
-  const counter = h('div', { class: 'counter' });
-  const updateCounter = (v) => {
-    counter.textContent = `${v.length} af ${def.maxTitle} tegn`;
-    counter.classList.toggle('over', v.length > def.maxTitle);
-  };
-  updateCounter(l.titel);
-  const copy = async (text, what) => {
-    let ok = false;
-    try { await navigator.clipboard.writeText(text); ok = true; } catch (e) {
-      const ta = h('textarea', { style: 'position:fixed;opacity:0' }, text);
-      document.body.append(ta); ta.select();
-      try { ok = document.execCommand('copy'); } catch (e2) { ok = false; }
-      ta.remove();
-    }
-    toast(ok ? `${what} er kopieret` : 'Kunne ikke kopiere. Hold fingeren på teksten og vælg kopiér.');
-  };
-  return h('section', { class: 'panel', role: 'tabpanel' },
-    priceEl,
-    r.ident.itemType !== 'vehicle' ? h('div', { class: 'field' },
-      h('label', { for: 'l-package-weight' }, 'Pakkevægt (kg, valgfri)'),
-      h('input', { type: 'text', inputmode: 'decimal', id: 'l-package-weight',
-        value: r.packageWeightKg ? String(r.packageWeightKg).replace('.', ',') : '',
-        'aria-describedby': 'shipping-summary', onchange: (e) => {
-          const input = e.target.value.trim();
-          const weight = Number(input.replace(',', '.'));
-          if (input && (!/^\d+(?:[.,]\d+)?$/.test(input) || !(weight > 0 && weight < 500))) {
-            e.target.value = r.packageWeightKg ? String(r.packageWeightKg).replace('.', ',') : '';
-            toast('Skriv en pakkevægt mellem 0 og 500 kg.');
-            return;
-          }
-          r.packageWeightKg = weight;
-          delete r.parcelChoices;
-          $('#change-parcel')?.setAttribute('hidden', '');
-          persistResult(r);
-        } }),
-      ['dba', 'gul'].includes(pf) && h('button', { id: 'change-parcel', class: 'btn quiet small',
-        hidden: !r.parcelChoices?.[pf], onclick: async () => {
-          if (publishing) return;
-          const choice = await askParcel(r, [pf], publishData(pf));
-          if (!choice || r !== state.result) return;
-          if (choice === 'pickup') choosePickup(r);
-          else if (choice === 'manual') delete r.parcelChoices[pf];
-          else r.parcelChoices = { ...r.parcelChoices, ...choice };
-          persistResult(r);
-          render();
-        } }, pf === 'dba' ? 'Skift pakkestørrelse' : 'Skift vægtinterval'),
-      h('p', { class: 'hint', id: 'shipping-summary' },
-        (SHIPPING[r.shipping] || SHIPPING.koeber) + '.',
-        r.ident.weightKg > 0 ? ` Anslået varevægt: ${Number(r.ident.weightKg).toLocaleString('da-DK')} kg. Salgssiden beregner portobeløbet, hvor den understøtter det.` : '')) : null,
-    h('div', { class: 'field' },
-      h('label', { for: 'l-title' }, `Overskrift (${def.lang})`),
-      h('textarea', { id: 'l-title', class: 'title-area', rows: '2', oninput: (e) => { applyDraftEdit(r, pf, 'titel', e.target.value); updateCounter(e.target.value); } }, l.titel),
-      counter),
-    h('button', { class: 'btn quiet', onclick: () => copy(l.titel, 'Overskriften') }, icon('copy'), 'Kopiér overskrift'),
-    h('div', { class: 'field' },
-      h('label', { for: 'l-desc' }, `Beskrivelse (${def.lang})`),
-      h('textarea', { id: 'l-desc', oninput: (e) => { applyDraftEdit(r, pf, 'beskrivelse', e.target.value); } }, l.beskrivelse)),
-    h('button', { class: 'btn quiet', onclick: () => copy(l.beskrivelse, 'Beskrivelsen') }, icon('copy'), 'Kopiér beskrivelse'),
-    h('button', { class: 'btn quiet', onclick: () => copy(l.titel + '\n\n' + l.beskrivelse, 'Opslaget') }, icon('copy'), 'Kopiér opslag'),
-    r.ident.itemType !== 'vehicle' ? h('p', { class: 'hint', id: 'panel-price-warn', hidden: r.priceDkk > 0 }, 'Skriv en pris på prisskiltet ovenfor, før du åbner salgssiden.') : null,
-    demo ? null : h('button', { class: 'btn go', id: 'btn-publish', onclick: () => publish([pf]) }, icon('out'), `Lav opslaget på ${def.name}`),
-    h('p', { class: 'hint' }, 'Hvis salgssiden beder om login, kan du fortsætte her med samme kladde. Tjek billeder, kategori og pris, før du selv udgiver.'));
-}
 
 // Sælgeren ved, om varen er den dyre eller den billige slags. Det gætter appen ikke på.
 function choosePriceGroup(r, key) {
@@ -3798,16 +3227,18 @@ async function deepSearch() {
   if (!queries.length) { toast('Ingen søgeord at søge dybt på.'); return; }
   deepSearching = true;
   const btn = $('#btn-deep-search');
-  if (btn) { btn.disabled = true; btn.textContent = 'Søger dybt…'; }
+  if (btn) { btn.disabled = true; btn.textContent = 'Søger…'; }
   const manual = (r.comps || []).filter((c) => c.manual);
   const all = [];
   const sources = {};
   try {
     const ai = localAi();
     const usePhone = !account.server && ai && ai.fetchPage;
+    // De lignende varer fra den almindelige søgning skal blive, ellers kan prisen forsvinde.
+    if (usePhone) all.push(...await research(r.ident, false).then((base) => base.comps, () => []));
     for (let i = 0; i < queries.length; i++) {
       if (state.result !== r) return;
-      toast(`Dyb søgning ${i + 1}/${queries.length}: "${queries[i]}" – tag god tid…`);
+      toast(`Søgning ${i + 1} af ${queries.length}: ${queries[i]}`);
       const variant = { ...r.ident, searchQuery: queries[i], searchQueryDa: queries[i], customSearch: { searchQuery: true, searchQueryDa: true } };
       let rs;
       if (usePhone) {
@@ -3836,13 +3267,13 @@ async function deepSearch() {
     r.errors.research = '';
     persistResult(r);
     if (state.result === r && screen === 'result') render();
-    toast(`Dyb søgning færdig: ${r.comps.length} sammenligninger`);
+    toast(`Søgningen er færdig: ${r.comps.length} sammenligninger`);
   } catch (e) {
     if (state.result === r) toast((e && e.message) || 'Dyb søgning fejlede. De seneste priser vises stadig.');
   } finally {
     deepSearching = false;
     const b = $('#btn-deep-search');
-    if (b) { b.disabled = false; b.textContent = 'Søg dybt – grundig søgning'; }
+    if (b) { b.disabled = false; b.textContent = 'Søg grundigt'; }
   }
 }
 
@@ -3876,82 +3307,7 @@ async function regenerateListings() {
 }
 
 /* ---------- indstillinger ---------- */
-function marketAccounts() {
-  const chosen = siteOrder().filter(k => settings.platforms[k]);
-  const confirmed = chosen.filter(k => LS.get('sr.market.' + k, false) === true);
-  if (!localAi()?.openPublisher) return h('div', { class: 'field' }, h('span', { class: 'field-label' }, 'Lav annoncer til'), marketChoices());
-  return h('section', { class: 'field', id: 'market-accounts' },
-    h('div', { class: 'account-heading' }, h('h2', { class: 'section-title' }, 'Mine login'),
-      h('small', {}, confirmed.length + ' af ' + chosen.length + ' bekræftet')),
-    h('p', { class: 'hint' }, 'Vælg salgssider og log ind hos dem her. Dine login kan bruges igen efter en opdatering på denne telefon, indtil salgssiden beder dig logge ind igen.'),
-    marketChoices(),
-    localAi()?.checkLogin && confirmed.length ? h('button', { class: 'btn quiet small', id: 'check-logins', disabled: checkingLogins, onclick: () => { toast('Tjekker dine login…'); checkLogins(true); render(); } }, checkingLogins ? 'Tjekker…' : 'Tjek mine login nu') : null,
-    h('p', { class: 'hint' }, 'Du kan gemme adgangskoden i telefonens adgangskodeadministrator, når den tilbyder det.'),
-    h('button', { class: 'btn quiet small', id: 'login-guide', onclick: () => { showMarkets = true; render(); } }, 'Gennemgå login til salgssider'));
-}
 
-function viewSettings() {
-  const p = settings.provider;
-  const bind = (obj, key, extra) => (e) => { obj[key] = e.target.type === 'checkbox' ? e.target.checked : e.target.value.trim(); saveSettings(); if (extra) extra(); };
-  const field = (label, input, hint) => h('div', { class: 'field' }, h('label', {}, label), input, hint ? h('span', { class: 'hint' }, hint) : null);
-  const providerSelect = field('AI', h('select', { id: 's-provider', onchange: (e) => { settings.provider = e.target.value; saveSettings(); refreshLocalStatus().then(render); } },
-    h('option', { value: 'local', selected: p === 'local' }, 'Lokal på telefonen (gratis) – anbefalet'),
-    h('option', { value: 'anthropic', selected: p === 'anthropic' }, 'Anthropic (Claude) med API-nøgle'),
-    h('option', { value: 'openai', selected: p === 'openai' }, 'OpenAI-kompatibel (fx OpenRouter)')),
-    p === 'local' ? 'AI-modellen kører på telefonen. Prisopslag bruger eBay.' : 'Vælg en model, der kan se billeder. Priser hentes separat fra eBay.');
-
-  let aiFields;
-  if (p === 'local') {
-    const m = currentModel();
-    aiFields = [
-
-      localAi()?.labelPhoto ? h('label', { class: 'check' }, h('input', { type: 'checkbox', id: 's-quick-vision', checked: quickVision(),
-        onchange: e => { settings.quickVision = e.target.checked; if (!e.target.checked && relayAvailable()) settings.visionConsent = false; saveSettings(); render(); } }), 'Hurtig genkendelse af varen') : null,
-      h('button', { class: 'btn quiet', id: 'btn-model', onclick: () => openModelScreen('settings') }, modelReady() ? `AI-model: ${m.label} (klar)` : local.downloading ? 'AI-model: hentes…' : `Hent AI-model (${gb(m.size)})`),
-      h('label', { class: 'check' }, h('input', { type: 'checkbox', id: 's-gpu', checked: settings.preferGpu !== false, onchange: async (e) => { settings.preferGpu = e.target.checked; saveSettings(); toast('Træder i kraft næste gang appen åbnes'); } }), 'Brug grafikchippen (hurtigere)'),
-    ];
-  } else {
-    const c = settings[p];
-    aiFields = [
-      field('API-nøgle', h('input', { type: 'password', id: 's-key', value: c.key, autocomplete: 'off', placeholder: p === 'anthropic' ? 'sk-ant-…' : 'sk-…', oninput: bind(c, 'key') }), 'Nøglen gemmes kun på denne telefon.'),
-      field('Model', h('input', { type: 'text', id: 's-model', value: c.model, placeholder: p === 'anthropic' ? 'claude-sonnet-5-5' : 'google/gemini-4-carbon:online', oninput: bind(c, 'model') }),
-        p === 'anthropic' ? '' : 'Bedst til at læse mærkater i november 2026 (offentlige målinger): google/gemini-4-carbon. Tilføj :online for prissøgning.'),
-      h('details', {}, h('summary', { class: 'field-label', style: 'min-height:44px;display:flex;align-items:center' }, 'Avanceret: API-adresse'),
-        field('Adresse', h('input', { type: 'url', id: 's-base', value: c.baseUrl, oninput: bind(c, 'baseUrl') }))),
-      h('button', { class: 'btn quiet', id: 'btn-test', onclick: testConnection }, 'Test forbindelsen'),
-    ];
-  }
-
-  return [
-    topBar({ left: h('button', { class: 'icon-btn', id: 'btn-settings-back', 'aria-label': 'Tilbage', onclick: () => go(state.back === 'result' && state.result ? 'result' : state.back === 'overview' ? 'overview' : 'home') }, icon('back'), 'Tilbage'), right: h('span', { class: 'bar-title' }, 'Indstillinger') }),
-    h('div', { class: 'stack' },
-      marketAccounts(),
-      relayAvailable() ? h('button', { class: 'btn quiet', id: 'show-intro', onclick: () => go('intro') }, 'Vis introduktionen igen') : null,
-      updateInfo.enabled ? h('button', { class: 'btn quiet', id: 'btn-update', onclick: (e) => runUpdate(e.currentTarget) }, 'Søg efter opdatering') : null,
-      moreOptions(relayAvailable(), 'Flere indstillinger', providerSelect, ...aiFields),
-
-      h('h2', { class: 'section-title' }, 'Salg'),
-      field('Prisstrategi', h('select', { id: 's-strategy', onchange: bind(settings, 'strategy') },
-        Object.entries(STRATEGIES).map(([k, s]) => h('option', { value: k, selected: settings.strategy === k }, `${s.label} (${s.hint})`))),
-        'Hurtigt salg lægger prisen under prislejet, God tid lægger den over.'),
-      field('Træk fra annoncepriser (%)', h('input', { id: 's-discount', type: 'number', min: '0', max: '50', inputmode: 'numeric', value: settings.askingDiscount,
-        oninput: (e) => { const n = Number(e.target.value); if (e.target.value !== '' && n >= 0 && n <= 50) { settings.askingDiscount = n; saveSettings(); } } })),
-      field('Fragt', h('select', { id: 's-shipping', onchange: bind(settings, 'shipping') },
-        Object.entries(SHIPPING).map(([k, s]) => h('option', { value: k, selected: settings.shipping === k }, s)))),
-      h('details', {}, h('summary', { class: 'field-label', style: 'min-height:44px;display:flex;align-items:center' }, 'Kurser til omregning'),
-        h('p', { class: 'hint' }, 'Ca.-kurser til kroner. Ret dem, hvis de er forkerte.'),
-        h('div', { class: 'rates' }, ['USD', 'EUR', 'GBP', 'SEK', 'NOK'].map((cur) => h('div', { class: 'field' }, h('label', {}, `1 ${cur} i kr.`),
-          h('input', { type: 'number', step: '0.01', inputmode: 'decimal', value: settings.rates[cur], oninput: (e) => { const n = Number(e.target.value.replace(',', '.')); if (n > 0) { settings.rates[cur] = n; saveSettings(); } } }))))),
-      moreOptions(relayAvailable(), 'Hjælp',
-      h('details', {}, h('summary', { class: 'field-label', style: 'min-height:44px;display:flex;align-items:center' }, `Fejllog (${LS.get('sr.errors', []).length})`),
-        h('pre', { class: 'hint', style: 'white-space:pre-wrap;font-size:12px;max-height:240px;overflow:auto' }, errorReport()),
-        h('button', { class: 'btn quiet small', onclick: async () => { try { await navigator.clipboard.writeText(errorReport()); toast('Fejlloggen er kopieret'); } catch (x) { toast('Kunne ikke kopiere'); } } }, 'Kopiér fejllog')),
-      localAi() && localAi().resetEngine ? h('button', { class: 'btn quiet', onclick: async () => { await localAi().resetEngine(); local.loaded = false; toast('AI-motoren er nulstillet'); } }, 'Nulstil AI-motoren') : null),
-      updateInfo.version && !relayAvailable() ? h('p', { class: 'hint' }, `Version ${updateInfo.version}`) : null,
-      h('button', { class: 'btn quiet', id: 'btn-clear', onclick: () => { if (confirm('Slette alle gemte varer og annoncefotos på telefonen?')) { forgetListingPhotos(history); history = []; saveHistory(); toast('Historikken er ryddet'); } } }, 'Ryd historik'),
-      account.server ? h('button', { class: 'btn quiet', id: 'btn-logout', onclick: () => account.logout().catch(() => toast('Appen er låst. Serverens session udløber automatisk.')) }, 'Log ud af Salgsassistent') : null),
-  ];
-}
 
 async function testConnection() {
   const btn = $('#btn-test');

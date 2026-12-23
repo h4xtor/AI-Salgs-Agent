@@ -26,7 +26,7 @@ check('Two mutually exclusive Android flavors', () => {
   assert.match(gradle, /productFlavors\s*\{/);
   assert.match(gradle, /prod\s*\{\s*dimension\s+"audience"\s*applicationId\s+"dk\.lense\.salgsrobot"/);
   assert.match(gradle, /preview\s*\{\s*dimension\s+"audience"\s*applicationId\s+"dk\.lense\.salgsrobot\.preview"/);
-  assert.match(gradle, /preview\s*\{[\s\S]*?manifestPlaceholders = \[appLabel: "aisalg test"/);
+  assert.match(gradle, /preview\s*\{[\s\S]*?manifestPlaceholders = \[appLabel: "AI Salgs Agent test"/);
 });
 
 check('Independent backend endpoints', () => {

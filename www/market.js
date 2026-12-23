@@ -5,6 +5,7 @@
   'use strict';
 
   const PriceFilter = root.PriceFilter || require('./price-filter.js');
+  const ItemNames = root.ItemNames || require('./item-names.js');
   const norm = (s) => String(s || '').toLowerCase().replace(/[^a-z0-9æøå]/g, '');
   // Farver, materialer og løse beskrivelser: nyttige i søgningen, men skal ikke stå i titlen.
   const DESCRIPTOR = /^(m[øo]rke|lyse?)?(sort|hvid|gr[åa]|bl[åa]|r[øo]d|gr[øo]n|gul|brun|beige|pink|lilla|orange|black|white|gr[ae]y|blue|red|green|yellow|brown|navy|dark|light|svart|vit|r[öo]d|gr[öo]n)e?$|^(tr[æa]|wood|wooden|metal|metallic|plast|plastic|glas|glass|stof|fabric|l[æa]der|leather|denim|bomuld|cotton|uld|wool|eg|oak|fyr|pine|bambus|tr[äa])$/;
@@ -56,7 +57,7 @@
   /* ---------- stand ---------- */
   function conditionFromText(t) {
     const s = String(t || '').toLowerCase();
-    if (/for parts|not working|defekt|reservedel/.test(s)) return 'defekt';
+    if (/for parts|parts only|not working|defekt|reservedel/.test(s)) return 'defekt';
     if (/brand new|new \(other\)|new with|open box|^new\b|\bny\b|ubrugt|sealed|uåbnet/.test(s)) return 'ny';
     return 'brugt';
   }
@@ -96,7 +97,8 @@
       if (!price || (!sold && /\b(?:\d+\s+(?:bids?|gebote?)|place bid|auction)\b/i.test(c.textContent))) continue;
       // Ved "Best offer accepted" viser eBay kun den gamle udbudspris, streget over. Den rigtige salgspris er skjult.
       const offered = priceEl.matches('.strikethrough') || !!priceEl.querySelector('.strikethrough') || /best offer accepted/i.test(c.textContent);
-      const subEl = c.querySelector('.s-card__subtitle, .SECONDARY_INFO');
+      // Standen er sidste linje. Den første kan være mærket ("ASUS"), og så talte nye varer som brugte.
+      const subEl = [...c.querySelectorAll('.s-card__subtitle, .SECONDARY_INFO')].at(-1);
       let url = href.replace(/\?.*$/, '');
       if (url.startsWith('/')) url = (base || 'https://www.ebay.com') + url;
       out.push({ kilde: 'eBay', titel, pris: price.value, valuta: price.currency, url, stand: conditionFromText(subEl ? subEl.textContent : ''), listedCondition: subEl?.textContent.trim() ? advertisedCondition(subEl.textContent) : '', type: sold && !offered ? 'solgt' : 'udbudt' });
@@ -153,6 +155,60 @@
       const listedCondition = advertisedCondition(conditionLabel?.textContent || titel);
       const stand = ['som ny', 'slidt'].includes(listedCondition) ? 'brugt' : listedCondition || 'brugt';
       out.push({ kilde: 'GulogGratis', titel, pris: price.value, valuta: price.currency, url: url.origin + url.pathname, stand, listedCondition, type: 'udbudt' });
+    }
+    return out;
+  }
+
+  // De kommercielle kort på GulogGratis viser, hvad varen koster fra ny. De må aldrig blandes med brugte priser.
+  function parseShops(html) {
+    const doc = new DOMParser().parseFromString(html, 'text/html');
+    return [...doc.querySelectorAll('article')].filter((art) => !art.querySelector('a[href*="/annonce/"]') && /fra pricerunner/i.test(art.textContent)).map((art) => {
+      const [priceRow, shopRow] = art.querySelectorAll('p');
+      const price = parsePrice(priceRow?.querySelector('span')?.textContent);
+      return price && /på lager/i.test(priceRow.textContent) ? { titel: art.querySelector('h4, h2, h3')?.textContent.trim() || '', pris: price.value, valuta: price.currency, kilde: shopRow?.querySelector('span')?.textContent.trim() || '' } : null;
+    }).filter(Boolean);
+  }
+
+  /* ---------- Tradera ---------- */
+  // Afsluttede annoncer er åbne for alle. Kun dem, hvor siden selv oplyser en salgspris (soldPrice), tæller som solgt.
+  // På aktive auktioner er prisen kun det foreløbige bud. Der bruges kun "Köp nu".
+  function parseTradera(html, ended) {
+    const doc = new DOMParser().parseFromString(html, 'text/html');
+    const sold = new Map([...String(html).replace(/\\"/g, '"').matchAll(/"soldPrice":(\d+)[^{}]*?"itemId":(\d+)/g)].map((m) => [m[2], Number(m[1])]));
+    const endedAt = new Map([...String(html).replace(/\\"/g, '"').matchAll(/"id":"card-(\d+)-time","endDate":"([^"]+)"/g)].map((m) => [m[1], m[2]]));
+    const out = [];
+    for (const priceEl of doc.querySelectorAll('[id^="card-"][id$="-price"]')) {
+      const card = priceEl.closest('div:has(a[href*="/item/"])');
+      const a = card?.querySelector('a[href*="/item/"][title]');
+      const href = a?.getAttribute('href') || '', id = /^\/item\/\d+\/(\d+)\//.exec(href)?.[1];
+      if (!id) continue;
+      const text = priceEl.textContent.replace(/\s+/g, ' ');
+      const buyNow = /k[öo]p nu\s*([\d\s]+kr)/i.exec(text) || (/k[öo]p nu/i.test(text) && /pris:\s*([\d\s]+kr)/i.exec(text));
+      const price = ended ? (sold.get(id) > 0 ? { value: sold.get(id) } : null) : buyNow && parsePrice(buyNow[1]);
+      if (!price) continue;
+      const titel = a.title.replace(/\s+/g, ' ').trim();
+      const stand = /\b(?:oanv[äa]nd\w*|helt ny\w*|ny i (?:kartong|f[öo]rpackning)|obruten|oöppnad)\b/i.test(titel) ? 'ny' : conditionFromText(titel);
+      out.push({ kilde: 'Tradera', titel, pris: price.value, valuta: 'SEK', url: 'https://www.tradera.com' + href, stand, listedCondition: advertisedCondition(titel), type: ended ? 'solgt' : 'udbudt',
+        ...(ended && endedAt.has(priceEl.id.split('-')[1]) ? { soldAt: endedAt.get(priceEl.id.split('-')[1]) } : {}) });
+    }
+    return out;
+  }
+
+  /* ---------- Vinted ---------- */
+  // Kortets billedtekst har det hele: "Hummel Jakke, varemærke: Hummel, artiklens stand: God, størrelse: M, 50.00 kr, 57.50 kr".
+  // Den første pris er sælgerens. Den anden er med Vinteds gebyr.
+  function parseVinted(html) {
+    const doc = new DOMParser().parseFromString(html, 'text/html');
+    const out = [];
+    for (const img of doc.querySelectorAll('[data-testid^="product-item-id-"] img[alt]')) {
+      const card = img.closest('[data-testid^="product-item-id-"]:has(a[href*="/items/"])');
+      const url = /^(?:https:\/\/www\.vinted\.dk)?(\/items\/\d+[^?#]*)/.exec(card?.querySelector('a[href*="/items/"]')?.getAttribute('href') || '')?.[1];
+      const m = /^(.*?)(?:, varemærke: (.*?))?(?:, artiklens stand: (.*?))?(?:, størrelse: (.*?))?, (\d[\d.,\s]*kr)\b/.exec(img.alt.replace(/\s+/g, ' '));
+      const price = m && parsePrice(m[5]);
+      if (!url || !price || !m[1].trim()) continue;
+      const tags = [m[2], m[4]].filter(Boolean);
+      out.push({ kilde: 'Vinted', titel: m[1].trim(), ...(tags.length ? { tags } : {}), pris: price.value, valuta: 'DKK', url: 'https://www.vinted.dk' + url,
+        stand: conditionFromText(m[3] || m[1]), listedCondition: advertisedCondition(m[3] || m[1]), type: 'udbudt' });
     }
     return out;
   }
@@ -230,8 +286,20 @@
     };
   }
 
+  // "LACK" og "Elite" er hele serier: en LACK-hylde siger intet om prisen på et LACK-sofabord.
+  function namesOtherItem(ident) {
+    const own = ItemNames.find(ident.typeDa || ident.vare);
+    if (!own) return () => false;
+    const same = (da) => da.endsWith(own.da) || own.da.endsWith(da);
+    return (title) => {
+      const words = String(title).split(/\s(?:med|inkl\w*|with|and|og)\s|[+&]/i)[0].split(/[^\p{L}\p{N}-]+/u).filter(Boolean);
+      const named = words.map((_, i) => ItemNames.find(words.slice(Math.max(0, i - 2), i + 1).join(' '))).filter(Boolean);
+      return named.length > 0 && !named.some((item) => same(item.da));
+    };
+  }
+
   function makeMatcher(ident, lang) {
-    const matches = sameItem(ident, lang);
+    const matches = !ident.model && PriceFilter.component(ident)?.matches || sameItem(ident, lang);
     if (isChair(ident)) return matches; // stole har deres egne, strengere regler
     const reason = PriceFilter.reasonFor(ident);
     return (title) => matches(title) && !reason(title);
@@ -246,8 +314,10 @@
       (brandName === 'secretlab' ? 'secret[\\s.\\-]*lab' : brand.join('[\\s.\\-]*')) + '\\b') : null;
     const matchesBrand = (title) => !brandPattern || brandPattern.test(title);
     const pats = modelPatterns(ident.model);
+    const otherItem = chair || /\d/.test(ident.model) ? () => false : namesOtherItem(ident);
     if (pats.length) return (title) => {
       if (!matchesFixture(title)) return false;
+      if (otherItem(title)) return false;
       if (ident.strip && (!/\btwinkly\s+line\b/i.test(title) ||
           (ident.strip.starter && !/\bstart(?:er)?\s*(?:kit|pakke|paket|set)\b/i.test(title)) ||
           /\b(?:extension|expansion|erweiterung\w*|forlængelse\w*|rallonge)\b/i.test(title))) return false;
@@ -302,6 +372,9 @@
       sold: `https://www.ebay.com/sch/i.html?_nkw=${q}&_ipg=120&LH_Sold=1&LH_Complete=1`,
       dba: `https://www.dba.dk/recommerce/forsale/search?q=${q}`,
       gul: `https://www.guloggratis.dk/kategori/q-${q}`,
+      tradera: `https://www.tradera.com/search?q=${q}`,
+      traderaSold: `https://www.tradera.com/search?q=${q}&itemStatus=Ended`,
+      vinted: `https://www.vinted.dk/catalog?search_text=${q}`,
     };
   }
 
@@ -327,34 +400,70 @@
     return false;
   }
 
+  // Står varenummeret ikke i søgeordene, finder siderne kun tilfældige varer af samme slags.
+  function modelQueries(ident) {
+    const model = String(ident.model || '').trim(), code = norm(model);
+    if (!code || ident.customSearch) return {};
+    // Et langt varenummer er entydigt. Mærket skrives forskelligt ("SKhynix") og ville kun skjule annoncer.
+    const query = code.length >= 8 && /\d/.test(code) && /[a-z]/.test(code) ? model : [ident.maerke || ident.brand, model].filter(Boolean).join(' ');
+    return Object.fromEntries(['searchQuery', 'searchQueryDa'].filter((key) => !norm(ident[key]).includes(code)).map((key) => [key, query]));
+  }
+
+  function wideSearch(ident, part) {
+    if (part) return { maerke: '', brand: '', searchQuery: part.en, searchQueryDa: part.da };
+    const brand = ident.maerke || ident.brand;
+    if (!brand || !ident.typeDa || !ident.product || isChair(ident)) return null;
+    const product = ident.model ? ident.product.replace(new RegExp(esc(ident.model), 'gi'), ' ').replace(/\s+/g, ' ').trim() : ident.product;
+    const en = norm(product).includes(norm(brand)) ? product : `${brand} ${product}`, da = `${brand} ${ident.typeDa}`;
+    return norm(da) === norm(ident.searchQueryDa) && norm(en) === norm(ident.searchQuery) ? null : { searchQuery: en, searchQueryDa: da };
+  }
+
+  // eBay viser kun solgte varer til folk, der er logget ind, og svarer ellers med login eller robot-tjek.
+  // Søgebrowseren er aldrig logget ind. Derfor prøves det kun én gang, og de åbne annoncer læses i stedet.
+  let soldNeedsLogin = false;
+
   /**
-   * Søger på eBay (solgte først), DBA og GulogGratis via fetchPage(url) -> {html, finalUrl, title}.
+   * Søger på eBay og Tradera (solgte først), DBA, GulogGratis og Vinted via fetchPage(url) -> {html, finalUrl, title}.
    * Returnerer {comps, sources:{sold:{ok,found,matched,error}, ebay:{...}, dba:{...}, gul:{...}}, wide}
-   * Giver den præcise søgning intet, prøves mærke + varetype. Så er wide = true, og fundene er kun lignende varer.
+   * Giver den præcise søgning intet, prøves mærke + varetype. Så er wide = søgeordet, og de ekstra fund har similar = true.
+   * RAM og drev suppleres efter størrelse og type, når færre end 3 har samme varenummer.
    */
   async function research(ident, fetchPage) {
-    const exact = await searchSites(ident, fetchPage);
-    if (exact.comps.length || ident.customSearch || !Object.values(exact.sources).some((s) => s.ok)) return exact;
-    const brand = ident.maerke || ident.brand, en = [brand, ident.product].filter(Boolean).join(' '), da = [brand, ident.typeDa].filter(Boolean).join(' ');
-    if (!brand || !ident.typeDa || !ident.product || isChair(ident)) return exact;
-    if (norm(da) === norm(ident.searchQueryDa) && norm(en) === norm(ident.searchQuery)) return exact;
-    const wide = await searchSites({ ...ident, model: '', searchQuery: en, searchQueryDa: da }, fetchPage);
-    return wide.comps.length ? { ...wide, wide: true } : exact;
+    const exact = await searchSites({ ...ident, ...modelQueries(ident) }, fetchPage);
+    const part = PriceFilter.component(ident);
+    if (exact.comps.length >= (part ? 3 : 1) || ident.customSearch || !Object.values(exact.sources).some((s) => s.ok)) return exact;
+    const query = wideSearch(ident, part);
+    if (!query) return exact;
+    const wide = await searchSites({ ...ident, model: '', ...query }, fetchPage);
+    if (!wide.comps.length) return exact;
+    return { ...wide, nypris: exact.nypris || wide.nypris, wide: query.searchQueryDa, comps: dedupComps([...exact.comps, ...wide.comps.map((c) => ({ ...c, similar: true }))]) };
+  }
+
+  // Uden model skal varen hedde det, svenskerne kalder den: "Bodum vattenkokare", ikke "Bodum elkedel".
+  function swedishQuery(ident, query, queryDa) {
+    const sv = ident.model || ident.customSearch || PriceFilter.component(ident) ? '' : ItemNames.find(ident.typeDa || ident.vare)?.sv;
+    return sv ? [ident.maerke || ident.brand, sv].filter(Boolean).join(' ') : ident.model ? query : queryDa;
   }
 
   async function searchSites(ident, fetchPage) {
     const query = ident.searchQuery || ident.model || ident.vare;
     const queryDa = ident.searchQueryDa || query;
-    const urls = { sold: searchUrls(query).sold, ebay: searchUrls(query).ebay, dba: searchUrls(queryDa).dba, gul: searchUrls(queryDa).gul };
+    const querySv = swedishQuery(ident, query, queryDa);
+    const urls = { ...searchUrls(queryDa), sold: searchUrls(query).sold, ebay: searchUrls(query).ebay, tradera: searchUrls(querySv).tradera, traderaSold: searchUrls(querySv).traderaSold };
     const english = makeMatcher(ident, 'en');
-    const matchers = { sold: english, ebay: english, dba: makeMatcher(ident, 'da'), gul: makeMatcher(ident, 'da') };
+    const matchers = { sold: english, ebay: english, dba: makeMatcher(ident, 'da'), gul: makeMatcher(ident, 'da'), vinted: makeMatcher(ident, 'da') };
+    matchers.tradera = matchers.traderaSold = makeMatcher({ ...ident, searchQuery: querySv }, 'en');
     const sources = {};
     const all = [];
+    let nypris = null;
     const jobs = [
       ['sold', urls.sold, (h) => parseEbay(h)],
       ['dba', urls.dba, (h) => parseDba(h)],
       ['gul', urls.gul, (h) => parseGul(h)],
+      ['traderaSold', urls.traderaSold, (h) => parseTradera(h, true)],
+      ...(ident.itemType === 'vehicle' ? [] : [['vinted', urls.vinted, (h) => parseVinted(h)]]),
     ];
+    const soldAt = (site) => all.filter((c) => c.type === 'solgt' && c.kilde === site).length;
     const run = async ([key, url, parse]) => {
       try {
         let res;
@@ -367,6 +476,7 @@
           res = await fetchPage(url);
         }
         if (looksBlocked(res)) {
+          if (key === 'sold') { soldNeedsLogin = true; return; }
           sources[key] = { ok: false, blocked: true, url, error: 'Siden bad om login eller robot-tjek. Åbn søgelinket selv, og tilføj en pris manuelt.' };
           return;
         }
@@ -376,6 +486,7 @@
           return;
         }
         const found = parse(res.html);
+        if (key === 'gul' && (ident.model || PriceFilter.component(ident))) nypris = parseShops(res.html).filter((s) => matchers.gul(s.titel)).sort((a, b) => a.pris - b.pris)[0] || null;
         const matched = found.filter((c) => matchers[key]([c.titel, ...(c.tags || [])].join(' ')) && c.stand !== 'defekt' && !isVehiclePart(ident, c));
         sources[key] = { ok: true, url, found: found.length, matched: matched.length };
         all.push(...matched);
@@ -383,20 +494,21 @@
         sources[key] = { ok: false, url, error: (e && e.message) || 'Siden kunne ikke hentes' };
       }
     };
-    await Promise.all(jobs.map(async (job) => {
-      await run(job);
-      if (job[0] !== 'sold') return;
-      // Beder eBay om login eller robot-tjek, spørges der ikke igen.
-      if (sources.sold.blocked) { sources.ebay = sources.sold; delete sources.sold; }
-      // Aktive eBay-annoncer hentes kun, når der er for få solgte.
-      else if (all.filter((c) => c.type === 'solgt').length < 3) await run(['ebay', urls.ebay, (h) => parseEbay(h)]);
-    }));
+    const search = async (job) => {
+      if (job[0] !== 'sold' || !soldNeedsLogin) await run(job);
+      // Aktive annoncer hentes kun, når siden har for få solgte.
+      if (job[0] === 'sold' && soldAt('eBay') < 3) await run(['ebay', urls.ebay, (h) => parseEbay(h)]);
+      if (job[0] === 'traderaSold' && soldAt('Tradera') < 3) await run(['tradera', urls.tradera, (h) => parseTradera(h)]);
+    };
+    // Tre sider ad gangen. Flere skjulte sider på én gang er for meget for telefoner med lidt hukommelse.
+    const queue = [...jobs];
+    await Promise.all([1, 2, 3].map(async () => { while (queue.length) await search(queue.shift()); }));
     // Samme annonce kan optræde to gange (samme URL). Samme vare kan også være
     // annonceret på flere platforme med samme titel og pris - den tæller kun én gang
     // på tværs af kilder. Ens annoncer fra samme kilde (fx flere stk. hos samme
     // forhandler) beholdes: de er reelle, separate udbud.
     const comps = dedupComps(all).map((c) => ({ ...c, priceEvidence: 'listing-card' }));
-    return { comps, sources, query };
+    return { comps, sources, query, nypris };
   }
 
   // Dubletfilter (bruges også af dyb søgning på tværs af runder).
@@ -427,6 +539,8 @@
       return item ? 'ebay/' + item[1] : '';
     }
     if (host === 'dba.dk' && /^\/recommerce\/forsale\/item\/\d+\/?$/.test(url.pathname)) return host + url.pathname.replace(/\/$/, '');
+    const other = host === 'tradera.com' ? /^\/item\/\d+\/\d+/.exec(url.pathname) : host === 'vinted.dk' ? /^\/items\/\d+/.exec(url.pathname) : null;
+    if (other) return host + other[0];
     if (host === 'guloggratis.dk' && /^\/annonce\/[^/]+/.test(url.pathname)) return host + '/' + url.pathname.split('/')[2];
     return '';
   }
@@ -459,7 +573,9 @@
     return { pool: selected, reason: '', count: selected.length };
   }
 
-  const api = { isChair, chairQuery, pricePool, parsePrice, parseEbay, parseDba, parseGul, conditionFromText, makeMatcher, modelVariants, searchUrls, looksBlocked, research, dedupComps };
+  const SITE_NAMES = { sold: 'eBay solgte', ebay: 'eBay', dba: 'DBA', gul: 'GulogGratis', traderaSold: 'Tradera solgte', tradera: 'Tradera', vinted: 'Vinted' };
+
+  const api = { SITE_NAMES, parseShops, parseTradera, parseVinted, isChair, chairQuery, modelQueries, pricePool, parsePrice, parseEbay, parseDba, parseGul, conditionFromText, makeMatcher, modelVariants, searchUrls, looksBlocked, research, dedupComps };
   if (typeof module !== 'undefined' && module.exports) module.exports = api;
   else root.Market = api;
 })(typeof window !== 'undefined' ? window : globalThis);

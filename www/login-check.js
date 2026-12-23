@@ -33,7 +33,7 @@ function saveLogin(key, state) {
 function loginText(key) {
   const { state, at } = loginInfo(key);
   const date = Number.isFinite(at) && at > 0 ? ' · ' + new Date(at).toLocaleDateString('da-DK', { day: 'numeric', month: 'short' }) : '';
-  return { ok: 'Logget ind, tjekket' + date, unknown: 'Bekræftet af dig' + date, login: 'Du er logget ud. Log ind igen', none: 'Login ikke bekræftet' }[state];
+  return { ok: 'Logget ind' + date, unknown: 'Bekræftet af dig', login: 'Logget ud', none: 'Ikke tjekket endnu' }[state];
 }
 
 let checkingLogins = false;
@@ -69,19 +69,12 @@ function loginNotice() {
   if (!out.length) return null;
   const names = out.map(key => PLATFORMS[key].name).join(' og ');
   return h('div', { class: 'notice warn', id: 'login-notice' }, h('strong', {}, 'Du er logget ud af ' + names),
-    'Du kan godt gå i gang nu. De andre salgssider virker stadig.',
-    h('div', { class: 'row', style: 'flex-wrap:wrap;gap:8px;margin-top:10px' },
+    h('div', { class: 'row wrap' },
       out.map(key => h('button', { class: 'btn quiet small', id: 'login-again-' + key, disabled: !!openingMarket, onclick: () => setupMarket(key) }, 'Log ind på ' + PLATFORMS[key].name))));
 }
 
 /* ---------- favorit ---------- */
 const siteOrder = () => PUB_ORDER.includes(settings.favourite) ? [settings.favourite, ...PUB_ORDER.filter(k => k !== settings.favourite)] : PUB_ORDER;
-function favouriteButton(key) {
-  const picked = settings.favourite === key;
-  return h('button', { class: 'fav' + (picked ? ' is-picked' : ''), id: 'fav-' + key, type: 'button', 'aria-pressed': String(picked),
-    'aria-label': (picked ? 'Fjern favorit: ' : 'Gør til favorit: ') + PLATFORMS[key].name,
-    onclick: () => { settings.favourite = picked ? '' : key; saveSettings(); render(); } }, picked ? '★' : '☆');
-}
 
 /* ---------- hvad og hvor ---------- */
 function setPublished(item, pf, published) {
@@ -92,9 +85,8 @@ function setPublished(item, pf, published) {
 }
 function siteChips(item) {
   const day = ts => new Date(ts).toLocaleDateString('da-DK', { day: 'numeric', month: 'short' });
-  return Object.keys(item.listings || {}).map(pf => {
-    const name = PLATFORMS[pf]?.name || pf, opened = item.listingOpened?.[pf], published = item.published?.[pf];
-    if (!opened && !published) return h('span', { class: 'chip' }, `${name}: kladde`);
+  return Object.keys(item.listings || {}).filter(pf => item.listingOpened?.[pf] || item.published?.[pf]).map(pf => {
+    const name = (PLATFORMS[pf]?.name || pf).replace(' Marketplace', ''), opened = item.listingOpened?.[pf], published = item.published?.[pf];
     return h('button', { class: 'chip chip-open' + (published ? ' chip-live' : ''), 'aria-pressed': String(!!published), 'data-site': pf,
       onclick: () => { setPublished(item, pf, !published); render(); } },
     published ? `✓ ${name}: udgivet ${day(published)}` : `${name}: åbnet ${day(opened)} · Udgivet?`);

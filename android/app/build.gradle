@@ -65,7 +65,7 @@ android {
             applicationId "dk.lense.salgsrobot.preview"
             buildConfigField 'String', 'VISION_RELAY', "\"$relay\""
             versionNameSuffix "-test"
-            manifestPlaceholders = [appLabel: "aisalg test", activityLabel: "aisalg test"]
+            manifestPlaceholders = [appLabel: "AI Salgs Agent test", activityLabel: "AI Salgs Agent test"]
             buildConfigField 'String', 'SALGS_API_ORIGIN', "\"${testApiOrigin}\""
             if (testFirebase.google_app_id) {
                 testFirebase.each { name, value -> resValue 'string', name, value }

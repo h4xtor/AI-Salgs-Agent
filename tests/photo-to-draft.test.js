@@ -53,7 +53,7 @@ async function photo(name, { width = 1800, height = 1200, orientation = 1, blur 
 }
 
 async function session(t, options) {
-  const context = await browser.newContext({ viewport: { width: 390, height: 844 }, locale: 'da-DK', permissions: ['clipboard-read', 'clipboard-write'] });
+  const context = await browser.newContext({ reducedMotion: 'reduce', viewport: { width: 390, height: 844 }, locale: 'da-DK', permissions: ['clipboard-read', 'clipboard-write'] });
   t.after(() => context.close());
   const page = await context.newPage();
   await page.route('**/*', route => route.request().url().startsWith(url() + '/') ? route.continue() : route.abort());
@@ -388,7 +388,7 @@ test('overview shows honest opened/draft status and items can be removed', async
   await page.locator('#btn-overview').click();
   await page.locator('.overview-row').waitFor();
   assert.match(await page.locator('.chip').first().textContent(), /DBA: åbnet/);
-  assert.ok((await page.locator('#app').innerText()).includes('du udgiver selv'));
+  assert.ok((await page.locator('#app').innerText()).includes('Udgivet?'));
   // Åbn varen fra overblikket.
   await page.locator('.overview-row .hist-item').click();
   await page.locator('#l-title').waitFor();
@@ -397,13 +397,12 @@ test('overview shows honest opened/draft status and items can be removed', async
   await page.locator('#btn-overview').click();
   await page.locator('.overview-del').click();
   await page.waitForFunction(() => document.querySelectorAll('.overview-row').length === 0);
-  assert.ok((await page.locator('#app').innerText()).includes('Ingen opslag endnu'));
+  assert.ok((await page.locator('#app').innerText()).includes('Ingen varer endnu'));
   await page.locator('#btn-overview-back').click();
   assert.equal(await page.locator('.hist-item').count(), 0);
-  assert.equal(await page.locator('#btn-remove-last').count(), 0);
 });
 
-test('home: remove latest history item with confirmation', async t => {
+test('home: the latest items lead to the list, where one can be removed', async t => {
   if (baseline) return;
   const page = await session(t, { ident: words.chair });
   page.on('dialog', d => d.accept());
@@ -418,9 +417,11 @@ test('home: remove latest history item with confirmation', async t => {
   await page.locator('#l-title').waitFor();
   await page.locator('#btn-home').click();
   assert.equal(await page.locator('.hist-item').count(), 1);
-  await page.locator('#btn-remove-last').click();
+  await page.getByRole('button', { name: 'Se alle' }).click();
+  await page.locator('.overview-del').click();
   await page.waitForFunction(() => document.querySelectorAll('.hist-item').length === 0);
-  assert.equal(await page.locator('#btn-remove-last').count(), 0);
+  await page.locator('#tab-sell').click();
+  assert.equal(await page.locator('.hist-item').count(), 0);
 });
 
 test('a broken history item shows a safe error screen instead of a blank app', async t => {
@@ -649,7 +650,7 @@ test('refresh prices re-searches the market without a new AI call or touching se
   assert.ok(Number(price) > 0);
   await page.locator('#l-title').fill('Min egen titel');
   const before = await page.evaluate(() => ({ fetches: window.flow.fetches.length, calls: window.flow.calls.length }));
-  assert.equal(before.fetches, 4); // eBay solgte + eBay + DBA + GulogGratis
+  assert.equal(before.fetches, 7); // solgte og aktive på eBay og Tradera + DBA + GulogGratis + Vinted
   await openPriceTools(page);
   await page.locator('#btn-refresh-prices').click();
   await page.waitForFunction((n) => window.flow.fetches.length >= n + 3, before.fetches);
@@ -666,9 +667,10 @@ test('manual comparison from another marketplace joins the price stats', async t
   await page.locator('.shot').waitFor();
   if (await run(page)) await page.locator('#btn-confirm').click();
   await page.locator('#l-title').waitFor();
-  await page.getByRole('button', { name: 'God tid' }).click();
-  const price = await page.inputValue('#price-input');
+  const price = '4321'; // sælgerens egen pris, skrevet på skiltet
+  await page.locator('#price-input').fill(price);
   const before = await page.locator('details.comps li.comp').count();
+  await openPriceTools(page);
   await page.locator('#manual-comp summary').click();
   await page.locator('#mc-title').fill('Northstar N14-82 laptop set på Tradera');
   await page.locator('#mc-price').fill('300');
@@ -676,10 +678,10 @@ test('manual comparison from another marketplace joins the price stats', async t
   await page.locator('#mc-source').fill('Tradera');
   await page.locator('#btn-add-comp').click();
   await page.waitForFunction((n) => document.querySelectorAll('details.comps li.comp').length === n + 1, before);
-  await page.locator('details.comps summary').first().click(); // åbn listen, så teksten er synlig
-  assert.ok((await page.locator('#app').innerText()).includes('Manuelt tilføjet'));
+  assert.match(await page.locator('#price-source').textContent(), /Tilføjet af dig.*Manuelt tilføjet/s);
   assert.equal(await page.inputValue('#price-input'), price); // sælgerens pris bevaret
   // ugyldig pris afvises
+  await openPriceTools(page);
   await page.locator('#manual-comp summary').click();
   await page.locator('#mc-title').fill('Ugyldig');
   await page.locator('#mc-price').fill('0');
@@ -705,7 +707,7 @@ test('deep search runs multiple query rounds, dedupes and keeps the seller price
   assert.ok(after.fetches >= before.fetches + 6, 'mindst 2 runder × 3 kilder: ' + after.fetches);
   assert.equal(after.calls, before.calls); // ingen ny AI-identifikation
   assert.equal(await page.inputValue('#price-input'), price);
-  assert.ok((await page.locator('#app').innerText()).includes('Dyb søgning brugte:'));
+  assert.match(await page.locator('#price-more').textContent(), /Søgte efter: /);
   // eBay-fixtures gentages pr. runde, men dubletfilteret tæller dem kun én gang.
   assert.equal(await page.locator('details.comps li.comp').count(), 3);
 });
@@ -719,6 +721,7 @@ test('manual comparison survives both Opdater priser and Søg dybt (review #47)'
   await page.locator('#l-title').waitFor();
   await page.getByRole('button', { name: 'God tid' }).click();
   // Tilføj en manuel sammenligning (stand skal være sælgerens egen stand).
+  await openPriceTools(page);
   await page.locator('#manual-comp summary').click();
   await page.locator('#mc-title').fill('Northstar N14-82 set på Tradera');
   await page.locator('#mc-price').fill('300');
@@ -726,7 +729,7 @@ test('manual comparison survives both Opdater priser and Søg dybt (review #47)'
   await page.locator('#mc-source').fill('Tradera');
   await page.locator('#btn-add-comp').click();
   await page.waitForFunction(() => document.querySelectorAll('details.comps li.comp').length === 4);
-  const compsText = () => page.locator('details.comps').first().textContent();
+  const compsText = () => page.locator('#price-source').textContent();
   assert.ok((await compsText()).includes('Manuelt tilføjet'));
   assert.ok((await compsText()).includes('udbudt · ny'), 'manuel stand = sælgerens stand (ny)');
   // "Opdater priser" må ikke fjerne den manuelle.
@@ -764,10 +767,9 @@ test('swipe navigation: right swipe goes back; vertical and field swipes are ign
   assert.equal(await page.locator('#l-title').count(), 1);
   // Højre-swipe på overskriften går tilbage til forsiden uden at lukke appen.
   await swipe(50, 300, 250, 305, '.item-name');
-  await page.locator('.brand').waitFor();
-  assert.equal(await page.locator('#price-input').count(), 0);
   // Kladden bevares: billederne og "Lav annonce" er der stadig.
-  assert.equal(await page.locator('#btn-run').count(), 1);
+  await page.locator('#btn-run').waitFor();
+  assert.equal(await page.locator('#price-input').count(), 0);
   assert.equal(await page.locator('.shot').count(), 1);
 });
 
@@ -1007,7 +1009,7 @@ test('Stop cancels active native work and discards late results', async t => {
 });
 
 test('DBA form checks two files and selected category, leaves ambiguous choices and login alone', async t => {
-  const page = await browser.newPage();
+  const page = await browser.newPage({ reducedMotion: 'reduce' });
   t.after(() => page.close());
   const publisher = require('../www/publishers');
   const data = { productType: 'Kontorstol', title: 'Min stol', description: 'Beskrivelse', price: 250,
@@ -1055,7 +1057,7 @@ test('DBA form checks two files and selected category, leaves ambiguous choices 
 });
 
 test('DBA start page without visible text opens the marketplace form', async t => {
-  const page = await browser.newPage();
+  const page = await browser.newPage({ reducedMotion: 'reduce' });
   t.after(() => page.close());
   await page.route('**/create-item/start', route => route.fulfill({ contentType: 'text/html; charset=utf-8', body:
     '<h3>Markedspladsen</h3><form action="/x/api/create" method="POST"><input type="hidden" name="adType" value="recommerce"></form>' +
@@ -1071,7 +1073,7 @@ test('DBA start page without visible text opens the marketplace form', async t =
 });
 
 test('DBA category lists that appear one at a time are filled, with condition and photos', async t => {
-  const page = await browser.newPage();
+  const page = await browser.newPage({ reducedMotion: 'reduce' });
   t.after(() => page.close());
   await page.route('**/recommerce/create/1', route => route.fulfill({ contentType: 'text/html; charset=utf-8', body:
     '<input type="file" multiple><div id="photos"></div><div id="lists"></div><w-textfield name="title"></w-textfield><w-textarea></w-textarea>' +
@@ -1118,7 +1120,7 @@ test('DBA category lists that appear one at a time are filled, with condition an
 });
 
 test('GulogGratis takes its own suggestion in the right group, then shipping and price', async t => {
-  const page = await browser.newPage();
+  const page = await browser.newPage({ reducedMotion: 'reduce' });
   t.after(() => page.close());
   await page.route('**/annonce/opret', route => route.fulfill({ contentType: 'text/html; charset=utf-8', body:
     '<main><section><input type="file" multiple><div id="photos"></div></section><section id="cat"></section><section id="rest"></section></main>' }));
@@ -1168,7 +1170,7 @@ const monkeys = { title: 'Træfigurer af aber', description: 'Virker', price: 27
   searchQuery: 'wooden monkey figurines', condition: 'Brugt, god stand', images: [] };
 
 test('GulogGratis fills product type and condition and recognises its own shortened category', async t => {
-  const page = await browser.newPage();
+  const page = await browser.newPage({ reducedMotion: 'reduce' });
   t.after(() => page.close());
   await page.route('**/annonce/opret', route => route.fulfill({ contentType: 'text/html; charset=utf-8', body: '<main><section id="cat"></section><section id="rest"></section><input id="title"><textarea id="description"></textarea><label for="price">Pris*</label><input id="price"></main>' }));
   const lists = { 'Produkttype*': ['Andet brugskunst', 'Bordfad', 'Figurer', 'Globus', 'Ur', 'Vase'], 'Varens stand': ['Næsten som ny', 'Ny', 'Defekt', 'God, men brugt', 'Slidt'] };
@@ -1199,7 +1201,7 @@ test('GulogGratis fills product type and condition and recognises its own shorte
 });
 
 test('eBay takes the suggestion that fits the item best, never spare parts', async t => {
-  const page = await browser.newPage();
+  const page = await browser.newPage({ reducedMotion: 'reduce' });
   t.after(() => page.close());
   await page.route('**/sl/prelist/identify', route => route.fulfill({ contentType: 'text/html; charset=utf-8', body: '<div role="dialog"><div class="category-picker__suggested-section"></div></div>' }));
   for (const [data, options, wanted] of [
@@ -1243,7 +1245,7 @@ test('the condition is suggested on the card, never as new or broken, and the se
 });
 
 test('DBA shipping step takes the smallest box that fits and leaves the terms to the seller', async t => {
-  const page = await browser.newPage();
+  const page = await browser.newPage({ reducedMotion: 'reduce' });
   t.after(() => page.close());
   const sizes = ['Ekstra lille', 'Lille', 'Mellem', 'Stor', 'Ekstra stor', 'Jeg kan ikke sende varen'];
   await page.route('**/recommerce/delivery/1', route => route.fulfill({ contentType: 'text/html; charset=utf-8', body:
@@ -1306,7 +1308,7 @@ test('Start forfra cancels a scan and clears just the active draft', async t => 
 });
 
 test('eBay recognises the LED category and continues to the condition without publishing', async t => {
-  const page = await browser.newPage();
+  const page = await browser.newPage({ reducedMotion: 'reduce' });
   t.after(() => page.close());
   await page.route('**/*', route => route.fulfill({ contentType: 'text/html', body:
     '<div role="dialog"><div class="category-picker__suggested-section"><button class="se-field-card__body">Home &amp; Garden &gt; Lamps, Lighting &amp; Ceiling Fans &gt; String Lights, Fairy Lights</button></div></div>' +
@@ -1324,7 +1326,7 @@ test('eBay recognises the LED category and continues to the condition without pu
 });
 
 test('eBay AddItem populates the new draft, skips paid subtitle and protects revise mode', async t => {
-  const page = await browser.newPage();
+  const page = await browser.newPage({ reducedMotion: 'reduce' });
   t.after(() => page.close());
   await page.route('**/*', route => route.fulfill({ contentType: 'text/html', body:
     '<input name="title" value="Twinkly Line"><input name="subtitle"><input name="price" aria-label="Item price"><input type="file" accept="image/*" multiple>' +
@@ -1341,7 +1343,7 @@ test('eBay AddItem populates the new draft, skips paid subtitle and protects rev
 });
 
 test('eBay fills Type, saves iframe text, guides missing fields and respects a manual price', async t => {
-  const page = await browser.newPage({ viewport: { width: 384, height: 660 } });
+  const page = await browser.newPage({ reducedMotion: 'reduce', viewport: { width: 384, height: 660 } });
   t.after(() => page.close());
   await page.route('https://www.ebay.com/**', route => route.fulfill({ contentType: 'text/html; charset=utf-8', body:
     '<input name=title value="Twinkly Line"><input name=price value="40.00"><button name="attributes.Type" type=button aria-expanded=false aria-controls=options aria-label=Type></button>' +
@@ -1387,7 +1389,7 @@ test('eBay fills Type, saves iframe text, guides missing fields and respects a m
 });
 
 test('eBay condition step waits for a chosen condition and never guesses one', async t => {
-  const page = await browser.newPage();
+  const page = await browser.newPage({ reducedMotion: 'reduce' });
   t.after(() => page.close());
   await page.route('**/sl/prelist/identify', route => route.fulfill({ contentType: 'text/html; charset=utf-8', body:
     '<fieldset><legend>Select the condition of your item</legend>' + ['New', 'Open box', 'Used'].map(c =>
@@ -1404,7 +1406,7 @@ test('eBay condition step waits for a chosen condition and never guesses one', a
 });
 
 for (const english of [false, true]) test('Facebook A36 ' + (english ? 'EN' : 'DA') + ' chooses category, condition and saves two individual photo previews without publishing', async t => {
-  const page = await browser.newPage();
+  const page = await browser.newPage({ reducedMotion: 'reduce' });
   t.after(() => page.close());
   await page.route('**/*', route => route.fulfill({ contentType: 'text/html; charset=utf-8', body:
     '<input type=file><div data-type=container id=composer>' +
@@ -1499,7 +1501,7 @@ for (const english of [false, true]) test('Facebook A36 ' + (english ? 'EN' : 'D
 });
 
 test('Facebook mobile item form uses the Danish fields only on creation, never publishes or touches location', async t => {
-  const page = await browser.newPage();
+  const page = await browser.newPage({ reducedMotion: 'reduce' });
   t.after(() => page.close());
   const data = { title: 'SmartThings Hub', price: 190, description: 'En hub til hjemmet.',
     itemType: 'electronics', images: ['data:image/jpeg;base64,QQ==', 'data:image/jpeg;base64,Qg=='] };
@@ -1541,7 +1543,7 @@ for (const [site, path, currency, amount] of [
   ['gul', '/annonce/opret', 'DKK', 250], ['dba', '/recommerce/create', 'DKK', 250],
   ['ebay', '/sl/list', 'USD', 35], ['tradera', '/selling/new', 'SEK', 370],
 ]) test(site + ' selects details and two photos, advances to review only and respects edits', async t => {
-  const page = await browser.newPage();
+  const page = await browser.newPage({ reducedMotion: 'reduce' });
   t.after(() => page.close());
   const data = { productType: 'Kontorstol', title: 'Min stol', description: 'En brugt stol', price: 250,
     priceSek: 370, priceForeign: 35, brand: 'Møbel', model: 'K-42', size: 'L', condition: 'Brugt, god stand',
@@ -1711,7 +1713,7 @@ test('confirm: add photo and re-analyze preserves manual edits, stand and notes'
   assert.match(draft.desc, /Original kasse medfølger/);
   assert.match(draft.desc, /Farve på billederne: Antracit/);
   assert.match(draft.desc, /Stand: Som ny/);
-  assert.match(await page.locator('#price-source').innerText(), /Kilder i listen:.*eBay/);
+  assert.match(await page.locator('#price-source').innerText(), /eBay/);
 });
 
 test('confirm: conflicting OCR values offer one-tap choices and noprice guide leads forward', async t => {
@@ -1863,7 +1865,7 @@ test('photos wait for approval, the same photo never costs two lookups, and the 
   await page.locator('#finish-photos').waitFor();
   await page.locator('#file-gallery').setInputFiles([await photo('side', { width: 1200 }), await photo('label', { width: 1000 })]);
   await page.locator('.collection .shot').nth(2).waitFor();
-  assert.match(await page.innerText('.photo-count'), /Er du tilfreds med billederne\?\s*3 af 8/);
+  assert.match(await page.innerText('.photo-count'), /Er billederne gode\?\s*3 af 8/);
   await page.waitForTimeout(5200); // der er ingen nedtælling mere
   assert.deepEqual(await page.evaluate(() => [screen, lookups.length, flow.exports.length]), ['home', 0, 0]);
   await approve(page);
@@ -2081,12 +2083,37 @@ test('two price groups ask the seller, asking prices are cut 10 %, defect items 
   assert.match(await page.innerText('#noprice-guide'), /defekt vare/i);
   await page.evaluate(() => { setStand(state.result, 'Brugt, god stand'); render(); });
   assert.equal(await page.inputValue('#price-input'), '590');
+  await openPriceTools(page);
   await page.locator('#btn-refresh-prices').evaluate(el => el.scrollIntoView());
   await page.locator('#manual-comp > summary').click();
   await page.fill('#mc-title', 'Løbesko fra ven');
   await page.fill('#mc-price', '1.250');
   await page.click('#btn-add-comp');
   assert.equal(await page.evaluate(() => state.result.comps.find(c => c.manual).pris), 1250);
+});
+
+test('a known part number without exact matches still gets a price, new goods never pose as used, and RAM facts reach the listings', async t => {
+  const page = await session(t, {});
+  const r = await page.evaluate(() => {
+    const ident = { vare: 'RAM-modul SK hynix HMA81GU6CJR8N-XN', product: 'SK hynix 8GB DDR4 UDIMM', typeDa: 'RAM-modul', itemType: 'electronics', maerke: 'SK hynix', model: 'HMA81GU6CJR8N-XN',
+      data: ['8 GB'], details: {}, fieldSource: { model: 'label' }, observedColour: 'grøn', ramFacts: '8 GB DDR4-3200 UDIMM' };
+    const comp = (pris, match, stand = 'brugt') => ({ pris, stand, match, valuta: 'DKK', type: 'udbudt', kilde: 'DBA', titel: 'x', id: pris + match });
+    const similar = [300, 310, 320, 330].map(p => comp(p, 'similar'));
+    const assess = (id, comps) => { const { stats, priceCheck } = assessPrice(id, comps, 'brugt'); return stats ? [stats.n, Math.round(stats.median), stats.similar, stats.onlyNew] : priceCheck; };
+    settings.platforms = { ...settings.platforms, dba: true };
+    settings.quickVision = true;
+    const kettle = { ...ident, typeDa: 'elkedel', vare: 'Bodum elkedel', product: 'kettle', data: [], maerke: 'Bodum', model: '11138' };
+    return { ram: assess(ident, [comp(280, 'model'), ...similar]), none: assess(ident, similar), exact: assess(ident, [280, 290, 300].map(p => comp(p, 'model')).concat(similar)),
+      other: assess(kettle, similar), used: assess(kettle, [comp(3000, 'model'), comp(5000, 'model', 'ny'), comp(5100, 'model', 'ny')]), onlyNew: assess(kettle, [comp(5000, 'model', 'ny')]),
+      title: danishTitle(ident), text: danishDrafts(ident, { stand: '', shipping: 'koeber' }).dba.beskrivelse, en: fixedListing(ident, { notes: '' }, 'en'), renamed: danishDrafts({ ...ident, typeDa: 'vase' }, { stand: '' }).dba.beskrivelse };
+  });
+  assert.deepEqual([r.ram, r.none, r.exact, r.other], [[5, 279, true, false], [4, 284, true, false], [3, 261, false, false], [4, 284, true, false]]);
+  assert.deepEqual([r.used, r.onlyNew], [[1, 2700, false, false], [1, 4500, false, true]]);
+  assert.equal(r.title, 'RAM-modul 8 GB DDR4-3200 UDIMM SK hynix HMA81GU6CJR8N-XN');
+  assert.match(r.text, /Specifikation: 8 GB DDR4-3200 UDIMM/);
+  assert.doesNotMatch(r.text, /grøn/);
+  if (r.en) assert.match(r.en.title, /SK hynix HMA81GU6CJR8N-XN 8 GB DDR4-3200 UDIMM RAM module/);
+  assert.doesNotMatch(r.renamed, /DDR4/);
 });
 
 test('furniture suggests pickup, and pickup reaches the text, the form and the foreign sites', async t => {
@@ -2132,7 +2159,7 @@ test('login check: green only on the sales form, robot checks stay yellow, one s
   });
   assert.equal(await page.evaluate(() => checked.length), 3);
   assert.match(await page.evaluate(() => checked[0]), /guloggratis/);
-  assert.match(await page.innerText('#login-notice'), /logget ud af DBA[\s\S]*andre salgssider virker/);
+  assert.match(await page.innerText('#login-notice'), /logget ud af DBA/);
   assert.equal(await page.locator('#btn-camera').isEnabled(), true);
   assert.deepEqual(await page.evaluate(() => ['gul', 'ebay', 'dba'].map(k => loginInfo(k).state)), ['ok', 'unknown', 'login']);
 });

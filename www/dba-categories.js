@@ -62,7 +62,10 @@ Elektronik og hvidevarer > Computere > Bærbare computere og laptops: bærbar co
 Elektronik og hvidevarer > Computere > Stationære computere: stationær computer
 Elektronik og hvidevarer > Computere > Skærme: computerskærm
 Elektronik og hvidevarer > Computere > Computertilbehør: tastatur, computermus, printer
-Elektronik og hvidevarer > Computere > Netværk: router
+Elektronik og hvidevarer > Computere > Netværk: router, netværksswitch
+Elektronik og hvidevarer > Computere > Computerdele: RAM-modul, grafikkort, processor, bundkort
+Elektronik og hvidevarer > Computere > Harddiske og lagring: harddisk, ekstern harddisk, SSD, ekstern SSD
+Elektronik og hvidevarer > Telefoner og telefontilbehør > Tilbehør til mobiltelefoner: powerbank
 Elektronik og hvidevarer > Lyd og billede > TV: fjernsyn
 Elektronik og hvidevarer > Lyd og billede > Høretelefoner: hovedtelefoner, øretelefoner
 Elektronik og hvidevarer > Lyd og billede > Højttalere: højttaler

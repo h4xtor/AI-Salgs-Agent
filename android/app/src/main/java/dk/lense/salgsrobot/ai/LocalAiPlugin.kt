@@ -60,6 +60,11 @@ class LocalAiPlugin : Plugin() {
     }
 
     @PluginMethod
+    fun shellReady(call: PluginCall) {
+        main.post { (activity as? dk.lense.salgsrobot.MainActivity)?.openingDone(); call.resolve() }
+    }
+
+    @PluginMethod
     fun cancelAnalysis(call: PluginCall) {
         val work = pending.get()
         if (work != null && work.id == call.getString("requestId")) {
@@ -398,7 +403,7 @@ class LocalAiPlugin : Plugin() {
     @PluginMethod
     fun fetchPage(call: PluginCall) {
         val url = call.getString("url") ?: return call.reject("Mangler adresse")
-        val allowed = listOf("https://www.ebay.com/", "https://www.ebay.de/", "https://www.ebay.co.uk/", "https://www.dba.dk/", "https://www.guloggratis.dk/", "https://www.tradera.com/", "https://html.duckduckgo.com/")
+        val allowed = listOf("https://www.ebay.com/", "https://www.ebay.de/", "https://www.ebay.co.uk/", "https://www.dba.dk/", "https://www.guloggratis.dk/", "https://www.tradera.com/", "https://www.vinted.dk/catalog", "https://html.duckduckgo.com/")
         if (allowed.none { url.startsWith(it) }) return call.reject("Siden er ikke tilladt")
         val timeoutMs = (call.getInt("timeoutMs", 25_000) ?: 25_000).toLong()
         val settleMs = (call.getInt("settleMs", 1_200) ?: 1_200).toLong()

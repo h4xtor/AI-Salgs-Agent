@@ -13,12 +13,17 @@ async function listen(server) {
   return { server, url: 'http://127.0.0.1:' + server.address().port };
 }
 
-function serveApp() {
+// Åbningen dækker skærmen et par sekunder. Kun den prøve, der handler om den, får den med.
+function serveApp({ opening = false } = {}) {
   return listen(http.createServer((req, res) => {
     const pathname = req.url.split('?')[0];
     const file = path.resolve(root, '.' + (pathname === '/' ? '/index.html' : pathname));
     if (!file.startsWith(root + path.sep)) {
       res.writeHead(404).end();
+      return;
+    }
+    if (pathname === '/opening.js' && !opening) {
+      res.writeHead(200, { 'content-type': mime['.js'] }).end();
       return;
     }
     fs.readFile(file, (err, data) => {

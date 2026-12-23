@@ -40,7 +40,7 @@ const standChips = ident => chipRow({
   id: 'c-stand', label: 'Stand', options: STAND.filter(Boolean), value: state.stand, suggestion: ident.stand_gaet,
   onPick: value => { state.stand = value; saveDraftForm(); },
   hint: state.stand ? (state.stand === state.standGuess ? 'Mit bedste bud. Tryk på en anden, hvis den er forkert.' : '')
-    : ident.stand_gaet ? 'Billedet ligner “' + ident.stand_gaet + '”. Du bestemmer.' : 'Vælg stand. Så udfylder jeg den overalt.',
+    : ident.stand_gaet ? 'Billedet ligner “' + ident.stand_gaet + '”. Du bestemmer.' : 'Vælg stand. Så udfylder vi den overalt.',
 });
 
 function wearChips(ident) {

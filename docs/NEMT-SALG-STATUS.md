@@ -9,8 +9,8 @@ Gælder branchen `claude/nemt-salg`, der bygger på `test/vision-stable` (Vision
 | DBA | Appens eget vindue | Tjekkes usynligt højst én gang i døgnet | Annoncepriser, 10 % trukket fra | Pakkestørrelse vælges. Fragtfirma (DAO) vælger sælgeren selv, for knappen er ikke verificeret. |
 | GulogGratis | Appens eget vindue | Som DBA | Annoncepriser, 10 % trukket fra | Kategori kan være et gæt og vises gult. |
 | Facebook Marketplace | Appens eget vindue | Som DBA | Ingen automatisk prissøgning | Kun link til egen søgning. |
-| eBay | Appens eget vindue | Som DBA | Solgte varer først | "Best offer accepted" tæller ikke som salgspris. |
-| Tradera | Officielt API; browser som reserve | API-login. Google-login i browseren kan ikke tjekkes og vises gult | Ikke brugt endnu | Login via API mangler en vellykket prøve. |
+| eBay | Appens eget vindue | Som DBA | Varer til salg, 10 % trukket fra. Solgte varer, når eBay viser dem uden login | "Best offer accepted" tæller ikke som salgspris. |
+| Tradera | Officielt API; browser som reserve | API-login. Google-login i browseren kan ikke tjekkes og vises gult | Solgte varer med slutpris og "Köp nu" | Login via API mangler en vellykket prøve. |
 
 eBay, DBA og GulogGratis læses som almindelige websider på telefonen. Det er samme metode og samme risiko i forhold til sidernes vilkår som før. Beder en side om robot-tjek, stopper søgningen dér, og appen omgår det ikke.
 
@@ -91,3 +91,17 @@ Tag dem én gang, og brug de samme hver gang.
 ## Senere
 
 Påmindelse om solgt (ikke hvor siden selv markerer det), forslag om lavere pris efter ca. en uge, stregkode, kort fotoguide med video, overblik over kommentarer, flere varer i træk og Tradera-salgspriser.
+
+## Nyt design og priser pr. salgsside, Test-APK 38, 23. december 2026
+
+- Appen hedder **AI Salgs Agent**, og testappen vises som **AI Salgs Agent test** på telefonen. Ældre dokumenter kalder den stadig "aisalg test". Pakkenavnene er de samme.
+- Skærmene ligger nu i egne filer: `shell.js` (menu, trin og tilbage), `home-view.js`, `settings-view.js`, `result-view.js` og `opening.js`.
+- Tilbage lukker aldrig appen. Svarer siden ikke, sendes appen i baggrunden.
+- Er animationer slået fra i Android, vises åbningen uden bevægelse.
+- Priser hentes fra DBA, GulogGratis, eBay, Tradera og Vinted og vises hver for sig. Nypris hentes fra PriceRunner-kortene på GulogGratis.
+- Prisen bygger på danske annoncer, når der er mindst tre. Ellers bruges solgte varer, hvis der er mindst tre, og til sidst alle fund. Det erstatter "solgte priser først".
+- RAM og drev sammenlignes på størrelse og type, når der er få annoncer med samme varenummer.
+- Spillekonsoller får pris efter den dyre prisgruppe, fordi spil bærer konsollens navn. Andre varer med to prisgrupper spørger stadig sælgeren.
+- Kendt grænse: "16GB 2x" læses som 32 GB.
+
+Prøvet på Galaxy S24 Ultra: åbning, forside, annonceside, indstillinger, tilbage-knappen og prissøgning på fem varer. Ikke prøvet i det nye design: et foto hele vejen til en udfyldt annonce.
