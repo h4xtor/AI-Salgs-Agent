@@ -125,10 +125,23 @@
     const norm = s => String(s || '').trim().toLowerCase().replace(/[\s_-]+/g, ' ').replace(/[:*]+$/, '').trim();
     const visible = el => el?.isConnected && !el.disabled && !el.closest('[hidden],[inert],[aria-hidden=true]') && el.getClientRects().length > 0;
     const labelOf = el => (el?.getAttribute('aria-label') || el?.labels?.[0]?.innerText || el?.textContent || '').trim();
+    // GulogGratis' egne pop op-vinduer (undersøgelse, GG+, SikkerHandel, nyhedsbrev) lægger sig over formularen,
+    // før sælgeren har rørt siden. Lister, login og regninger er ikke reklame.
+    function isAdvert(el) {
+      if (site !== 'gul' || !el.matches('dialog[open]') || !el.querySelector('header button[title=Luk]')) return false;
+      const head = norm(el.querySelector('h2')?.innerText);
+      if (/^(?:har du et minut|få flere fordele)/.test(head)) return true;
+      return !S.touched && !/ubetalt|gebyr|log ind|samtykke|cookie|vilkår/.test(head) &&
+        !el.querySelector('li button,[role=option],input[type=password],input[autocomplete=one-time-code],iframe');
+    }
+    // Kun krydset trykkes, aldrig tilbuddet.
+    function closeAdvert() {
+      for (const ad of document.querySelectorAll('dialog[open]')) if (visible(ad) && isAdvert(ad)) ad.querySelector('header button[title=Luk]').click();
+    }
     const protectedPage = () => signedOut() || /captcha|security measure|verify yourself|bekræft din identitet/i.test(document.title) ||
       !!document.querySelector('input[type=password],input[autocomplete=one-time-code]') ||
       [...document.querySelectorAll('iframe')].some(el => visible(el) && /captcha|consent|samtykke/i.test(el.title)) ||
-      [...document.querySelectorAll('dialog[open],[role=dialog],[aria-modal=true]')].some(el => visible(el) &&
+      [...document.querySelectorAll('dialog[open],[role=dialog],[aria-modal=true]')].some(el => visible(el) && !isAdvert(el) &&
         /samtykke|cookie|log ind|logga in|sign in|captcha|privatliv|mitid|verify yourself|betal/i.test(el.innerText));
     function ebayDraft() {
       const params = new URLSearchParams(location.search);
@@ -195,7 +208,7 @@
     if (!S.listening) {
       S.listening = true;
       document.addEventListener('pointerdown', e => {
-        if (e.isTrusted && !e.target.closest?.('#__sa_banner')) S.userActive = true;
+        if (e.isTrusted && !e.target.closest?.('#__sa_banner')) S.userActive = S.touched = true;
       }, true);
       for (const ev of ['input', 'change']) document.addEventListener(ev, rememberEdit, true);
     }
@@ -258,8 +271,9 @@
         const photos = [...mobileFacebook().querySelectorAll('img')].filter(el => visible(el) && el.complete && el.naturalWidth > 0 && el.width > 48);
         return new Set(photos.map(el => el.currentSrc || el.src)).size;
       }
-      const previews = deepAll(previewSelector);
-      return previews.filter(el => visible(el) && (el.tagName !== 'IMG' || (el.complete && el.naturalWidth > 0))).length;
+      const previews = deepAll(previewSelector).filter(el => visible(el) && (el.tagName !== 'IMG' || (el.complete && el.naturalWidth > 0)));
+      // DBA toner fra et sløret til et skarpt billede i samme felt. Det er stadig ét foto.
+      return new Set(previews.map(el => el.closest('button[aria-label^="Rediger billede"]') || el)).size;
     }
     function missingControls() {
       return deepAll('input,select,textarea,[aria-required=true],button[name^="attributes."][aria-invalid=true]').filter(el => visible(el) &&
@@ -432,6 +446,7 @@
         if (S.observer === observer) S.observer = null;
       };
       const observer = new MutationObserver(records => {
+        closeAdvert();
         if (location.pathname !== route || passes >= 8) { stop(); return; }
         if (!canEdit()) { stop(); resumeAfterDialog(); return; }
         const selector = 'input,textarea,select,option,[role=checkbox],[role=switch],[contenteditable=true],w-textfield,w-textarea,w-radio,button[type=button],img';
@@ -451,6 +466,12 @@
         debounce = setTimeout(() => {
           if (S.observer !== observer || !canEdit() || location.pathname !== route || window.__saRunning) return;
           passes++;
+          // GulogGratis viser først felterne, når kategorien er valgt. Så fortsætter udfyldningen dér.
+          if (site === 'gul' && !S.done.title && (S.again || 0) < 3 && document.querySelector('#title,input[name=ai-category-suggestions]')) {
+            S.again = (S.again || 0) + 1;
+            SA_FILL(site, d);
+            return;
+          }
           if (!S.photosSent && imageField()) addPhotos(imageField()).then(review);
           else review();
         }, 400);
@@ -469,7 +490,7 @@
       S.done[key] = !!ok;
       S.log = S.log.filter(l => l.key !== key);
       S.log.push({ key, ok: ok !== 'guess' && !!ok, guess: ok === 'guess', text });
-      const fields = ['title', 'desc', 'price', 'img'];
+      const fields = dbaDelivery() ? ['ship'] : ['title', 'desc', 'price', 'img'];
       if (ebayDraft() && document.querySelector('button[name="attributes.Type"]')) fields.push('ptype');
       const filled = fields.filter(k => S.done[k] && (k !== 'img' || photoCount() === d.images?.length)).length;
       S.progress = Math.min(S.done.required === false ? 95 : 100, 20 + Math.round(80 * filled / fields.length));
@@ -638,7 +659,7 @@
       btn.click();
       await sleep(350);
       if (!canEdit()) return null;
-      const panels = [...document.querySelectorAll('[role=listbox],[role=dialog],dialog[open]')].filter(visible).filter(p => p.querySelector('[role=option],button[type=button]'));
+      const panels = [...document.querySelectorAll('[role=listbox],[role=dialog],dialog[open]')].filter(p => visible(p) && !isAdvert(p) && p.querySelector('[role=option],button[type=button]'));
       // Siden har også en reklame (GG+) liggende som åben dialog. Den rigtige liste har feltets navn som overskrift.
       const panel = document.getElementById(btn.getAttribute('aria-controls')) ||
         panels.find(p => labelRe.test(norm(p.querySelector('h2,h3')?.innerText))) || (panels.length === 1 ? panels[0] : null);
@@ -656,11 +677,29 @@
       await sleep(350);
       return norm(btn.innerText).includes(norm(text)) || choice.getAttribute('aria-selected') === 'true' ? text : null;
     }
-    // Reklamen for abonnementet GG+ lægger sig over formularen. Kun krydset trykkes, aldrig tilbuddet.
-    function closeAdvert() {
-      for (const ad of document.querySelectorAll('dialog[open]')) {
-        if (visible(ad) && /^få flere fordele/i.test(norm(ad.querySelector('h2')?.innerText))) ad.querySelector('header button[title=Luk]')?.click();
+    // Forsendelse og resten af formularen er skjult, til kategorien er valgt. Kommer sidens forslag ikke, vælges i sidens egen liste.
+    // Passer intet på et niveau, bliver listen stående åben, så sælgeren kun mangler det sidste tryk.
+    async function ggCategory(main) {
+      const opener = [...document.querySelectorAll('button[type=button]')].find(b => visible(b) && norm(b.innerText) === 'vælg selv kategori');
+      if (!opener || !main || !canEdit()) return null;
+      opener.click();
+      const seen = new Set(), path = [];
+      while (path.length < 5) {
+        const options = await waitFor(() => {
+          const fresh = [...document.querySelectorAll('dialog[open] li button[type=button]')].filter(b => visible(b) && !seen.has(b));
+          return fresh.length ? fresh : null;
+        }, path.length ? 1500 : 3000);
+        if (!options) break;
+        options.forEach(b => seen.add(b));
+        const name = b => b.innerText;
+        const choice = path.length ? closest(options, name) || options.find(b => main.startsWith(norm(name(b)))) || options.find(b => other.test(name(b).trim())) :
+          options.find(b => norm(name(b)) === main);
+        if (!choice || !canEdit()) return null;
+        path.push(name(choice).trim());
+        choice.click();
       }
+      const shown = await waitFor(() => document.querySelector('button#category')?.innerText.trim(), 3000);
+      return shown && norm(shown).endsWith(norm(path[path.length - 1])) ? path.join(' / ') : null;
     }
     function closeListingTip() {
       if (protectedPage()) return;
@@ -703,11 +742,14 @@
         }
       }
       if (!S.done.cat && !S.done.sub) {
+        const waited = Date.now();
         const sugg = await waitFor(() => {
+          closeAdvert();
+          if (Date.now() - waited > 4000 && !S.waiting) { S.waiting = true; banner('GulogGratis finder en kategori ud fra dine billeder. Vent lidt.'); }
           const r = [...document.querySelectorAll('input[name=ai-category-suggestions]')];
           if (!r.length) completeDetails();
           return r.length || S.done.sub || S.done.cat ? r : null;
-        }, 8000);
+        }, 20000);
         const label = r => (r.labels?.[0]?.innerText || '').replace(/\s+/g, ' ').trim();
         // Passer intet forslag præcist, er det første i varens egen hovedgruppe det bedste bud. Sidens AI har set fotoene.
         const main = { electronics: 'elektronik', clothing: 'mode & skønhed', shoes: 'mode & skønhed', jewelry: 'mode & skønhed',
@@ -725,10 +767,13 @@
           const taken = pick.isConnected ? pick.checked : [...document.querySelectorAll('button')].some(b => visible(b) && shown(b) &&
             ('/' + norm(txt).replace(/ ?\/ ?/g, '/')).endsWith('/' + shown(b)));
           mark('cat', taken && (exact ? true : 'guess'), 'Kategori: ' + txt + (exact ? '' : ' (mit bedste gæt)'));
-        } else if (!S.done.sub && !S.done.cat) mark('cat', false, 'Vælg hovedkategori og underkategori på GulogGratis');
+        } else if (!S.done.sub && !S.done.cat) {
+          const chosen = await ggCategory(main);
+          mark('cat', chosen && 'guess', chosen ? 'Kategori: ' + chosen + ' (mit bedste gæt)' : 'Vælg kategori. Så udfylder jeg resten.');
+        }
       }
       const title = await waitFor(() => document.getElementById('title') || document.querySelector('input[name=title]'), 4500);
-      if (!title) return banner('Formularen blev ikke fundet. Udfyld resten selv.');
+      if (!title) return banner(S.done.cat || S.done.sub ? 'Formularen blev ikke fundet. Udfyld resten selv.' : '');
       // Valglister først – de kan nulstille tekstfelterne, når de ændres.
       completeDetails();
       for (const [key, name, pattern, choices] of [
@@ -1119,6 +1164,7 @@
       }
     }
     const run = { dba, gul, ebay, tradera, facebook }[site];
+    closeAdvert();
     if (protectedPage()) {
       window.__saRunning = false;
       resumeAfterDialog();

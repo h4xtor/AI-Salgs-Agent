@@ -81,7 +81,7 @@ Elektronik og hvidevarer > Videospil og konsoller > Gaming-udstyr: spilcontrolle
 Elektronik og hvidevarer > Videospil og konsoller > Spil: videospil
 Elektronik og hvidevarer > Personlig pleje: hårtørrer
 Elektronik og hvidevarer > Andet elektronik: oplader, strømforsyning, ledning
-Have og renovering > Værktøj: boremaskine, skruetrækker, hammer, sav, rundsav, stiksav, vinkelsliber, skruenøgle, tang, værktøjskasse, stige, økse, sækkevogn
+Have og renovering > Værktøj: boremaskine, værktøjssæt, skruetrækkersæt, bitsæt, skruetrækker, hammer, sav, rundsav, stiksav, vinkelsliber, skruenøgle, tang, værktøjskasse, stige, økse, sækkevogn
 Have og renovering > Have og gårdhave > Plæneklippere: plæneklipper
 Have og renovering > Have og gårdhave > Havemøbler: havestol, havebord
 Have og renovering > Have og gårdhave > Markiser og parasoller: parasol

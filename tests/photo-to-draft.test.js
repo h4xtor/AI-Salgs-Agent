@@ -70,8 +70,9 @@ async function session(t, options) {
   await page.goto(url());
   return page;
 }
-// Når der er en pris, ligger søgeknapperne foldet væk under "Søg flere priser".
-const openPriceTools = page => page.locator('details.more-options:has(#btn-refresh-prices)').evaluateAll(els => els.forEach(el => { el.open = true; }));
+const slidePrice = (page, part) => page.locator('#price-slide').evaluate((el, v) => { el.value = v; el.dispatchEvent(new Event('input', { bubbles: true })); }, String(part));
+const publishTab = page => page.evaluate(() => { publish([state.tab]); });
+const searches = page => page.evaluate(() => [state.pendingIdent.searchQuery, state.pendingIdent.searchQueryDa]);
 
 async function run(page) {
   await page.locator('#btn-run').click();
@@ -113,7 +114,7 @@ test('sharp label gives a copy-ready grounded draft and protects edits and price
   assert.ok(Number(draft.price) > 0);
   assert.doesNotMatch(await page.locator('#panel-price').innerText(), /Ikke valgt/);
   if (process.env.SALGS_DRAFT_SCREENSHOT) await page.screenshot({ path: process.env.SALGS_DRAFT_SCREENSHOT, fullPage: true });
-  await page.getByRole('button', { name: 'God tid' }).click();
+  await slidePrice(page, 90);
   const selected = await page.inputValue('#price-input');
   assert.ok(Number(selected) > 0);
   await page.locator('#l-title').fill('Min egen titel');
@@ -123,9 +124,9 @@ test('sharp label gives a copy-ready grounded draft and protects edits and price
   assert.equal(await page.inputValue('#l-title'), 'Min egen titel');
   assert.equal(await page.inputValue('#l-desc'), 'Min egen tekst med kvittering.');
   assert.equal(await page.inputValue('#price-input'), selected);
-  await page.getByRole('button', { name: 'Kopiér opslag', exact: true }).click();
-  assert.equal((await page.evaluate(() => navigator.clipboard.readText())).replace(/\r\n/g, '\n'), 'Min egen titel\n\nMin egen tekst med kvittering.');
-  await page.locator('#btn-publish').click(); // Only the local fixture records the draft payload.
+  await page.getByRole('button', { name: 'Kopiér beskrivelse', exact: true }).click();
+  assert.equal(await page.evaluate(() => navigator.clipboard.readText()), 'Min egen tekst med kvittering.');
+  await publishTab(page); // Only the local fixture records the draft payload.
   await page.locator('#parcel-choice').selectOption('1', { timeout: 3000 });
   await page.locator('#parcel-use').click();
   await page.waitForFunction(() => window.flow.exports.length === 1);
@@ -144,7 +145,7 @@ test('sharp label gives a copy-ready grounded draft and protects edits and price
   assert.equal(await page.inputValue('#l-desc'), 'Min egen tekst med kvittering.');
   assert.equal(await page.inputValue('#price-input'), selected);
   page.once('dialog', dialog => { assert.match(dialog.message(), /haft varen åben på DBA før/); dialog.accept(); });
-  await page.locator('#btn-publish').click();
+  await publishTab(page);
   await page.waitForFunction(() => window.flow.exports.length === 1);
   assert.ok(await page.evaluate(image => window.flow.exports[0].script.includes(image), saved));
   assert.deepEqual(await page.evaluate(() => {
@@ -201,8 +202,7 @@ test('multiple pictures prioritize the label, and conflicting storage stays open
   if (baseline) return;
   assert.ok(review);
   assert.equal(draft.reads[0].length, 3);
-  assert.equal(draft.imageInputs[0].length, 2);
-  assert.notEqual(draft.imageInputs[0][1].h, 1024); // Box-only image was portrait.
+  assert.deepEqual([draft.imageInputs[0].length, draft.imageInputs[0][0].h], [1, 1280]); // alle tre fotos i ét billede
   assert.match(draft.desc, /Lagerplads: 256 GB/);
   assert.doesNotMatch(draft.desc, /512 GB/);
 });
@@ -261,10 +261,8 @@ test('vision-only brand stays in review and a later manual detail correction win
   assert.equal(await run(page), true);
   assert.equal(await page.inputValue('#c-brand'), 'Northstar');
   assert.equal(await page.inputValue('#c-storage'), '256 GB');
-  await page.locator('#c-query').fill('Sælgerens egen Northstar-søgning');
   await page.locator('#c-brand').fill('');
-  assert.equal(await page.inputValue('#c-query'), 'Sælgerens egen Northstar-søgning');
-  assert.equal(await page.inputValue('#c-query-da'), 'bærbar computer');
+  assert.equal((await searches(page))[1], 'bærbar computer');
   await page.locator('#c-storage').fill('1 TB');
   await page.locator('#btn-confirm').click();
   const draft = await listing(page);
@@ -379,8 +377,8 @@ test('overview shows honest opened/draft status and items can be removed', async
   await page.locator('.shot').waitFor();
   if (await run(page)) await page.locator('#btn-confirm').click();
   await page.locator('#l-title').waitFor();
-  await page.getByRole('button', { name: 'God tid' }).click();
-  await page.locator('#btn-publish').click();
+  await slidePrice(page, 90);
+  await publishTab(page);
   await page.locator('#parcel-manual').click({ timeout: 3000 });
   await page.waitForFunction(() => window.flow.exports.length === 1);
   // Forsiden → overblik: DBA er åbnet (ikke "udgivet" - det ved appen ikke).
@@ -534,7 +532,7 @@ test('Tradera Google button hands two photos and Swedish text in SEK to the brow
   await page.locator('#l-title').waitFor();
   await page.locator('#price-input').fill('300');
   await page.locator('#price-input').dispatchEvent('change');
-  await page.locator('#btn-publish').click();
+  await publishTab(page);
   await page.waitForFunction(() => flow.tabs?.length === 1, null, { timeout: 8000 });
   const read = await page.evaluate(() => ({ flow, google: localStorage.getItem('sr.market.tradera.google'), data: publishData('tradera') }));
   assert.deepEqual(read.flow.exports.map(x => x.url), ['https://www.tradera.com/selling/new']);
@@ -548,7 +546,7 @@ test('Tradera Google button hands two photos and Swedish text in SEK to the brow
   assert.match(dialogs.join('\n'), /Appen udgiver aldrig/);
   assert.equal(read.google, 'true');
   // Næste gang går Tradera direkte til browseren uden appens loginvindue.
-  await page.locator('#btn-publish').click();
+  await publishTab(page);
   await page.waitForFunction(() => flow.tabs.length === 2, null, { timeout: 8000 });
   assert.equal(await page.evaluate(() => flow.exports.filter(x => x.url.includes('tradera')).length), 1);
 });
@@ -585,7 +583,7 @@ test('Tradera API prepares two photos, Swedish text and SEK price and publishes 
   await page.locator('#l-title').waitFor();
   await page.locator('#price-input').fill('300');
   await page.locator('#price-input').dispatchEvent('change');
-  await page.locator('#btn-publish').click();
+  await publishTab(page);
   await page.locator('#tradera-condition:not([disabled])').waitFor();
   await page.locator('#tradera-condition').selectOption('Gott skick');
   await page.locator('#tradera-prepare').click();
@@ -603,7 +601,7 @@ test('Tradera API prepares two photos, Swedish text and SEK price and publishes 
   assert.equal(prep.images.length, 2);
   assert.ok(prep.images.every(s => s.startsWith('/9j/')), 'raw JPEG base64 without data-URL prefix');
   assert.ok(!read.flow.api.some(c => c.path === 'publish'), 'nothing is published before the tap');
-  assert.match(dialogs.join('\n'), /Log ind, som du plejer \(fx Google eller e-mail\)/);
+  assert.match(dialogs.join('\n'), /Skriv brugernavn og adgangskode til Tradera/);
   await page.locator('#tradera-later').click();
   await page.waitForFunction(() => !document.querySelector('#tradera-ready'));
   assert.ok(!(await page.evaluate(() => flow.api.some(c => c.path === 'publish'))), '"Ikke nu" never publishes');
@@ -616,21 +614,21 @@ test('publish blocks over-long title and empty description until the seller fixe
   await page.locator('.shot').waitFor();
   if (await run(page)) await page.locator('#btn-confirm').click();
   await page.locator('#l-title').waitFor();
-  await page.getByRole('button', { name: 'God tid' }).click();
+  await slidePrice(page, 90);
   // DBA's grænse er 60 tegn (appens egen PLATFORMS.dba.maxTitle).
   await page.locator('#l-title').fill('X'.repeat(61));
-  await page.locator('#btn-publish').click();
+  await publishTab(page);
   await page.waitForFunction(() => document.querySelector('#toast').textContent.includes('61 tegn'));
   assert.equal((await page.evaluate(() => window.flow.exports)).length, 0);
   // Tom beskrivelse blokeres også.
   await page.locator('#l-title').fill('Min egen titel');
   await page.locator('#l-desc').fill('');
-  await page.locator('#btn-publish').click();
+  await publishTab(page);
   await page.waitForFunction(() => document.querySelector('#toast').textContent.includes('Beskrivelsen er tom'));
   assert.equal((await page.evaluate(() => window.flow.exports)).length, 0);
   // Når felterne er gyldige, åbnes salgssiden som før.
   await page.locator('#l-desc').fill('Min egen tekst med kvittering.');
-  await page.locator('#btn-publish').click();
+  await publishTab(page);
   await page.locator('#parcel-manual').click({ timeout: 3000 });
   await page.waitForFunction(() => window.flow.exports.length === 1);
   const exports = await page.evaluate(() => window.flow.exports);
@@ -645,49 +643,18 @@ test('refresh prices re-searches the market without a new AI call or touching se
   await page.locator('.shot').waitFor();
   if (await run(page)) await page.locator('#btn-confirm').click();
   await page.locator('#l-title').waitFor();
-  await page.getByRole('button', { name: 'God tid' }).click();
+  await slidePrice(page, 90);
   const price = await page.inputValue('#price-input');
   assert.ok(Number(price) > 0);
   await page.locator('#l-title').fill('Min egen titel');
   const before = await page.evaluate(() => ({ fetches: window.flow.fetches.length, calls: window.flow.calls.length }));
   assert.equal(before.fetches, 7); // solgte og aktive på eBay og Tradera + DBA + GulogGratis + Vinted
-  await openPriceTools(page);
   await page.locator('#btn-refresh-prices').click();
   await page.waitForFunction((n) => window.flow.fetches.length >= n + 3, before.fetches);
   const after = await page.evaluate(() => ({ fetches: window.flow.fetches.length, calls: window.flow.calls.length }));
   assert.equal(after.calls, before.calls); // ingen ny identifikation
   assert.equal(await page.inputValue('#price-input'), price); // sælgerens valgte pris bevaret
   assert.equal(await page.inputValue('#l-title'), 'Min egen titel'); // redigering bevaret
-});
-
-test('manual comparison from another marketplace joins the price stats', async t => {
-  if (baseline) return;
-  const page = await session(t, { ident: words.laptop, ocr: [laptopLines] });
-  await page.locator('#file-camera').setInputFiles(await photo('laptop', { label: 'NORTHSTAR MODEL N14-82 512 GB' }));
-  await page.locator('.shot').waitFor();
-  if (await run(page)) await page.locator('#btn-confirm').click();
-  await page.locator('#l-title').waitFor();
-  const price = '4321'; // sælgerens egen pris, skrevet på skiltet
-  await page.locator('#price-input').fill(price);
-  const before = await page.locator('details.comps li.comp').count();
-  await openPriceTools(page);
-  await page.locator('#manual-comp summary').click();
-  await page.locator('#mc-title').fill('Northstar N14-82 laptop set på Tradera');
-  await page.locator('#mc-price').fill('300');
-  await page.locator('#mc-currency').selectOption('SEK');
-  await page.locator('#mc-source').fill('Tradera');
-  await page.locator('#btn-add-comp').click();
-  await page.waitForFunction((n) => document.querySelectorAll('details.comps li.comp').length === n + 1, before);
-  assert.match(await page.locator('#price-source').textContent(), /Tilføjet af dig.*Manuelt tilføjet/s);
-  assert.equal(await page.inputValue('#price-input'), price); // sælgerens pris bevaret
-  // ugyldig pris afvises
-  await openPriceTools(page);
-  await page.locator('#manual-comp summary').click();
-  await page.locator('#mc-title').fill('Ugyldig');
-  await page.locator('#mc-price').fill('0');
-  await page.locator('#btn-add-comp').click();
-  await page.waitForFunction(() => document.querySelector('#toast').textContent.includes('større end 0'));
-  assert.equal(await page.locator('details.comps li.comp').count(), before + 1);
 });
 
 test('deep search runs multiple query rounds, dedupes and keeps the seller price', async t => {
@@ -697,80 +664,124 @@ test('deep search runs multiple query rounds, dedupes and keeps the seller price
   await page.locator('.shot').waitFor();
   if (await run(page)) await page.locator('#btn-confirm').click();
   await page.locator('#l-title').waitFor();
-  await page.getByRole('button', { name: 'God tid' }).click();
+  await slidePrice(page, 90);
   const price = await page.inputValue('#price-input');
   const before = await page.evaluate(() => ({ fetches: window.flow.fetches.length, calls: window.flow.calls.length }));
-  await openPriceTools(page);
-  await page.locator('#btn-deep-search').click();
-  await page.waitForFunction(() => !document.querySelector('#btn-deep-search') || !document.querySelector('#btn-deep-search').disabled, null, { timeout: 20000 });
+  await page.evaluate(() => deepSearch());
   const after = await page.evaluate(() => ({ fetches: window.flow.fetches.length, calls: window.flow.calls.length }));
   assert.ok(after.fetches >= before.fetches + 6, 'mindst 2 runder × 3 kilder: ' + after.fetches);
   assert.equal(after.calls, before.calls); // ingen ny AI-identifikation
   assert.equal(await page.inputValue('#price-input'), price);
-  assert.match(await page.locator('#price-more').textContent(), /Søgte efter: /);
   // eBay-fixtures gentages pr. runde, men dubletfilteret tæller dem kun én gang.
   assert.equal(await page.locator('details.comps li.comp').count(), 3);
 });
 
-test('manual comparison survives both Opdater priser and Søg dybt (review #47)', async t => {
+test('a saved manual comparison survives new price searches (review #47)', async t => {
   if (baseline) return;
   const page = await session(t, { ident: words.laptop, ocr: [laptopLines] });
   await page.locator('#file-camera').setInputFiles(await photo('laptop', { label: 'NORTHSTAR MODEL N14-82 512 GB' }));
   await page.locator('.shot').waitFor();
   if (await run(page)) await page.locator('#btn-confirm').click();
   await page.locator('#l-title').waitFor();
-  await page.getByRole('button', { name: 'God tid' }).click();
-  // Tilføj en manuel sammenligning (stand skal være sælgerens egen stand).
-  await openPriceTools(page);
-  await page.locator('#manual-comp summary').click();
-  await page.locator('#mc-title').fill('Northstar N14-82 set på Tradera');
-  await page.locator('#mc-price').fill('300');
-  await page.locator('#mc-currency').selectOption('SEK');
-  await page.locator('#mc-source').fill('Tradera');
-  await page.locator('#btn-add-comp').click();
+  await slidePrice(page, 90);
+  // Gemte varer fra ældre udgaver kan have en sammenligning, sælgeren selv skrev.
+  await page.evaluate(() => {
+    const r = state.result;
+    r.comps = [...r.comps, { titel: 'Northstar N14-82 set på Tradera', pris: 300, valuta: 'SEK', kilde: 'Tradera', stand: r.target, type: 'udbudt', manual: true, id: 'egen' }];
+    render();
+  });
   await page.waitForFunction(() => document.querySelectorAll('details.comps li.comp').length === 4);
   const compsText = () => page.locator('#price-source').textContent();
   assert.ok((await compsText()).includes('Manuelt tilføjet'));
   assert.ok((await compsText()).includes('udbudt · ny'), 'manuel stand = sælgerens stand (ny)');
   // "Opdater priser" må ikke fjerne den manuelle.
-  await openPriceTools(page);
   await page.locator('#btn-refresh-prices').click();
   await page.waitForFunction(() => window.flow.fetches.length >= 6);
   await page.waitForFunction(() => document.querySelectorAll('details.comps li.comp').length === 4);
   assert.ok((await compsText()).includes('Manuelt tilføjet'), 'manuel overlever Opdater priser');
   // "Søg dybt" må heller ikke fjerne den.
-  await openPriceTools(page);
-  await page.locator('#btn-deep-search').click();
-  await page.waitForFunction(() => !document.querySelector('#btn-deep-search') || !document.querySelector('#btn-deep-search').disabled, null, { timeout: 20000 });
+  await page.evaluate(() => deepSearch());
   assert.equal(await page.locator('details.comps li.comp').count(), 4);
   assert.ok((await compsText()).includes('Manuelt tilføjet'), 'manuel overlever Søg dybt');
 });
 
-test('swipe navigation: right swipe goes back; vertical and field swipes are ignored', async t => {
+const twoLanguages = { en: { title: 'Northstar laptop', description: 'Laptop' }, sv: { title: 'Northstar bärbar dator', description: 'Bärbar dator' } };
+test('swipes never leave the ad by accident: only from the left edge, and not on the price slider', async t => {
   if (baseline) return;
-  const page = await session(t, { ident: words.laptop, ocr: [laptopLines] });
+  const page = await session(t, { ident: words.laptop, ocr: [laptopLines], listing: twoLanguages, settings: { platforms: { ebay: true, dba: true, gul: true, tradera: true } } });
   await page.locator('#file-camera').setInputFiles(await photo('laptop', { label: 'NORTHSTAR MODEL N14-82 512 GB' }));
   await page.locator('.shot').waitFor();
   if (await run(page)) await page.locator('#btn-confirm').click();
   await page.locator('#l-title').waitFor();
   const swipe = (x1, y1, x2, y2, sel) => page.evaluate(([x1, y1, x2, y2, sel]) => {
-    const el = document.querySelector(sel) || document.body;
+    const el = document.querySelector(sel);
     const touch = (x, y) => new Touch({ identifier: 1, target: el, clientX: x, clientY: y });
     el.dispatchEvent(new TouchEvent('touchstart', { bubbles: true, touches: [touch(x1, y1)], changedTouches: [touch(x1, y1)] }));
     el.dispatchEvent(new TouchEvent('touchend', { bubbles: true, touches: [], changedTouches: [touch(x2, y2)] }));
   }, [x1, y1, x2, y2, sel]);
-  // Lodret swipe må ikke navigere.
-  await swipe(100, 300, 105, 520, '.item-name');
-  assert.equal(await page.locator('#l-title').count(), 1);
-  // Swipe på et tekstfelt må ikke kapre scrolling/redigering.
-  await swipe(50, 300, 250, 305, '#l-desc');
-  assert.equal(await page.locator('#l-title').count(), 1);
-  // Højre-swipe på overskriften går tilbage til forsiden uden at lukke appen.
-  await swipe(50, 300, 250, 305, '.item-name');
-  // Kladden bevares: billederne og "Lav annonce" er der stadig.
+  const stays = async () => assert.equal(await page.locator('#price-input').count(), 1);
+  await swipe(100, 300, 105, 520, '.item-name'); await stays(); // lodret
+  await swipe(50, 300, 250, 305, '#l-desc'); await stays(); // tekstfelt
+  await swipe(50, 300, 300, 305, '#price-slide'); await stays();
+  await swipe(5, 300, 300, 305, '.slide-pace'); await stays(); // prisskyderen, også helt ude ved kanten
+  await swipe(60, 300, 300, 305, '.item-name'); await stays(); // midt på siden
+  // I annonceteksten skifter et swipe sprog.
+  const chosen = () => page.locator('.tabs [aria-selected=true]').getAttribute('aria-label');
+  const first = await chosen();
+  await swipe(300, 300, 60, 305, '#listing-text .card-title');
+  assert.notEqual(await chosen(), first);
+  await swipe(60, 300, 300, 305, '#listing-text .card-title');
+  assert.equal(await chosen(), first);
+  // Fra venstre kant går den tilbage, og kladden er der stadig.
+  await swipe(5, 300, 250, 305, '.item-name');
   await page.locator('#btn-run').waitFor();
-  assert.equal(await page.locator('#price-input').count(), 0);
   assert.equal(await page.locator('.shot').count(), 1);
+});
+
+test('the price slider follows the found prices, and the typical price is in the middle', async t => {
+  const page = await session(t, {});
+  assert.deepEqual(await page.evaluate(() => {
+    const s = { n: 9, min: 100, q1: 200, median: 300, q3: 500, max: 900 }, one = { n: 1, min: 300, q1: 300, median: 300, q3: 300, max: 300 };
+    return [[0, 50, 75, 100].map(v => priceAt(v, s)), [100, 300, 600, 900, 5000, 1].map(v => onScale(v, s)), [0, 50, 100].map(v => priceAt(v, one)), [100, 300, 900].map(v => paceOf(v, s)), paceOf(300, { ...s, q1: 300 })];
+  }), [[100, 300, 600, 900], [0, 50, 75, 100, 100, 0], [150, 300, 450], ['under', 'marked', 'over'], 'marked']);
+});
+
+test('ads for 1 kr. never set the lowest price', async t => {
+  const page = await session(t, {});
+  assert.deepEqual(await page.evaluate(() => {
+    const ad = (pris, type = 'udbudt') => ({ pris, type, valuta: 'DKK', stand: 'brugt', kilde: 'DBA' });
+    const { n, min } = computeStats([1, 1, 20, 300, 320, 340, 500].map(p => ad(p)), 'brugt');
+    return [n, Math.round(min), computeStats([ad(1), ad(1)], 'brugt'), computeStats([ad(20, 'solgt'), ad(300, 'solgt'), ad(320, 'solgt')], 'brugt').n];
+  }), [4, 270, null, 3]);
+});
+
+test('one lonely word from Google is checked by the phone, and all photos are shown together', async t => {
+  const page = await session(t, { answer: 'Item: tool kit\nGroup: tool\nBrand: IFIXIT\nModel: none\nColour: black\nMaterial: fabric\nSize: 30 x 20 x 10\nWeight: 1\nAllowed: yes', ocr: [asLabels('IFIXIT')] });
+  assert.deepEqual(await page.evaluate(() => [
+    { labels: ['loudspeaker'], entities: [], hints: ['Logo'] }, // et lukket iFixit-sæt på S24 23.12.2026
+    { labels: ['loudspeaker'], entities: ['Loudspeaker', 'JBL'] }, { labels: ['loudspeaker'], entities: ['JBL'] },
+    { labels: ['loudspeaker'], entities: ['Tool kit'] }, { labels: ['loudspeaker'], hints: ['JBL Loudspeaker for sale'] },
+  ].map(r => photoMatch(r).strong)), [false, true, true, false, true]);
+  await page.locator('#file-gallery').setInputFiles([await photo('closed'), await photo('open'), await photo('bits')]);
+  await page.waitForFunction(() => state.photos.length === 3);
+  assert.equal(await run(page), true);
+  const [call] = await page.evaluate(() => flow.calls);
+  assert.deepEqual([call.dims.length, call.dims[0].w, call.dims[0].h], [1, 1280, 1280]);
+  assert.match(call.prompt, /made of 3 photos of the SAME second-hand item/);
+  assert.deepEqual(await page.evaluate(() => [state.pendingIdent.typeDa, state.pendingIdent.itemType, state.pendingIdent.maerke]), ['værktøjssæt', 'tool', 'IFIXIT']);
+});
+
+test('sites with the same text are one choice, and an edit reaches all of them', async t => {
+  const page = await session(t, { ident: words.laptop, ocr: [laptopLines], listing: twoLanguages, settings: { platforms: { facebook: true, ebay: true, dba: true, gul: true, tradera: true } } });
+  await page.locator('#file-camera').setInputFiles(await photo('laptop', { label: 'NORTHSTAR MODEL N14-82 512 GB' }));
+  await page.locator('.shot').waitFor();
+  if (await run(page)) await page.locator('#btn-confirm').click();
+  await page.locator('#l-title').waitFor();
+  const names = () => page.locator('.tabs button').evaluateAll(els => els.map(el => el.getAttribute('aria-label')));
+  assert.deepEqual((await names()).map(n => n.split(', ').length).sort(), [1, 1, 3]);
+  await page.locator('.tabs button', { hasText: 'DBA' }).click();
+  await page.fill('#l-title', 'Min egen titel');
+  assert.deepEqual(await page.evaluate(() => ['facebook', 'dba', 'gul', 'ebay'].map(k => state.result.listings[k].titel === 'Min egen titel')), [true, true, true, false]);
 });
 
 test('toilet photo flow uses only complete matching fixtures for a price suggestion', async t => {
@@ -809,7 +820,7 @@ test('6 GB or less uses a single image, keeps OCR on both and accepts a Danish-o
   assert.equal(await page.evaluate(() => flow.calls[0].dims[0].h), 768);
   assert.equal(await page.evaluate(() => Ocr.verify({ maerke: 'enje' }, { lines: [{ text: 'enje' }] }).fieldSource.brand), 'ai');
   await page.fill('#c-name', 'Knivblok');
-  assert.equal(await page.inputValue('#c-query-da'), 'Knivblok');
+  assert.equal((await searches(page))[1], 'Knivblok');
   assert.deepEqual(await page.evaluate(() => [loadArgs.compact, flow.reads[0].length, flow.calls.length,
     flow.calls[0].dims.length, flow.calls[0].prompt.length < 1900, lightPhone({ totalRam: 6 * 1024 ** 3 }),
     lightPhone({ totalRam: 7.5e9 })]), [true, 2, 1, 1, true, true, false]);
@@ -858,7 +869,7 @@ test('a corrected type also wins over a wrong model and survives reading the pho
   await page.fill('#c-name', 'Knivblok');
   assert.equal((await formFields(page)).typeDa, 'Knivblok');
   await page.fill('#c-model', '');
-  assert.equal(await page.inputValue('#c-query'), 'knife block');
+  assert.equal((await searches(page))[0], 'knife block');
   await page.selectOption('#c-type', 'kitchen');
   await page.click('#btn-reanalyze');
   await page.waitForFunction(() => flow.calls.length === 2 && document.querySelector('#btn-confirm'));
@@ -955,7 +966,7 @@ test('stray letters become a brand choice, never a brand', async t => {
   assert.match(prompt, /KB-204/);
   assert.doesNotMatch(prompt, /enje/);
   assert.equal(await page.inputValue('#c-brand'), '');
-  assert.doesNotMatch(await page.inputValue('#c-name') + await page.inputValue('#c-query-da'), /enje/);
+  assert.doesNotMatch(await page.inputValue('#c-name') + await searches(page), /enje/);
   await page.click('.choice-chip:text-is("enje")');
   assert.equal(await page.inputValue('#c-brand'), 'enje');
   assert.equal(await page.evaluate(() => state.pendingIdent.fieldSource.brand), 'user');
@@ -1100,7 +1111,7 @@ test('DBA category lists that appear one at a time are filled, with condition an
     }, 400));
     next(0);
     document.querySelector('input[type=file]').onchange = e => [...e.target.files].forEach((_, i) => {
-      document.querySelector('#photos').insertAdjacentHTML('beforeend', `<button type="button" aria-label="Rediger billede ${i + 1} af 2"><img src="data:image/gif;base64,R0lGODlhAQABAAAAACwAAAAAAQABAAA="></button>`);
+      document.querySelector('#photos').insertAdjacentHTML('beforeend', `<button type="button" aria-label="Rediger billede ${i + 1} af 2"><img src="data:image/gif;base64,R0lGODlhAQABAAAAACwAAAAAAQABAAA="><img src="data:image/gif;base64,R0lGODlhAQABAAAAACwAAAAAAQABAAA="></button>`); // sløret og skarpt billede, som på DBA
     });
   });
   const fill = require('../www/publishers').script('dba', { title: 'Min router', description: 'Virker', price: 200, condition: 'Brugt, god stand',
@@ -1163,6 +1174,80 @@ test('GulogGratis takes its own suggestion in the right group, then shipping and
   assert.equal(await page.inputValue('#price'), '200');
   assert.equal(await page.evaluate(() => window.clicks.some(c => c === 'Opret annonce' || c === 'reklame')), false);
   assert.equal(await page.locator('#ad[open]').count(), 0);
+});
+
+// Vinduerne er aflæst i GulogGratis' egen kode 23.12.2026. Undersøgelsen vises til hver tiende.
+const gulWindow = (title, text, extra = '') => `<dialog open><div><header><h2>${title}</h2><button type="button" title="Luk" onclick="this.closest('dialog').close()"></button></header><main><p>${text}</p>${extra}</main></div></dialog>`;
+const gulPage = async (t, fill) => {
+  const page = await browser.newPage({ reducedMotion: 'reduce' });
+  t.after(() => page.close());
+  await page.route('**/annonce/opret', route => route.fulfill({ contentType: 'text/html; charset=utf-8', body: '<main><section><input type="file" multiple></section><section id="cat"></section><section id="rest"></section></main>' }));
+  await page.goto(url() + '/annonce/opret');
+  await page.evaluate(() => {
+    window.showForm = name => {
+      document.querySelector('#cat').innerHTML = '<button type="button" id="category">' + name + '</button>';
+      document.querySelector('#rest').innerHTML = '<input id="title"><textarea id="description"></textarea><label for="price">Pris*</label><input id="price">';
+    };
+  });
+  await page.evaluate(fill);
+  return page;
+};
+const kit = { title: 'iFixit værktøjssæt', description: 'Virker', price: 300, itemType: 'tool', productType: 'værktøjssæt', searchQuery: 'iFixit tool kit', images: [] };
+
+test('GulogGratis: its own pop-ups are closed and never stop the filling', async t => {
+  for (const [title, text, extra] of [
+    ['Har du et minut?', 'Vi vil gerne høre om din oplevelse af siden.', ''],
+    ['Få flere fordele', 'Betal 49 kr. om måneden.', ''],
+    ['SikkerHandel', 'Safepay Nordic beder dig logge ind med MitID.', '<button type="button" onclick="window.bad=1">Forbind med Safepay Nordic</button>'],
+    ['Vind en præmie', 'Tilmeld nyhedsbrev', '<input type="email" name="email"><button type="submit" onclick="window.bad=1">Tilmeld mig</button>'],
+  ]) {
+    const page = await gulPage(t, () => showForm('Værktøj / Håndværktøj'));
+    await page.evaluate(html => document.body.insertAdjacentHTML('beforeend', html), gulWindow(title, text, extra));
+    await page.evaluate(require('../www/publishers').script('gul', kit));
+    await page.waitForFunction(() => window.__saRunning === false, null, { timeout: 15000 });
+    assert.equal(await page.locator('dialog[open]').count(), 0, title);
+    assert.equal(await page.inputValue('#price'), '300', title);
+    assert.equal(await page.evaluate(() => window.bad), undefined, title);
+  }
+});
+
+test('GulogGratis: a bill, a login and a window the seller opened stay open', async t => {
+  for (const [html, touched] of [
+    [gulWindow('Ubetalt gebyr', 'Du skylder 25 kr.'), false],
+    [gulWindow('Velkommen', 'Log ind', '<input type="password">'), false],
+    [gulWindow('SikkerHandel', 'Forbind din profil'), true],
+  ]) {
+    const page = await gulPage(t, () => showForm('Værktøj / Håndværktøj'));
+    await page.evaluate(require('../www/publishers').script('gul', kit));
+    await page.waitForFunction(() => window.__saRunning === false, null, { timeout: 15000 });
+    if (touched) await page.mouse.click(5, 5);
+    await page.evaluate(html => document.body.insertAdjacentHTML('beforeend', html), html);
+    await page.waitForTimeout(700);
+    assert.equal(await page.locator('dialog[open]').count(), 1);
+  }
+});
+
+test('GulogGratis: without a suggestion the category comes from the site\'s own list, and a late choice still fills the rest', async t => {
+  const page = await gulPage(t, () => {
+    const levels = { '': ['Elektronik', 'Værktøj & byggematerialer'], 'Værktøj & byggematerialer': ['Byggematerialer', 'Værktøj'], 'Værktøj': ['Elværktøj', 'Håndværktøj'] };
+    document.querySelector('#cat').innerHTML = '<button type="button" id="own">Vælg selv kategori</button>';
+    document.querySelector('#own').onclick = () => {
+      const dialog = document.createElement('dialog');
+      dialog.innerHTML = '<header><button type="button" title="Luk"></button></header><ul></ul>';
+      document.body.append(dialog); dialog.show();
+      const add = (name, path) => { for (const text of levels[name]) {
+        const li = document.createElement('li'); li.innerHTML = '<button type="button">' + text.replace('&', '&amp;') + '</button>';
+        li.firstChild.onclick = () => { if (levels[text]) add(text, [...path, text]); else { dialog.remove(); showForm([...path, text].slice(1).join(' / ')); } };
+        dialog.querySelector('ul').append(li);
+      } };
+      add('', []);
+    };
+    // Ventetiden på forslaget springes over i testen.
+    const now = Date.now; let skip = 0; Date.now = () => now() + skip; setTimeout(() => { skip = 25000; }, 1500);
+  });
+  await page.evaluate(require('../www/publishers').script('gul', { ...kit, productType: 'håndværktøj' }));
+  await page.waitForFunction(() => document.querySelector('#price')?.value === '300', null, { timeout: 15000 });
+  assert.equal(await page.innerText('#category'), 'Værktøj / Håndværktøj');
 });
 
 // Listerne er aflæst på de rigtige sider 23.12.2026 med tre udskårne træaber.
@@ -1274,6 +1359,7 @@ test('DBA shipping step takes the smallest box that fits and leaves the terms to
     await page.evaluate(require('../www/publishers').script('dba', { weightEstimated: true, ...d }));
     await page.waitForFunction(() => window.__saRunning === false, null, { timeout: 20000 });
     assert.equal(await page.evaluate(() => [...document.querySelectorAll('w-radio')].filter(r => r.checked).map(r => r.nextSibling.innerText).join()), wanted);
+    assert.equal(await page.evaluate(() => window.__saState.progress), wanted ? 100 : 20);
     assert.equal(await page.evaluate(() => window.sent), 0);
   }
 });
@@ -1736,8 +1822,6 @@ test('confirm: conflicting OCR values offer one-tap choices and noprice guide le
   await page.locator('#btn-focus-price').click();
   await page.locator('#price-input').fill('1200');
   assert.equal(await page.locator('#panel-price-warn').isVisible(), false);
-  await page.locator('#btn-open-manual-comp').click();
-  assert.equal(await page.locator('#manual-comp').evaluate((el) => el.open), true);
 });
 
 test('quick vision reads a photo locally and asks for review without a large model', async t => {
@@ -1765,7 +1849,6 @@ test('quick vision does not guess when labels disagree', async t => {
   await approve(page);
   assert.match(await page.locator('#clip-question').innerText(), /cykel og stol/);
   await page.locator('#clip-skip').click();
-  await page.getByText('Vælg eller skriv varen selv').click({ timeout: 5000 });
   await page.locator('#manual-item').waitFor({ timeout: 5000 });
   assert.equal(await page.inputValue('#manual-item'), '');
 });
@@ -1790,7 +1873,6 @@ test('generic bag label does not override a product code', async t => {
   });
   await page.locator('#file-camera').setInputFiles(await photo('ambiguous'));
   await approve(page);
-  await page.getByText('Vælg eller skriv varen selv').click({ timeout: 5000 });
   await page.locator('#manual-item').waitFor({ timeout: 5000 });
   assert.equal(await page.inputValue('#manual-item'), '');
 });
@@ -1820,10 +1902,9 @@ test('an uncertain photo can be reframed and rescanned without changing the list
   await openDetails(page);
   assert.match(await page.inputValue('#c-name'), /knivblok/i);
   assert.equal(await page.locator('#frame-item').isVisible(), false);
-  await page.getByText('Forkert vare?').click({ timeout: 3000 });
   await page.getByRole('button', { name: 'knivsæt', exact: true }).click({ timeout: 3000 });
   assert.equal(await page.inputValue('#c-name'), 'knivsæt');
-  assert.match(await page.inputValue('#c-query'), /knife set/);
+  assert.match((await searches(page))[0], /knife set/);
   assert.equal(await page.evaluate(() => state.photos[0].dataUrl), original);
   const [first, second] = await page.evaluate(() => window.flow.reads);
   assert.ok(second[0].w < first[0].w * .6 && second[0].h < first[0].h * .6);
@@ -1841,10 +1922,9 @@ test('an uncertain Google answer offers related items without preselecting a pro
     try { await quickIdentification('fixture', null, true); } catch (e) { fail(e); }
   });
   assert.equal(await page.inputValue('#manual-item'), '');
-  await page.getByText('Vælg eller skriv varen selv').click({ timeout: 3000 });
   await page.getByRole('button', { name: 'knivblok', exact: true }).click({ timeout: 3000 });
   assert.equal(await page.inputValue('#c-name'), 'knivblok');
-  assert.match(await page.inputValue('#c-query'), /knife block/);
+  assert.match((await searches(page))[0], /knife block/);
 });
 
 test('photos wait for approval, the same photo never costs two lookups, and the step survives a restart', async t => {
@@ -2009,7 +2089,7 @@ test('an unsure image search hands the photo to the phone model with the hints, 
   const unsure = await attempt({ labels: ['chainsaw carving'], entities: [], hints: ['Figurine', 'Wood carving'] });
   assert.deepEqual([unsure.screen, unsure.vare, unsure.prompts.length], ['confirm', 'træfigurer af aber', 1]);
   assert.match(unsure.prompts[0], /often wrong[\s\S]*chainsaw carving; Figurine; Wood carving/);
-  const sure = await attempt({ labels: ['external hard drive'], entities: [] });
+  const sure = await attempt({ labels: ['external hard drive'], entities: ['External hard drive'] });
   assert.deepEqual([sure.screen, sure.vare, sure.prompts.length], ['confirm', 'ekstern harddisk', 0]);
   const denied = await attempt({ code: '403' });
   assert.deepEqual([denied.screen, denied.vare], ['confirm', 'træfigurer af aber']);
@@ -2083,13 +2163,7 @@ test('two price groups ask the seller, asking prices are cut 10 %, defect items 
   assert.match(await page.innerText('#noprice-guide'), /defekt vare/i);
   await page.evaluate(() => { setStand(state.result, 'Brugt, god stand'); render(); });
   assert.equal(await page.inputValue('#price-input'), '590');
-  await openPriceTools(page);
   await page.locator('#btn-refresh-prices').evaluate(el => el.scrollIntoView());
-  await page.locator('#manual-comp > summary').click();
-  await page.fill('#mc-title', 'Løbesko fra ven');
-  await page.fill('#mc-price', '1.250');
-  await page.click('#btn-add-comp');
-  assert.equal(await page.evaluate(() => state.result.comps.find(c => c.manual).pris), 1250);
 });
 
 test('a known part number without exact matches still gets a price, new goods never pose as used, and RAM facts reach the listings', async t => {
@@ -2269,8 +2343,13 @@ test('a lost answer when publishing on Tradera is told as uncertain, a busy or l
     } }, draft, false);
     const lost = await run('NETWORK');
     const busy = await run('busy');
-    return { lost, busy, toast: document.querySelector('#toast').textContent };
+    const toast = document.querySelector('#toast').textContent;
+    // Tradera uden login må ikke stoppe rækken før eBay.
+    localAi().traderaWindow = async () => {};
+    const away = await traderaByApi({ tradera: async ({ path }) => ({ status: { connected: false }, start: { url: 'https://api.tradera.com/x' } })[path] }, draft, true);
+    return { lost, busy, toast, away };
   });
+  assert.deepEqual(out.away, { loginRequired: true, next: true });
   assert.deepEqual([out.lost, out.busy], [{ unsure: true, next: false }, { next: false }]);
   assert.match(told.join(), /ved ikke, om annoncen blev udgivet/);
   assert.match(out.toast, /travlt/);

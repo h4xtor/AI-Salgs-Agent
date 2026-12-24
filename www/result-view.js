@@ -51,12 +51,6 @@ function priceSign(r) {
     value: r.priceDkk || '',
     oninput: (e) => { const n = Number(e.target.value.replace(/\D/g, '')); e.target.value = n ? String(n) : ''; setPrice(n || 0, { tick: false }); },
   });
-  const pick = (k) => {
-    r.strategy = k;
-    if (r.stats) setPrice(niceDkk(strategyPrice(r.stats, k)), { suggested: true });
-    else persistResult(r);
-    for (const b of document.querySelectorAll('.seg [data-strategy]')) b.setAttribute('aria-pressed', String(b.dataset.strategy === k));
-  };
   return h('section', { class: 'tag-wrap', 'aria-label': 'Salgspris' },
     h('div', { class: 'tag-line' },
       h('div', { class: 'tag' }, h('span', { class: 'tag-hole' }),
@@ -66,9 +60,7 @@ function priceSign(r) {
       h('div', { class: 'stepper' },
         h('button', { 'aria-label': 'Hæv prisen', onclick: () => stepPrice(1) }, '+'),
         h('button', { 'aria-label': 'Sænk prisen', onclick: () => stepPrice(-1) }, '−'))),
-    h('div', { class: 'seg', role: 'group', 'aria-label': 'Hvor hurtigt vil du sælge?' },
-      Object.entries(STRATEGIES).map(([k, s]) => h('button', { 'data-strategy': k, 'aria-pressed': String(r.strategy === k), onclick: () => pick(k) },
-        s.label, r.stats ? h('small', { class: 'seg-price' }, fmt(niceDkk(strategyPrice(r.stats, k))) + ' kr.') : null))));
+    r.stats ? priceSlider(r) : null);
 }
 
 /* ---------- hvorfor denne pris ---------- */
@@ -100,25 +92,44 @@ function priceWarnings(r) {
   ].filter(Boolean);
 }
 
-/** Prisskalaen: fra billigst til dyrest, hvor de fleste ligger, og hvor din pris står. */
+/* ---------- skyd prisen ---------- */
 // Den typiske pris står altid på midten, så den passer til teksten under skalaen.
-const onScale = (v, { min, median, max }) => {
+// Er der kun én pris at gå ud fra, kan der skydes fra det halve til det halvanden gange så dyre.
+const scaleOf = ({ min, median, max }) => max > min ? { min, median, max } : { min: median * 0.5, median, max: median * 1.5 };
+const onScale = (v, stats) => {
+  const { min, median, max } = scaleOf(stats);
   const part = v <= median ? 50 * (v - min) / (median - min || 1) : 50 + 50 * (v - median) / (max - median || 1);
-  return Math.min(100, Math.max(0, part)).toFixed(1) + '%';
+  return Math.min(100, Math.max(0, part));
 };
-function priceRange(s) {
-  if (!(s.max > s.min)) return null;
-  const at = (v) => onScale(v, s);
-  return h('div', { class: 'range' },
-    h('div', { class: 'range-track' }, h('i', { class: 'range-band', style: `left:${at(s.q1)};right:calc(100% - ${at(s.q3)})` }), h('i', { class: 'range-pin', id: 'range-pin' })),
-    h('div', { class: 'range-ends' }, h('span', {}, 'Billigst', h('b', {}, fmt(s.min) + ' kr.')), h('span', {}, 'Typisk', h('b', {}, fmt(s.median) + ' kr.')), h('span', {}, 'Dyrest', h('b', {}, fmt(s.max) + ' kr.'))));
+const priceAt = (part, stats) => {
+  const { min, median, max } = scaleOf(stats);
+  return niceDkk(part <= 50 ? min + (median - min) * part / 50 : median + (max - median) * (part - 50) / 50);
+};
+/** Hvilket tempo prisen svarer til. Er den lave eller høje pris den samme som den typiske, er det et normalt salg. */
+function paceOf(dkk, stats) {
+  const [low, normal, high] = ['under', 'marked', 'over'].map((k) => niceDkk(strategyPrice(stats, k)));
+  return dkk <= low && dkk < normal ? 'under' : dkk >= high && dkk > normal ? 'over' : 'marked';
+}
+
+function priceSlider(r) {
+  const s = r.stats, { min, median, max } = scaleOf(s), at = (v) => onScale(v, s).toFixed(1) + '%';
+  const end = (label, v) => h('span', {}, label, h('b', {}, fmt(v) + ' kr.'));
+  return h('div', { class: 'slide' },
+    h('p', { class: 'slide-pace', id: 'price-pace' }),
+    h('div', { class: 'slide-track' },
+      h('i', { class: 'range-band', style: `left:${at(s.q1)};right:calc(100% - ${at(s.q3)})` }),
+      h('input', { type: 'range', id: 'price-slide', min: '0', max: '100', step: '0.5', 'aria-label': 'Skyd for at ændre prisen',
+        oninput: (e) => { const dkk = priceAt(Number(e.target.value), s); r.strategy = paceOf(dkk, s); setPrice(dkk, { tick: false }); } })),
+    h('div', { class: 'range-ends' }, end('Billigst', min), end('Typisk', median), end('Dyrest', max)));
 }
 
 function paintPrice(r) {
-  const pin = $('#range-pin');
-  if (pin && r.stats) {
-    pin.hidden = !(r.priceDkk > 0);
-    pin.style.left = onScale(r.priceDkk, r.stats);
+  const slide = $('#price-slide');
+  if (slide && r.stats) {
+    if (document.activeElement !== slide || priceAt(Number(slide.value), r.stats) !== r.priceDkk) slide.value = String(onScale(r.priceDkk, r.stats));
+    const pace = STRATEGIES[paceOf(r.priceDkk, r.stats)].label;
+    slide.setAttribute('aria-valuetext', `${fmt(r.priceDkk)} kr., ${pace}`);
+    $('#price-pace').textContent = r.priceDkk > 0 ? pace : 'Skyd til en pris';
   }
   const above = $('#above-new');
   if (above) above.hidden = !(r.priceDkk >= toDkk(r.nypris.pris, r.nypris.valuta));
@@ -130,7 +141,6 @@ function priceWhy(r) {
     h('div', { class: 'card-head' }, h('h2', { class: 'card-title' }, 'Derfor denne pris'),
       h('span', { class: 'trust trust-' + trust.level }, h('i', {}), h('i', {}), h('i', {}), trust.text)),
     h('p', { class: 'stats' }, priceReason(r)),
-    priceRange(r.stats),
     r.nypris ? h('div', { class: 'callout', id: 'above-new', hidden: true }, h('strong', {}, 'Dyrere end fra ny'), `Den koster ${fmt(r.nypris.pris)} kr. hos ${r.nypris.kilde}.`) : null,
     ...priceWarnings(r));
 }
@@ -146,20 +156,16 @@ function noPrice(r) {
   const pickGroup = (key) => h('button', { class: 'btn quiet small', 'data-group': key, onclick: () => choosePriceGroup(r, key) },
     `Ca. ${fmt(quantile(check[key], 0.5))} kr. (${check[key].length} annoncer)`);
   const focusPrice = () => { const el = $('#price-input'); if (el) { el.focus(); el.scrollIntoView({ behavior: 'smooth', block: 'center' }); } };
-  const openManual = () => {
-    const d = $('#manual-comp');
-    if (!d) return;
-    if ($('#price-more')) $('#price-more').open = true;
-    d.open = true; d.scrollIntoView({ behavior: 'smooth', block: 'center' }); $('#mc-title')?.focus();
-  };
+  if (deepSearching) {
+    return h('section', { class: 'notice', id: 'noprice-guide', role: 'status' }, h('strong', {}, 'Søger flere steder…'), 'Jeg leder videre efter priser. Du kan rette annoncen imens.');
+  }
   return h('section', { class: 'notice warn', id: 'noprice-guide' },
     h('strong', {}, check?.reason === 'groups' ? 'To forskellige prisniveauer' : check ? 'Intet sikkert prisforslag' : r.comps.length ? 'Skriv din egen pris' : 'Ingen priser fundet'),
     r.errors?.research || explanation || r.note || 'Skriv din egen pris på skiltet.',
     check?.reason === 'groups' ? h('div', { class: 'row wrap' }, pickGroup('high'), pickGroup('low')) : null,
     r.previousPriceDkk && !r.priceDkk ? h('p', { class: 'hint' }, `Tidligere forslag: ${fmt(r.previousPriceDkk)} kr.`) : null,
     h('div', { class: 'row wrap' },
-      h('button', { class: 'btn small', id: 'btn-focus-price', onclick: focusPrice }, 'Skriv din pris'),
-      h('button', { class: 'btn quiet small', id: 'btn-open-manual-comp', onclick: openManual }, 'Tilføj en pris, du har set')));
+      h('button', { class: 'btn small', id: 'btn-focus-price', onclick: focusPrice }, 'Skriv din pris')));
 }
 
 /* ---------- priser pr. salgsside ---------- */
@@ -197,6 +203,7 @@ function compRow(c, r) {
 function sitePrices(r) {
   if (!r.comps.length && !r.sources) return null;
   const groups = siteGroups(r);
+  const foreign = r.comps.some((c) => c.valuta && c.valuta !== 'DKK');
   const newPrice = r.nypris ? toDkk(r.nypris.pris, r.nypris.valuta) : 0;
   const top = Math.max(newPrice, ...groups.map(g => g.typical), 1);
   const bar = (value) => h('span', { class: 'site-bar', 'aria-hidden': 'true' }, h('i', { style: `width:${Math.max(4, value / top * 100).toFixed(1)}%` }));
@@ -212,48 +219,17 @@ function sitePrices(r) {
   const names = (list) => [...new Set(list.map(([k]) => Market.SITE_NAMES[k] || k))].filter(Boolean).join(', ');
   const silent = names(read.filter(([k, v]) => v.ok && !found.has(siteOf[k] || k))), failed = names(read.filter(([k, v]) => !v.ok && !found.has(siteOf[k] || k)));
   return h('section', { class: 'card sites', id: 'price-source' },
-    h('h2', { class: 'card-title' }, 'Hvad koster den andre steder?'),
+    h('div', { class: 'card-head' }, h('h2', { class: 'card-title' }, 'Hvad koster den andre steder?'),
+      h('button', { class: 'icon-btn', id: 'btn-refresh-prices', 'aria-label': 'Hent priserne igen', onclick: refreshPrices }, glyph('refresh'))),
     ...rows,
     newPrice ? h('div', { class: 'site-row new' }, h('div', { class: 'site-line' }, h('span', { class: 'site-badge site-new' }, glyph('bag')),
       h('span', { class: 'site-name' }, h('strong', {}, 'Fra ny i butik'), h('small', {}, r.nypris.kilde || '')), h('span', { class: 'site-price' }, `${fmt(newPrice)} kr.`), bar(newPrice))) : null,
     silent ? h('p', { class: 'hint' }, 'Ingen fundet på ' + silent + '.') : null,
-    failed ? h('p', { class: 'hint warn-text' }, 'Kunne ikke læse ' + failed + ' lige nu.') : null);
-}
-
-/* ---------- flere prisværktøjer ---------- */
-function manualCompForm(r) {
-  const text = (id, label, extra) => h('div', { class: 'field' }, h('label', { for: id }, label), h('input', { type: 'text', id, ...extra }));
-  return h('details', { class: 'comps', id: 'manual-comp' }, h('summary', {}, 'Tilføj en pris, du har set'),
-    h('div', { class: 'stack inset' },
-      text('mc-title', 'Titel', { placeholder: 'Fx: IKEA kontorstol sort' }),
-      h('div', { class: 'row' }, text('mc-price', 'Pris', { inputmode: 'decimal', placeholder: '250' }),
-        h('div', { class: 'field' }, h('label', { for: 'mc-currency' }, 'Valuta'), h('select', { id: 'mc-currency' }, ['DKK', 'SEK', 'USD', 'EUR', 'GBP', 'NOK'].map((c) => h('option', { value: c }, c))))),
-      text('mc-source', 'Hvor så du den?', { placeholder: 'Fx: Facebook' }),
-      text('mc-url', 'Link (valgfrit)', { placeholder: 'https://…' }),
-      h('button', { class: 'btn quiet small', id: 'btn-add-comp', onclick: addManualComp }, 'Tilføj pris')));
-}
-
-function searchLinks(r) {
-  const { searchQuery: q, searchQueryDa: qDa } = { searchQuery: r.ident.searchQuery || r.name, searchQueryDa: r.ident.searchQueryDa || r.name, ...Market.modelQueries(r.ident) };
-  const da = Market.searchUrls(qDa), en = Market.searchUrls(q);
-  const facebook = 'https://www.facebook.com/marketplace/search/?query=' + encodeURIComponent(qDa);
-  // Sælgeren åbner selv siden. Appen læser ikke Facebook.
-  return h('div', { class: 'link-grid' }, [['dba', 'DBA', da.dba], ['gul', 'GulogGratis', da.gul], ['tradera', 'Tradera', en.tradera], ['ebay', 'eBay', en.ebay.replace('&_ipg=120', '')], ['vinted', 'Vinted', da.vinted], ['facebook', 'Facebook', facebook]]
-    .map(([key, name, href]) => h('a', { class: 'btn quiet small', href, target: '_blank', rel: 'noopener noreferrer', 'aria-label': `Søg selv på ${name}` }, siteBadge(key), name)));
-}
-
-function priceTools(r) {
-  const foreign = r.comps.some((c) => c.valuta && c.valuta !== 'DKK');
-  return h('details', { class: 'more-options', id: 'price-more', open: !r.stats }, h('summary', {}, 'Søg flere priser'), h('div', { class: 'stack' },
-    h('div', { class: 'row' },
-      h('button', { class: 'btn quiet small', id: 'btn-refresh-prices', onclick: refreshPrices }, glyph('refresh'), 'Opdater'),
-      h('button', { class: 'btn quiet small', id: 'btn-deep-search', onclick: deepSearch }, 'Søg grundigt')),
-    h('span', { class: 'field-label' }, 'Søg selv på'), searchLinks(r), manualCompForm(r),
+    failed ? h('p', { class: 'hint warn-text' }, 'Kunne ikke læse ' + failed + ' lige nu.') : null,
     r.ident.webSpecs?.length ? h('details', { class: 'comps' }, h('summary', {}, 'Produktdata med kilder'),
       h('ul', {}, r.ident.webSpecs.map(({ name, value, sources }) => h('li', {}, `${name}: ${value} · `,
         sources.map((url, i) => h('a', { href: url, target: '_blank', rel: 'noopener noreferrer' }, `Kilde ${i + 1} `)))))) : null,
-    foreign ? h('p', { class: 'hint', id: 'fx-hint' }, settings.ratesAt ? `Valutakurser: ${settings.ratesSource || 'ukendt kilde'}, ${settings.ratesAt}.` : 'Fremmed valuta er omregnet med indbyggede ca.-kurser uden dato.') : null,
-    r.deepQueries?.length ? h('p', { class: 'hint' }, `Søgte efter: ${r.deepQueries.join(' · ')}`) : null));
+    foreign ? h('p', { class: 'hint', id: 'fx-hint' }, settings.ratesAt ? `Valutakurser: ${settings.ratesSource || 'ukendt kilde'}, ${settings.ratesAt}.` : 'Fremmed valuta er omregnet med indbyggede ca.-kurser uden dato.') : null);
 }
 
 /* ---------- varen øverst ---------- */
@@ -308,7 +284,7 @@ function sellSection(r, keys) {
     upload.disabled = !n;
     upload.textContent = n ? `Sæt til salg på ${n} ${n === 1 ? 'side' : 'sider'}` : 'Vælg en salgsside';
   };
-  const quick = [['Alle', keys], ...(keys.includes(settings.favourite) ? [['Kun ★ ' + PLATFORMS[settings.favourite].name, [settings.favourite]]] : []), ['Ingen', []]];
+  const quick = [['Alle', keys], ['Ingen', []]];
   const section = h('section', { class: 'card', id: 'sell-where' },
     h('div', { class: 'card-head' }, h('h2', { class: 'card-title' }, 'Hvor skal den sælges?'),
       h('div', { class: 'chip-line', id: 'upload-quick' }, quick.map(([text, on]) => h('button', { type: 'button', class: 'link', onclick: () => {
@@ -319,7 +295,7 @@ function sellSection(r, keys) {
       h('select', { id: 'r-stand', onchange: (e) => { setStand(r, e.target.value); render(); } },
         STAND.map((s) => h('option', { value: s, selected: s === (r.stand || '') }, s || 'Vælg stand'))),
       r.stand ? null : h('span', { class: 'hint warn-text' }, 'Vælg stand. eBay kan ikke fortsætte uden.')),
-    r.ident.itemType === 'vehicle' ? null : shippingChoice(r));
+    ...(r.ident.itemType === 'vehicle' ? [] : [shippingChoice(r), r.shipping === 'afhentning' ? null : packageFields(r)]));
   update();
   return { section, bar: h('div', { class: 'cta-bar' }, upload, h('small', {}, 'Vi udfylder. Du trykker selv Udgiv.')) };
 }
@@ -336,8 +312,7 @@ async function copyText(text, what) {
   toast(ok ? `${what} er kopieret` : 'Kunne ikke kopiere. Hold fingeren på teksten og vælg kopiér.');
 }
 
-function packageFields(r, pf) {
-  if (r.ident.itemType === 'vehicle') return null;
+function packageFields(r) {
   const shownWeight = () => r.packageWeightKg ? String(r.packageWeightKg).replace('.', ',') : '';
   const saveWeight = (e) => {
     const input = e.target.value.trim();
@@ -349,10 +324,10 @@ function packageFields(r, pf) {
     }
     r.packageWeightKg = weight;
     delete r.parcelChoices;
-    $('#change-parcel')?.setAttribute('hidden', '');
+    for (const button of document.querySelectorAll('.change-parcel')) button.hidden = true;
     persistResult(r);
   };
-  const changeParcel = async () => {
+  const changeParcel = async (pf) => {
     if (publishing) return;
     const choice = await askParcel(r, [pf], publishData(pf));
     if (!choice || r !== state.result) return;
@@ -363,47 +338,71 @@ function packageFields(r, pf) {
     render();
   };
   return h('div', { class: 'field' },
-    h('label', { for: 'l-package-weight' }, 'Pakkens vægt i kg (valgfri)'),
+    h('label', { for: 'l-package-weight' }, 'Pakkens vægt i kg'),
     h('input', { type: 'text', inputmode: 'decimal', id: 'l-package-weight', value: shownWeight(), 'aria-describedby': 'shipping-summary', onchange: saveWeight }),
-    ['dba', 'gul'].includes(pf) && h('button', { id: 'change-parcel', class: 'btn quiet small', hidden: !r.parcelChoices?.[pf], onclick: changeParcel }, pf === 'dba' ? 'Skift pakkestørrelse' : 'Skift vægtinterval'),
+    ...['dba', 'gul'].filter(pf => r.listings[pf]).map(pf => h('button', { class: 'btn quiet small change-parcel', 'data-site': pf, hidden: !r.parcelChoices?.[pf], onclick: () => changeParcel(pf) },
+      pf === 'dba' ? 'Skift pakkestørrelse på DBA' : 'Skift vægt på GulogGratis')),
     h('p', { class: 'hint', id: 'shipping-summary' }, (SHIPPING[r.shipping] || SHIPPING.koeber) + '.',
       r.ident.weightKg > 0 ? ` Anslået varevægt: ca. ${Number(r.ident.weightKg).toLocaleString('da-DK')} kg.` : ''));
 }
 
-function listingPanel(pf) {
+/** Sider med præcis samme tekst vises som ét valg. Har sælgeren rettet teksten på én af dem før, står den for sig selv. */
+function textGroups(r) {
+  const groups = new Map();
+  for (const pf of Object.keys(r.listings)) {
+    const { titel, beskrivelse } = r.listings[pf], key = JSON.stringify([PLATFORMS[pf].lang, titel, beskrivelse]);
+    groups.set(key, [...(groups.get(key) || []), pf]);
+  }
+  return [...groups.values()];
+}
+const siteName = (pf) => PLATFORMS[pf].name.replace(' Marketplace', '');
+
+function listingPanel(sites) {
   const r = state.result;
-  const def = PLATFORMS[pf];
-  const l = r.listings[pf];
+  const l = r.listings[sites[0]], { lang } = PLATFORMS[sites[0]];
+  const max = Math.min(...sites.map((pf) => PLATFORMS[pf].maxTitle));
   const priceEl = h('p', { class: 'panel-price', id: 'panel-price' });
   fillPanelPrice(priceEl);
   const counter = h('span', { class: 'counter' });
   const updateCounter = (v) => {
-    counter.textContent = `${v.length} af ${def.maxTitle} tegn`;
-    counter.classList.toggle('over', v.length > def.maxTitle);
+    counter.textContent = `${v.length} af ${max} tegn`;
+    counter.classList.toggle('over', v.length > max);
   };
   updateCounter(l.titel);
+  const edit = (field, value) => { for (const pf of sites) applyDraftEdit(r, pf, field, value); };
   const copyIcon = (label, text, what) => h('button', { class: 'icon-btn', 'aria-label': label, onclick: () => copyText(text(), what) }, icon('copy'));
   return h('div', { class: 'panel', role: 'tabpanel' },
     priceEl,
     r.ident.itemType !== 'vehicle' ? h('p', { class: 'hint warn-text', id: 'panel-price-warn', hidden: r.priceDkk > 0 }, 'Skriv en pris på skiltet, før du sætter varen til salg.') : null,
     h('div', { class: 'field' },
-      h('div', { class: 'field-head' }, h('label', { for: 'l-title' }, `Overskrift (${def.lang})`), counter, copyIcon('Kopiér overskrift', () => l.titel, 'Overskriften')),
-      h('textarea', { id: 'l-title', class: 'title-area', rows: '2', oninput: (e) => { applyDraftEdit(r, pf, 'titel', e.target.value); updateCounter(e.target.value); } }, l.titel)),
+      h('div', { class: 'field-head' }, h('label', { for: 'l-title' }, `Overskrift på ${lang}`), counter, copyIcon('Kopiér overskrift', () => r.listings[sites[0]].titel, 'Overskriften')),
+      h('textarea', { id: 'l-title', class: 'title-area', rows: '2', oninput: (e) => { edit('titel', e.target.value); updateCounter(e.target.value); } }, l.titel)),
     h('div', { class: 'field' },
-      h('div', { class: 'field-head' }, h('label', { for: 'l-desc' }, `Beskrivelse (${def.lang})`), copyIcon('Kopiér beskrivelse', () => l.beskrivelse, 'Beskrivelsen')),
-      h('textarea', { id: 'l-desc', oninput: (e) => { applyDraftEdit(r, pf, 'beskrivelse', e.target.value); } }, l.beskrivelse)),
-    packageFields(r, pf),
-    h('div', { class: 'row' },
-      h('button', { class: 'btn quiet small', onclick: () => copyText(l.titel + '\n\n' + l.beskrivelse, 'Opslaget') }, icon('copy'), 'Kopiér opslag'),
-      r.errors?.listings ? null : h('button', { class: 'btn quiet small', id: 'btn-regenerate-listings', onclick: regenerateListings }, glyph('refresh'), 'Skriv igen')),
-    demo ? null : h('button', { class: 'btn', id: 'btn-publish', onclick: () => publish([pf]) }, icon('out'), `Kun på ${def.name}`));
+      h('div', { class: 'field-head' }, h('label', { for: 'l-desc' }, `Tekst på ${lang}`), copyIcon('Kopiér beskrivelse', () => r.listings[sites[0]].beskrivelse, 'Beskrivelsen')),
+      h('textarea', { id: 'l-desc', oninput: (e) => edit('beskrivelse', e.target.value) }, l.beskrivelse)));
 }
 
-function listingSection(keys) {
-  return h('section', { class: 'card', id: 'listing-text' }, h('h2', { class: 'card-title' }, 'Din annonce'),
-    h('div', { class: 'tabs', role: 'tablist' }, keys.map((k) => h('button', { role: 'tab', 'aria-selected': String(state.tab === k), 'aria-label': PLATFORMS[k].name,
-      onclick: () => { state.tab = k; const y = window.scrollY; render(); window.scrollTo(0, y); } }, siteBadge(k), PLATFORMS[k].name.replace(' Marketplace', '')))),
-    listingPanel(state.tab));
+function showText(pf) {
+  state.tab = pf;
+  const y = window.scrollY;
+  render();
+  window.scrollTo(0, y);
+}
+
+function listingSection() {
+  const r = state.result, groups = textGroups(r);
+  const current = groups.find((sites) => sites.includes(state.tab)) || groups[0];
+  const alone = (sites) => groups.filter((g) => PLATFORMS[g[0]].lang === PLATFORMS[sites[0]].lang).length === 1;
+  const language = (sites) => PLATFORMS[sites[0]].lang.replace(/^./, (c) => c.toUpperCase());
+  return h('section', { class: 'card', id: 'listing-text' },
+    h('div', { class: 'card-head' }, h('h2', { class: 'card-title' }, 'Din annonce'),
+      r.errors?.listings ? null : h('button', { class: 'link', id: 'btn-regenerate-listings', onclick: regenerateListings }, 'Skriv igen')),
+    groups.length > 1 ? h('div', { class: 'tabs', role: 'tablist', 'aria-label': 'Vælg annoncetekst' }, groups.map((sites) => {
+      const names = sites.map(siteName).join(', ');
+      return h('button', { role: 'tab', 'aria-selected': String(sites === current), 'aria-label': names, onclick: () => showText(sites[0]) },
+        h('span', { class: 'badges' }, sites.map(siteBadge)), h('strong', {}, alone(sites) ? language(sites) : names), h('small', {}, alone(sites) ? names : language(sites)));
+    })) : null,
+    listingPanel(current));
 }
 
 function viewResult() {
@@ -413,7 +412,7 @@ function viewResult() {
   if (r.ident.sikkerhed && r.ident.sikkerhed < 0.6) {
     out.push(h('div', { class: 'notice warn' }, h('strong', {}, 'Robotten er usikker på varen'), r.ident.usikkerhed || 'Tjek navnet, før du bruger prisen.'));
   }
-  out.push(priceSign(r), r.stats ? priceWhy(r) : noPrice(r), sitePrices(r), priceTools(r));
+  out.push(priceSign(r), r.stats ? priceWhy(r) : noPrice(r), sitePrices(r));
   if (r.errors?.listings) {
     out.push(h('div', { class: 'notice warn' }, h('strong', {}, 'Annoncerne blev ikke skrevet'), r.errors.listings,
       h('button', { class: 'btn small quiet', onclick: regenerateListings }, 'Skriv annoncerne igen')));
@@ -421,7 +420,7 @@ function viewResult() {
   if (keys.length) {
     if (!keys.includes(state.tab)) state.tab = keys.includes(settings.favourite) ? settings.favourite : keys[0];
     const sell = demo ? null : sellSection(r, keys);
-    out.push(sell?.section || h('div', { class: 'notice' }, 'Prøvetilstand. Du kan rette kladden, men ikke sætte til salg.'), listingSection(keys), sell?.bar);
+    out.push(sell?.section || h('div', { class: 'notice' }, 'Prøvetilstand. Du kan rette kladden, men ikke sætte til salg.'), listingSection(), sell?.bar);
   }
   queueMicrotask(() => { if (state.result === r && screen === 'result') paintPrice(r); });
   return out.filter(Boolean);

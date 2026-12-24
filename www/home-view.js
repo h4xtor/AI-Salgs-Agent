@@ -32,9 +32,8 @@ function photoForm(needsKey) {
       h('div', { class: 'field' },
         h('label', { for: 'f-notes' }, 'Noter til annoncen'),
         h('input', { type: 'text', id: 'f-notes', value: state.notes, placeholder: 'Fx: strømkabel følger med', oninput: (e) => { state.notes = e.target.value; saveDraftForm(); } }))),
-    ...(autoWeb() && quickVision() ? [web, moreOptions(true, 'Andre muligheder', h('button', { class: 'btn quiet small', id: 'btn-run', onclick: runPipeline }, 'Analysér på telefonen'))] : []),
     ...(account.server && quickVision() ? [web, h('p', { class: 'hint' }, 'Google kontrollerer billedet og søger efter varen. Mærkater læses lokalt.')] : account.server ? [visualChoice('home-visual')] : []),
-    autoWeb() && quickVision() ? null : h('button', { class: 'btn go big', id: 'btn-run', onclick: runPipeline, disabled: needsKey }, quickVision() ? 'Analysér på telefonen' : 'Lav annonce'),
+    h('button', { class: 'btn go big', id: 'btn-run', onclick: runPipeline, disabled: needsKey }, quickVision() ? 'Analysér på telefonen' : 'Lav annonce'),
   ];
 }
 
@@ -132,10 +131,6 @@ function viewWorking() {
       h('li', { class: 'step', 'data-step': key, 'data-state': state.steps[key] || 'wait' },
         h('span', { class: 'dot' }), h('span', {}, h('strong', {}, title), h('small', {}, sub))))),
     h('div', { class: 'row' },
-      state.stepSet === 'localSee' ? h('button', { class: 'btn quiet', id: 'manual-now', onclick: () => {
-        cancelLocalRequest(); runId++;
-        fail(new ApiError('manual', 'Du kan fortsætte med de billeder, du allerede har valgt.'));
-      } }, 'Skriv selv') : null,
       h('button', { class: 'btn quiet', id: 'btn-stop', onclick: stopRun }, 'Stop')),
   ].filter(Boolean);
 }

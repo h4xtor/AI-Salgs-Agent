@@ -130,7 +130,7 @@ function phoneMock({ ident, listing, ebay, dba, downloaded, onboarded, legacy, c
 
     console.log('\n[L3] Salgssiderne åbner med den lokale konto');
     await t.page.click('.tabs button:has-text("DBA")');
-    await t.page.click('#btn-publish');
+    await t.page.evaluate(() => { publish([state.tab]); });
     await t.page.selectOption('#parcel-choice', '1');
     await t.page.click('#parcel-use');
     await t.page.waitForFunction(() => window.__pubDone === 1, null, { timeout: 10000 });
@@ -204,6 +204,8 @@ function phoneMock({ ident, listing, ebay, dba, downloaded, onboarded, legacy, c
       await t.page.locator('#c-model').waitFor();
       await t.page.click('#btn-confirm');
       await t.page.waitForSelector('#price-input');
+      // Er der for få annoncer, søger appen selv videre.
+      await t.page.waitForFunction(() => !deepSearching, null, { timeout: 15000 });
       const shown = await t.page.inputValue('#price-input');
       const body = await t.page.locator('#app').innerText();
       ok((await t.page.evaluate(() => window.__fetched)).some((url) => url.includes('Secretlab%20TITAN%20EVO%20gamerstol')), 'DBA-søgning bruger mærke, model og varetype');

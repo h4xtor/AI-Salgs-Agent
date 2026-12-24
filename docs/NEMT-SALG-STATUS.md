@@ -105,3 +105,14 @@ Påmindelse om solgt (ikke hvor siden selv markerer det), forslag om lavere pris
 - Kendt grænse: "16GB 2x" læses som 32 GB.
 
 Prøvet på Galaxy S24 Ultra: åbning, forside, annonceside, indstillinger, tilbage-knappen og prissøgning på fem varer. Ikke prøvet i det nye design: et foto hele vejen til en udfyldt annonce.
+
+## Test-APK 40 (23.12.2026, S24)
+
+- Prisen vælges med en skyder. Tilbage virker kun ved strøg fra skærmens venstre kant.
+- Menuerne til selv at scanne og knappen "Kun på Facebook Marketplace" er fjernet. "Din annonce" vælges efter sprog.
+- Flere fotos vises samlet for telefonens model. Ét løst ord fra Google godtages ikke uden støtte.
+- GulogGratis: "Har du et minut?" og reklamer lukkes. Regninger, login og vinduer, sælgeren selv åbner, bliver stående. Kategorien ventes der op til 20 sekunder på.
+- DBA: et sløret og et skarpt billede i samme felt tælles som ét foto.
+- Fejler Tradera, kan rækken fortsætte til næste salgsside.
+
+Kørt på S24 med tre fotos af et iFixit-sæt: Facebook, DBA, GulogGratis og eBay nåede 100 % uden udgivelse. Tradera er ikke afprøvet med login. Prisen på 300 kr. bygger på 5 DBA-annoncer for forskellige iFixit-sæt, ikke den præcise model.

@@ -126,6 +126,9 @@ electronics|symaskine|symaskin|sewing machine
 electronics|ventilator|fläkt|electric fan, fan
 electronics|vaskemaskine|tvättmaskin|washing machine
 tool|boremaskine|borrmaskin|electric drill, drill, power drill, cordless drill
+tool|værktøjssæt|verktygssats|tool set, tool kit, toolkit, hand tool set, repair kit, repair tool kit, tool roll, set of tools, tools
+tool|skruetrækkersæt|skruvmejselsats|screwdriver set, screwdriver kit, precision screwdriver set, screwdriver bit set, bit driver kit
+tool|bitsæt|bitssats|bit set, drill bit set
 tool|skruetrækker|skruvmejsel|screwdriver
 tool|hammer|hammare|hammer
 tool|sav|såg|saw, hand saw, handsaw

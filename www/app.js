@@ -60,11 +60,6 @@ async function lookupPhoto(photo) {
 }
 const selections = new WeakMap();
 const analysisPhoto = photo => selections.get(photo) || photo;
-function moreOptions(fold, summary, ...children) {
-  if (!fold) return h('div', { class: 'stack' }, ...children);
-  return h('details', { class: 'more-options' }, h('summary', {}, summary),
-    h('div', { class: 'stack' }, ...children));
-}
 function frameButton() {
   const photo = state.photos[0];
   if (!photo || !isLocal() || !quickVision()) return null;
@@ -670,7 +665,10 @@ function comparableDkk(c) {
 
 const DANISH_SOURCES = ['DBA', 'GulogGratis'];
 function pricedPool(comps, target) {
-  const withDkk = comps.map((c) => ({ ...c, dkk: comparableDkk(c) })).filter((c) => c.dkk);
+  const priced = comps.map((c) => ({ ...c, dkk: comparableDkk(c) })).filter((c) => c.dkk > 1);
+  // Annoncer til 1 kr. betyder "kom med et bud", og auktioner starter lavt. De siger intet om prisen.
+  const floor = 0.1 * quantile(priced.map((c) => c.dkk).sort((a, b) => a - b), 0.5);
+  const withDkk = priced.filter((c) => c.type === 'solgt' || c.dkk >= floor);
   // En enkelt brugt annonce siger mere om en brugt vare end mange nye.
   const same = withDkk.filter((c) => c.stand === target);
   const pool = same.length >= (target === 'brugt' ? 1 : 3) ? same : withDkk;
@@ -954,9 +952,10 @@ window.addEventListener('popstate', (e) => {
 window.history.replaceState({ s: 'home' }, '');
 
 /* ---------- swipe-navigation ---------- */
-// Højre-swipe = tilbage. Venstre-swipe på resultatet = næste platformsfane.
-// Androids tilbage-knap kalder appBack() i shell.js. Appen lukkes aldrig ved tilbage eller swipe.
-
+// Swipe skifter mellem menuens tre skærme og mellem annonceteksterne. Kun et swipe helt ude fra venstre kant går tilbage,
+// så man aldrig ryger ud af en vare ved at skyde på prisen. Androids egen tilbage-bevægelse kalder appBack() i shell.js.
+const EDGE = 28;
+const TAB_ORDER = ['overview', 'home', 'settings'];
 let swipeStart = null;
 document.addEventListener('touchstart', (e) => {
   if (e.touches.length !== 1) { swipeStart = null; return; }
@@ -965,19 +964,21 @@ document.addEventListener('touchstart', (e) => {
 }, { passive: true });
 document.addEventListener('touchend', (e) => {
   if (!swipeStart) return;
-  const t = e.changedTouches[0];
-  const dx = t.clientX - swipeStart.x, dy = t.clientY - swipeStart.y;
-  const dt = Date.now() - swipeStart.time;
-  const el = e.target;
+  const start = swipeStart, t = e.changedTouches[0];
   swipeStart = null;
-  if (dt > 700 || Math.abs(dx) < 60 || Math.abs(dx) < 2 * Math.abs(dy)) return;
-  // Kapr ikke vandret scroll eller tryk på interaktive elementer.
-  if (el && el.closest && el.closest('.tabs, .seg, .shots, .comp-list, details.comps, input, textarea, select, button, a')) return;
-  if (dx > 0) { if (screen !== 'home') navigateBack(); }
-  else if (screen === 'result' && state.result) {
-    const keys = Object.keys(state.result.listings || {});
-    const i = keys.indexOf(state.tab);
-    if (i >= 0 && keys.length > 1) { state.tab = keys[(i + 1) % keys.length]; render(); }
+  const dx = t.clientX - start.x, dy = t.clientY - start.y;
+  if (Date.now() - start.time > 700 || Math.abs(dx) < 60 || Math.abs(dx) < 2 * Math.abs(dy)) return;
+  // Felter, skydeknapper og rækker, der selv kan rulle sidelæns, beholder deres eget swipe.
+  if (e.target?.closest?.('input, textarea, select, dialog, .slide, .shots, .recent, .scroll')) return;
+  if (dx > 0 && start.x <= EDGE) { if (screen !== 'home') navigateBack(); return; }
+  const step = dx > 0 ? -1 : 1;
+  if (document.querySelector('.tabbar')) {
+    const next = TAB_ORDER[TAB_ORDER.indexOf(screen) + step];
+    if (next) go(next);
+  } else if (screen === 'result' && e.target?.closest?.('#listing-text')) {
+    const groups = textGroups(state.result);
+    const next = groups[groups.findIndex((sites) => sites.includes(state.tab)) + step];
+    if (next) showText(next[0]);
   }
 }, { passive: true });
 
@@ -1179,6 +1180,8 @@ function showResult(result) {
   saveHistory();
   running = false;
   go('result');
+  // Fandt den almindelige søgning ikke nok, søger appen selv bredere. Sælgeren skal ikke trykke på noget.
+  if (!result.stats && [undefined, 'few', 'spread'].includes(result.priceCheck?.reason) && localAi()?.fetchPage) deepSearch();
 }
 
 function captureConfirmOverrides(ident) {
@@ -1201,10 +1204,6 @@ function captureConfirmOverrides(ident) {
     observedColour: ident.colourEdited ? ident.observedColour : null,
     observedWear: ident.wearEdited ? ident.observedWear : null,
     answers,
-    customSearch: ident.customSearch ? {
-      searchQuery: ident.customSearch.searchQuery ? ident.searchQuery : null,
-      searchQueryDa: ident.customSearch.searchQueryDa ? ident.searchQueryDa : null,
-    } : null,
   };
 }
 
@@ -1238,7 +1237,7 @@ function applyTypeEdit(ident) {
   if (ident.model) return;
   // eBay søger på engelsk, når varen står i navnelisten. Ellers bruges sælgerens eget ord.
   for (const [key, name] of [['searchQuery', known?.en || type], ['searchQueryDa', type]]) {
-    if (!ident.customSearch?.[key]) ident[key] = [ident.maerke, name].filter(Boolean).join(' ');
+    ident[key] = [ident.maerke, name].filter(Boolean).join(' ');
   }
 }
 
@@ -1253,7 +1252,6 @@ function applyConfirmOverrides(ident, ov) {
   if (!ov || !ident) return ident;
   ident.fieldSource ||= {};
   for (const key of ['searchQuery', 'searchQueryDa']) {
-    if (ov.customSearch?.[key] != null) continue;
     if (ov.maerke !== null) ident[key] = replaceQueryTerm(ident[key], ident.maerke, ov.maerke);
     if (ov.model !== null) ident[key] = replaceQueryTerm(ident[key], ident.model, ov.model);
   }
@@ -1284,11 +1282,6 @@ function applyConfirmOverrides(ident, ov) {
   if (ov.observedWear !== null) { ident.observedWear = ov.observedWear; ident.wearEdited = true; }
   if (ov.answers && Object.keys(ov.answers).length) {
     ident.answers = { ...(ident.answers || {}), ...ov.answers };
-  }
-  if (ov.customSearch) {
-    ident.customSearch ||= {};
-    if (ov.customSearch.searchQuery !== null) { ident.searchQuery = ov.customSearch.searchQuery; ident.customSearch.searchQuery = true; }
-    if (ov.customSearch.searchQueryDa !== null) { ident.searchQueryDa = ov.customSearch.searchQueryDa; ident.customSearch.searchQueryDa = true; }
   }
   applyTypeEdit(ident);
   if (ov.itemType) setItemType(ident, ov.itemType);
@@ -1705,6 +1698,27 @@ async function overviewPair(images) {
   } catch { return images.slice(0, 1); }
 }
 
+// Alle fotos samlet i ét billede. Målt på S24 23.12.2026 med tre fotos af et værktøjssæt: 10 sekunder og rigtigt svar,
+// mod 43 sekunder og forkert svar med to løse fotos. OCR og upload bruger stadig de separate fotos.
+async function photoSheet(images) {
+  const cell = 640, gap = 8;
+  const photos = await Promise.all(images.map(async src => {
+    const img = new Image(); img.src = src; await img.decode(); return img;
+  }));
+  const canvas = document.createElement('canvas');
+  canvas.width = cell * 2;
+  canvas.height = cell * Math.ceil(photos.length / 2);
+  const ctx = canvas.getContext('2d');
+  ctx.fillStyle = '#ffffff';
+  ctx.fillRect(0, 0, canvas.width, canvas.height);
+  photos.forEach((img, i) => {
+    const ratio = Math.min((cell - gap) / img.naturalWidth, (cell - gap) / img.naturalHeight);
+    const width = img.naturalWidth * ratio, height = img.naturalHeight * ratio;
+    ctx.drawImage(img, (i % 2) * cell + (cell - width) / 2, (i >> 1) * cell + (cell - height) / 2, width, height);
+  });
+  return [canvas.toDataURL('image/jpeg', 0.85)];
+}
+
 const MATERIAL_DA = {
   wood: 'træ', wooden: 'træ', metal: 'metal', steel: 'stål', 'stainless steel': 'rustfrit stål', aluminium: 'aluminium', aluminum: 'aluminium',
   plastic: 'plast', ceramic: 'keramik', porcelain: 'porcelæn', glass: 'glas', leather: 'læder', fabric: 'stof', textile: 'stof', cotton: 'bomuld',
@@ -1744,11 +1758,15 @@ async function identifyLocal(images, ocr, id, webHints = []) {
   // Den lokale model bliver meget langsom med mange billeder (målt: 1 billede ≈ 1–5 min på en svag CPU, 2+ billeder > 10 min).
   // Send oversigtsfotoet og det bedste mærkatfoto. Den aflæste tekst sendes særskilt.
   const extra = { ...ocrPromptParts(ocr), labelCrop: false, webHints };
-  const compact = lightPhone();
+  const light = lightPhone();
   const views = pickLocalImages(images, ocr);
-  images = compact ? await overviewPair(views) : views;
+  const all = images.slice(0, 6);
+  const sheet = !light && all.length > 1 ? await photoSheet(all).catch(() => null) : null;
+  const compact = light || !!sheet;
+  images = sheet || (light ? await overviewPair(views) : views);
   if (id !== runId) return;
-  extra.paired = compact && views.length > 1 && images[0] !== views[0];
+  extra.sheet = sheet ? all.length : 0;
+  extra.paired = light && views.length > 1 && images[0] !== views[0];
   const parse = (answer) => { const short = readShortAnswer(answer); if (short) return short; try { return extractJson(answer); } catch (e) { return salvageJson(answer); } };
   const ask1 = () => localAsk({ system: compact ? P.SHORT_SYSTEM : P.IDENTIFY_SYSTEM, images, prompt: P.identifyPrompt({ stand: state.stand, notes: state.notes, ...extra, short: compact }), maxTokens: compact ? 140 : 900, temperature: 0.1 });
   const started = Date.now();
@@ -2249,7 +2267,7 @@ function stripEvidence(ident, result, lines) {
   ident.vare = stripTitle(ident, 'da');
 }
 
-function photoMatch({ labels = [], entities = [] }, lines = []) {
+function photoMatch({ labels = [], entities = [], hints = [] }, lines = []) {
   const matches = values => values.filter(label => !/^(wheel|rim|tire|tyre)$/i.test(label))
     .map(label => window.ItemNames.find(label)).filter(item => item && !['kasse', 'pose'].includes(item.da));
   const primary = matches(labels);
@@ -2262,7 +2280,11 @@ function photoMatch({ labels = [], entities = [] }, lines = []) {
   const wear = ['clothing', 'shoes'].includes(known.type) ? Clothing.brand(lines, [...labels, ...entities]) : {};
   const brand = (printed.item || wear.suggestion != null || wear.printed) ? printed.brand || wear.printed || '' : '';
   if (known.da === 'hub' && !brand) return { alternatives };
-  return { known, brand, brandSuggestion: brand ? '' : wear.suggestion || '', strong: !!(primary.length || printed.item), alternatives };
+  // Et enkelt ord fra Google er et gæt, når intet andet i svaret støtter det: et lukket værktøjssæt blev til "loudspeaker".
+  const names = [known.en, known.da, ...labels.filter(label => window.ItemNames.find(label) === known)];
+  const titled = hints.some(title => names.some(name => (' ' + title.toLowerCase() + ' ').includes(' ' + name.toLowerCase() + ' ')));
+  const strong = !!printed.item || (primary.length > 0 && (titled || (secondary.length ? secondary.includes(known) : entities.length > 0)));
+  return { known, brand, brandSuggestion: brand ? '' : wear.suggestion || '', strong, alternatives };
 }
 
 async function quickIdentification(image, ocr, web = false) {
@@ -2508,17 +2530,10 @@ function viewConfirm() {
   const ident = state.pendingIdent;
   if (!ident) return viewHome();
   const wear = Clothing.isWear(ident);
-  const queries = { searchQuery: 'c-query', searchQueryDa: 'c-query-da' };
-  const updateQueries = (prev, next) => {
-    for (const [key, id] of Object.entries(queries)) {
-      if (ident.customSearch?.[key]) continue;
-      ident[key] = replaceQueryTerm(ident[key], prev, next);
-      $('#' + id).value = ident[key];
-    }
-  };
+  const queries = ['searchQuery', 'searchQueryDa'];
+  const updateQueries = (prev, next) => { for (const key of queries) ident[key] = replaceQueryTerm(ident[key], prev, next); };
   const updateType = () => {
     applyTypeEdit(ident);
-    for (const [key, id] of Object.entries(queries)) $('#' + id).value = ident[key];
     $('#c-type').value = ident.itemType;
   };
   const field = (id, label, value, key, hint, extra) => h('div', { class: 'field' },
@@ -2539,7 +2554,6 @@ function viewConfirm() {
         ident.brandSuggestion = '';
         updateType();
       }
-      if (queries[key]) { ident.customSearch ||= {}; ident.customSearch[key] = true; }
     } }),
     extra || null,
     hint ? h('span', { class: 'hint' }, hint) : null);
@@ -2599,9 +2613,7 @@ function viewConfirm() {
           ident.brandSuggestion = '';
           ident.detailConflicts = (ident.detailConflicts || []).filter((c) => c !== 'brand');
           if (prev) updateQueries(prev, opt);
-          else for (const key of Object.keys(queries)) {
-            if (!ident.customSearch?.[key]) ident[key] = [opt, replaceQueryTerm(ident[key], opt, '')].filter(Boolean).join(' ');
-          }
+          else for (const key of queries) ident[key] = [opt, replaceQueryTerm(ident[key], opt, '')].filter(Boolean).join(' ');
           applyTypeEdit(ident);
           const inp = $('#c-brand');
           if (inp) inp.value = opt;
@@ -2633,15 +2645,9 @@ function viewConfirm() {
             render();
           } }, '×'))),
         state.photos.length < MAX_PHOTOS ? h('button', { class: 'shot-add', id: 'btn-confirm-camera', onclick: () => { state.rerunAfterPhoto = false; $('#file-camera').click(); } }, h('span', {}, icon('plus'), h('br'), 'Tilføj foto')) : null),
-      quickVision() && state.photosDirty ? h('button', { class: 'btn go', onclick: reanalyzeFromConfirm }, 'Læs billeder igen') : null,
-      moreOptions(quickVision(), 'Forkert vare?',
-        frameButton(), itemChoices(ident),
-        h('div', { class: 'row' },
-        state.photos.length < MAX_PHOTOS ? h('button', { class: 'btn quiet small', id: 'btn-confirm-gallery', onclick: () => $('#file-gallery').click() }, icon('image'), 'Vælg fra galleri') : null,
-        quickVision() && state.photosDirty ? null : h('button', { class: state.photosDirty ? 'btn small' : 'btn quiet small', id: 'btn-reanalyze', onclick: reanalyzeFromConfirm }, 'Læs billeder igen'))),
-      state.photosDirty ? h('p', { class: 'hint' }, 'Billederne er ændret. Tryk på “Læs billeder igen”. Dine rettelser bliver.') :
-        state.photos.some(p => canEnlarge(photoReads.get(p))) ?
-          h('p', { class: 'hint' }, 'Prøv “Læs billeder igen” for at forstørre små fotos med svært læsbar tekst.') : null,
+      itemChoices(ident),
+      h('button', { class: state.photosDirty ? 'btn go' : 'btn quiet small', id: 'btn-reanalyze', onclick: () => reanalyzeFromConfirm() }, glyph('refresh'), 'Scan igen'),
+      state.photosDirty ? h('p', { class: 'hint' }, 'Billederne er ændret. Tryk på “Scan igen”. Dine rettelser bliver.') : null,
       ident.itemType === 'vehicle' ? h('div', { class: 'notice warn' }, h('strong', {}, 'Køretøjer'), 'Skriv årgang og kilometer herunder. De betyder mest for prisen. Appen kan ikke udfylde DBA Motor og Bilbasen endnu.') : null,
       ident.webNote && !relayAvailable() ? h('p', { class: 'hint' }, ident.webNote) : null,
       field('c-name', 'Varen', ident.vare, 'vare'),
@@ -2677,10 +2683,7 @@ function viewConfirm() {
         h('input', { type: 'text', id: 'c-notes', value: state.notes, placeholder: 'Fx: følger med strømkabel, mål eller tilbehør', oninput: (e) => { state.notes = e.target.value; saveDraftForm(); } })),
       questions.some(Boolean) ? h('h2', { class: 'section-title' }, 'Robotten mangler') : null,
       ...questions,
-      field('c-query', 'Søgeord (eBay)', ident.searchQuery, 'searchQuery'),
-      field('c-query-da', 'Søgeord til manuelt opslag på DBA', ident.searchQueryDa, 'searchQueryDa'),
       state.photos.length ? visualChoice('c-visual', state.visualRequested) : null,
-      (ident.ocr && ident.ocr.text) || ident.labelText ? h('details', { class: 'comps' }, h('summary', {}, 'Tekst, robotten læste på billedet'), h('p', { class: 'hint', style: 'padding:0 16px 12px;white-space:pre-wrap' }, (ident.ocr && ident.ocr.text) || ident.labelText)) : null,
       )),
       h('div', { class: 'confirm-cta' }, h('button', { class: 'btn go', id: 'btn-confirm', onclick: () => {
         ident.vare = String(ident.vare || '').trim(); ident.model = String(ident.model || '').trim(); ident.maerke = String(ident.maerke || '').trim();
@@ -2805,22 +2808,17 @@ function viewError() {
       uncertain && relayAvailable() ? h('button', { class: 'btn quiet', id: 'retake-main',
         onclick: () => state.photos.length < MAX_PHOTOS ? $('#file-retake').click() : go('home') },
         icon('camera'), state.photos.length < MAX_PHOTOS ? 'Tag nyt hovedfoto' : 'Vælg et andet hovedfoto') : null,
-      moreOptions(uncertain, 'Vælg eller skriv varen selv',
       e.alternatives?.length ? itemChoices(null, e.alternatives) : null,
       state.stepSet === 'localSee' && state.photos.length && ['manual', 'analysis-timeout', 'parse', 'loadfail', 'localgen'].includes(e.kind)
-        ? h('div', { class: 'field' }, h('label', { for: 'manual-item' }, 'Hvad vil du sælge?'),
-          h('input', { id: 'manual-item', type: 'text', maxlength: 80, placeholder: 'Skriv et par ord om varen' }),
-          h('button', { class: 'btn go', id: 'btn-manual-item', onclick: manualItem }, 'Fortsæt med mine billeder'),
-          needsModel ? h('button', { class: 'btn quiet', onclick: () => runPipeline() }, 'Prøv AI igen') : null) : null),
-      moreOptions(uncertain, 'Andre muligheder',
+        ? h('div', { class: 'field' }, h('label', { for: 'manual-item' }, 'Hvad er det?'),
+          h('input', { id: 'manual-item', type: 'text', maxlength: 80, placeholder: 'Fx værktøjssæt' }),
+          h('button', { class: 'btn go', id: 'btn-manual-item', onclick: manualItem }, 'Fortsæt')) : null,
       restricted ? h('button', { class: 'btn go', onclick: () => { state.photos = []; saveDraft(); go('home'); } }, 'Tag billede af en anden vare') : needsModel
         ? h('button', { class: 'btn go', onclick: () => openModelScreen('home') }, 'Åbn AI-model')
         : needsSettings
           ? h('button', { class: 'btn go', onclick: () => go('settings') }, 'Åbn indstillinger')
-          : h('button', { class: 'btn go', onclick: () => (state.stepSet === 'localPrice' ? runLocalPriceAndWrite() : runPipeline({ fromConfirm: state.forceConfirm })) }, e.suggestion ? 'Analysér på telefonen' : 'Prøv igen'),
-      e.detail && !relayAvailable() ? h('p', { class: 'hint' }, 'Teknisk: ' + e.detail) : null,
-      h('button', { class: 'btn quiet', onclick: async () => { try { await navigator.clipboard.writeText(errorReport()); toast('Fejlrapporten er kopieret'); } catch (x) { toast('Kunne ikke kopiere'); } } }, icon('copy'), 'Kopiér fejlrapport'),
-      h('button', { class: 'btn quiet', onclick: () => go('home') }, 'Tilbage til billederne'))),
+          : e.alternatives ? null : h('button', { class: uncertain ? 'btn quiet' : 'btn go', id: 'btn-retry', onclick: () => (state.stepSet === 'localPrice' ? runLocalPriceAndWrite() : runPipeline({ fromConfirm: state.forceConfirm, web: autoWeb() })) }, 'Prøv igen'),
+      e.detail && !relayAvailable() ? h('p', { class: 'hint' }, 'Teknisk: ' + e.detail) : null),
   ];
 }
 
@@ -2975,23 +2973,27 @@ function confirmTraderaPublish(d, images) {
 // Tradera's own API. Returns null when the relay is not running, so the browser route is used instead.
 async function traderaByApi(relay, d, hasNext) {
   const call = (path, data = {}) => relay.tradera({ path, data });
+  // Går det galt hos Tradera, skal de næste salgssider stadig kunne åbnes.
+  const skip = why => {
+    if (!hasNext) toast(why);
+    return hasNext && window.confirm(why + '\n\nGå videre til næste salgsside?');
+  };
   let connected, sent = false;
   try { connected = (await call('status')).connected; } catch { return null; }
   try {
     if (!connected) {
       const { url } = await call('start');
-      window.alert('Tradera åbner i browseren. Log ind, som du plejer (fx Google eller e-mail), og godkend at Salgsassistent må oprette annoncer for dig. Tryk på X, når der står "Tradera er forbundet".');
+      window.alert('Tradera åbner i browseren. Skriv brugernavn og adgangskode til Tradera, og tryk på Tillåt. Google-login virker ikke her. Luk siden på X, når der står "Tradera er forbundet".');
       await localAi().traderaWindow({ url });
-      if (!(await call('status')).connected) { toast('Tradera blev ikke forbundet. Prøv igen.'); return { next: false }; }
+      if (!(await call('status')).connected) return { loginRequired: true, next: skip('Tradera blev ikke forbundet.') };
     }
     const images = d.images.filter(s => s.startsWith('data:image/jpeg;base64,')).slice(0, 10).map(s => s.slice(23));
     const { categories } = await call('categories', { query: d.title });
     if (!images.length || !categories.length) {
-      toast(images.length ? 'Tradera fandt ingen kategori. Ret titlen og prøv igen.' : 'Billederne kunne ikke sendes til Tradera.');
-      return { next: false };
+      return { next: skip(images.length ? 'Tradera fandt ingen kategori. Ret titlen og prøv igen.' : 'Billederne kunne ikke sendes til Tradera.') };
     }
     const choice = await askTradera(call, d, categories);
-    if (!choice) return { next: false };
+    if (!choice) return { next: skip('Tradera er sprunget over.') };
     toast('Sender annoncen til Tradera …');
     const ready = await call('prepare', { title: d.title, description: d.description, priceSek: d.priceSek, ...choice, images });
     if (await confirmTraderaPublish(d, ready.images)) {
@@ -2999,14 +3001,14 @@ async function traderaByApi(relay, d, hasNext) {
       catch (e) {
         if (['login', 'busy'].includes(e?.code)) throw e; // afvist, så intet er udgivet
         window.alert('Jeg fik ikke svar fra Tradera og ved ikke, om annoncen blev udgivet. Se under dine annoncer på Tradera, før du prøver igen.');
-        return { unsure: true, next: false };
+        return { unsure: true, next: hasNext && window.confirm('Gå videre til næste salgsside?') };
       }
       sent = true;
       toast('Annoncen er sendt til Tradera.');
     } else toast('Annoncen blev ikke udgivet.');
   } catch (e) {
-    toast(e?.code === 'login' ? 'Log ind på Tradera igen.' : e?.code === 'busy' ? 'Tradera har travlt lige nu. Annoncen er gemt. Prøv igen om et par minutter.' : (e?.message || 'Tradera svarede ikke. Prøv igen.'));
-    return { next: false };
+    const why = e?.code === 'login' ? 'Log ind på Tradera igen.' : e?.code === 'busy' ? 'Tradera har travlt lige nu. Annoncen er gemt. Prøv igen om et par minutter.' : (e?.message || 'Tradera svarede ikke. Prøv igen.');
+    return { next: skip(why) };
   }
   return { published: sent, next: hasNext && window.confirm('Gå til næste markedsplads?') };
 }
@@ -3104,7 +3106,7 @@ async function publish(sites) {
           if (screen === 'result') render();
         } else {
           r.parcelChoices = { ...r.parcelChoices, ...choice };
-          if (r.parcelChoices[state.tab]) $('#change-parcel')?.removeAttribute('hidden');
+          for (const button of document.querySelectorAll('.change-parcel')) button.hidden = !r.parcelChoices[button.dataset.site];
           persistResult(r);
         }
       }
@@ -3187,35 +3189,6 @@ async function refreshPrices() {
   } finally { refreshingPrices = false; }
 }
 
-// Manuel sammenligning: brugeren indtaster en pris, de selv har set på en anden
-// salgsside (fx Tradera/Vinted, hvor automatisk søgning ikke er tilladt).
-// Indtastningen er brugerens eget udsagn, markeres "Manuelt tilføjet" og tæller
-// med i prislejet for varetyper, der kan bruge manuelt indtastede priser.
-function addManualComp() {
-  const r = state.result;
-  if (!r) return;
-  const title = String($('#mc-title')?.value || '').trim();
-  const currency = $('#mc-currency')?.value || 'DKK';
-  const price = Market.parsePrice(String($('#mc-price')?.value || '').trim() + ' ' + currency)?.value;
-  const source = String($('#mc-source')?.value || '').trim() || 'Manuel';
-  const url = String($('#mc-url')?.value || '').trim();
-  if (!title) { toast('Skriv en titel på sammenligningen.'); return; }
-  if (!Number.isFinite(price) || price <= 0) { toast('Skriv en pris større end 0.'); return; }
-  if (url && !/^https:\/\//.test(url)) { toast('Link skal starte med https:// – eller lad feltet være tomt.'); return; }
-  r.comps ||= [];
-  r.comps.push({
-    kilde: source, titel: title, pris: price, valuta: currency, url,
-    // Stand sælgerens egen stand: sammenligningen er brugerens udsagn om en
-    // tilsvarende vare og skal tælle med i prislejet (review #47).
-    stand: r.target, type: 'udbudt',
-    match: r.ident.model ? 'model' : 'similar', manual: true, id: 'manual-' + Date.now(),
-  });
-  reassessPrice(r);
-  persistResult(r);
-  render();
-  toast(r.priceCheck ? 'Manuel sammenligning tilføjet' : 'Sammenligning tilføjet – prislejet er opdateret');
-}
-
 // Dyb søgning: flere søgeords-varianter på tværs af alle kilder, runde for runde.
 // Langommere end "Opdater priser", men giver flere sammenligninger og et bedre
 // prisleje. Sælgerens valgte pris og redigeringer bevares.
@@ -3226,8 +3199,7 @@ async function deepSearch() {
   const queries = [...new Set([r.ident.searchQuery, r.ident.searchQueryDa, r.ident.model].filter((q) => q && String(q).trim()))].slice(0, 3);
   if (!queries.length) { toast('Ingen søgeord at søge dybt på.'); return; }
   deepSearching = true;
-  const btn = $('#btn-deep-search');
-  if (btn) { btn.disabled = true; btn.textContent = 'Søger…'; }
+  if (screen === 'result') render();
   const manual = (r.comps || []).filter((c) => c.manual);
   const all = [];
   const sources = {};
@@ -3266,14 +3238,12 @@ async function deepSearch() {
     r.errors ||= {};
     r.errors.research = '';
     persistResult(r);
-    if (state.result === r && screen === 'result') render();
-    toast(`Søgningen er færdig: ${r.comps.length} sammenligninger`);
+    toast(r.stats ? 'Prisen er fundet.' : 'Søgningen er færdig.');
   } catch (e) {
     if (state.result === r) toast((e && e.message) || 'Dyb søgning fejlede. De seneste priser vises stadig.');
   } finally {
     deepSearching = false;
-    const b = $('#btn-deep-search');
-    if (b) { b.disabled = false; b.textContent = 'Søg grundigt'; }
+    if (state.result === r && screen === 'result') render();
   }
 }
 

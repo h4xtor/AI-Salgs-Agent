@@ -208,11 +208,14 @@ input[type=checkbox]:checked::before { transform: translateX(20px); }
 .seg button { min-height: 48px; padding: 5px 4px; border: 0; border-radius: 13px; background: transparent; color: var(--ink-soft); font-weight: 650; font-size: .93rem; line-height: 1.2; cursor: pointer; }
 .seg .seg-price { display: block; margin-top: 1px; font-size: .84rem; font-weight: 600; font-variant-numeric: tabular-nums; }
 .seg button[aria-pressed="true"] { background: var(--card); color: var(--ink); box-shadow: 0 1px 4px #16213a2b; font-weight: 800; }
-.tabs { display: flex; gap: 7px; margin: 0 -18px; padding: 2px 18px 4px; overflow-x: auto; scrollbar-width: none; }
-.tabs::-webkit-scrollbar { display: none; }
-.tabs button { flex: 0 0 auto; display: flex; align-items: center; gap: 8px; min-height: 48px; padding: 0 15px 0 7px; border: 0; border-radius: 16px; background: var(--fill); font-weight: 650; cursor: pointer; }
-.tabs button[aria-selected="true"] { background: var(--ink); color: #fff; }
-.tabs .site-badge { width: 34px; height: 34px; font-size: .72rem; border-radius: 11px; }
+.tabs { display: grid; grid-template-columns: repeat(auto-fit, minmax(94px, 1fr)); gap: 8px; }
+.tabs button { display: grid; justify-items: center; align-content: start; gap: 3px; min-height: 92px; padding: 12px 6px 10px; border: 2px solid transparent; border-radius: 18px; background: var(--fill); line-height: 1.2; text-align: center; cursor: pointer; }
+.tabs button[aria-selected="true"] { background: var(--card); border-color: var(--ink); }
+.tabs strong { font-size: 1rem; overflow-wrap: anywhere; }
+.tabs small { font-size: .78rem; color: var(--ink-soft); overflow-wrap: anywhere; }
+.badges { display: flex; justify-content: center; margin-bottom: 3px; }
+.tabs .site-badge { width: 28px; height: 28px; font-size: .6rem; border-radius: 11px; box-shadow: 0 0 0 2px var(--card); }
+.tabs .site-badge + .site-badge { margin-left: 2px; }
 
 /* ---------- salgssidernes mærker ---------- */
 .site-badge { display: grid; place-items: center; flex: none; width: 42px; height: 42px; border-radius: 14px; background: #64708a; color: #fff; font-size: .86rem; font-weight: 800; letter-spacing: -.03em; }
@@ -305,10 +308,16 @@ input[type=checkbox]:checked::before { transform: translateX(20px); }
 .trust-3 i, .trust-2 i:nth-child(-n+2), .trust-1 i:first-child { opacity: 1; }
 .trust-2 { background: #fff1c7; color: #6b4a00; }
 .trust-1 { background: var(--warn-bg); color: #8a3520; }
-.range { display: grid; gap: 10px; padding-top: 12px; }
-.range-track { position: relative; height: 12px; border-radius: 99px; background: var(--fill); }
-.range-band { position: absolute; top: 0; bottom: 0; min-width: 12px; border-radius: 99px; background: #9fd3b9; }
-.range-pin { position: absolute; top: 50%; width: 26px; height: 26px; margin: -13px 0 0 -13px; border-radius: 50%; background: var(--tag); border: 4px solid var(--card); box-shadow: 0 0 0 2px var(--ink); transition: left .2s; }
+.slide { display: grid; gap: 8px; padding: 14px 18px 16px; border-radius: 22px; background: var(--card); box-shadow: var(--shadow); }
+.slide-pace { text-align: center; font-weight: 800; font-size: 1.1rem; }
+.slide-track { position: relative; height: 56px; }
+.slide-track::before, .range-band { content: ''; position: absolute; top: 22px; height: 12px; border-radius: 99px; }
+.slide-track::before { left: 0; right: 0; background: var(--fill); }
+.range-band { min-width: 12px; background: #9fd3b9; }
+#price-slide { position: absolute; left: -10px; top: 0; width: calc(100% + 20px); height: 56px; min-height: 0; margin: 0; padding: 0; border: 0; background: none; appearance: none; -webkit-appearance: none; touch-action: pan-y; cursor: grab; }
+#price-slide::-webkit-slider-runnable-track { height: 56px; background: none; }
+#price-slide::-webkit-slider-thumb { -webkit-appearance: none; width: 64px; height: 48px; margin-top: 4px; border: 0; border-radius: 17px; box-shadow: 0 0 0 2px var(--ink), 0 5px 12px #16213a40;
+  background: var(--tag) url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 40 24' fill='none' stroke='%2316213a' stroke-width='3' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='m13 6-6 6 6 6M27 6l6 6-6 6'/%3E%3C/svg%3E") center / 38px no-repeat; }
 .range-ends { display: grid; grid-template-columns: repeat(3, 1fr); font-size: .84rem; color: var(--ink-soft); }
 .range-ends span:nth-child(2) { text-align: center; }
 .range-ends span:last-child { text-align: right; }
@@ -335,9 +344,6 @@ input[type=checkbox]:checked::before { transform: translateX(20px); }
 .comp-title a { display: inline-block; max-width: 100%; overflow: hidden; text-overflow: ellipsis; vertical-align: bottom; color: inherit; text-decoration-color: #9aa7c0; text-underline-offset: 3px; }
 .comp-meta { grid-column: 1 / -1; color: var(--ink-soft); font-size: .84rem; }
 .comp-price { font-weight: 750; white-space: nowrap; font-variant-numeric: tabular-nums; }
-.link-grid { display: grid; grid-template-columns: 1fr 1fr; gap: 8px; }
-.link-grid .btn { width: 100%; justify-content: start; padding: 0 9px; min-height: 52px; }
-.link-grid .site-badge { width: 34px; height: 34px; font-size: .72rem; border-radius: 11px; }
 
 /* ---------- annonce: sæt til salg ---------- */
 #upload-quick { gap: 0; margin-right: -8px; }

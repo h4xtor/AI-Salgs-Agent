@@ -154,10 +154,5 @@ function photoCollection() {
       h('button', { class: 'btn quiet small', id: 'btn-camera', onclick: () => $('#file-camera').click() }, icon('camera'), 'Tag et mere'),
       h('button', { class: 'btn quiet small', id: 'btn-gallery', onclick: () => $('#file-gallery').click() }, icon('image'), 'Galleri')) : null,
     visionNotice(),
-    h('button', { class: 'btn go big', id: 'finish-photos', onclick: approvePhotos }, 'Find varen'),
-    moreOptions(true, 'Stand og noter',
-      h('select', { id: 'f-stand', 'aria-label': 'Stand', onchange: e => { state.stand = e.target.value; saveDraftForm(); } },
-        STAND.map(s => h('option', { value: s, selected: s === state.stand }, s || 'Vælg stand'))),
-      h('input', { id: 'f-notes', 'aria-label': 'Noter', placeholder: 'Fx tilbehør eller små ridser', value: state.notes,
-        oninput: e => { state.notes = e.target.value; saveDraftForm(); } })));
+    h('button', { class: 'btn go big', id: 'finish-photos', onclick: approvePhotos }, 'Find varen'));
 }
