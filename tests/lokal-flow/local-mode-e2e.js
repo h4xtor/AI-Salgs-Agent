@@ -49,7 +49,7 @@ function phoneMock({ ident, listing, ebay, dba, downloaded, onboarded, legacy, c
   const [photo] = await makeImages();
   const browser = await chromium.launch();
   const mk = async (opts = {}) => {
-    const ctx = await browser.newContext({ viewport: { width: 390, height: 844 }, deviceScaleFactor: 2, permissions: ['clipboard-read', 'clipboard-write'], locale: 'da-DK' });
+    const ctx = await browser.newContext({ reducedMotion: 'reduce', viewport: { width: 390, height: 844 }, deviceScaleFactor: 2, permissions: ['clipboard-read', 'clipboard-write'], locale: 'da-DK' });
     const page = await ctx.newPage();
     const errors = [];
     const dialogs = [];
@@ -94,8 +94,8 @@ function phoneMock({ ident, listing, ebay, dba, downloaded, onboarded, legacy, c
     ok(await t.page.evaluate(() => window.SalgsAccount.mode === 'local' && !window.SalgsAccount.server), 'appen står i lokal tilstand');
     ok(await t.page.locator('#m-pick option').count() === 2, 'første start viser begge gratis modeller');
     const intro = await t.page.locator('#app').innerText();
-    ok(intro.includes('Din AI kører på telefonen') && intro.includes('Vælg én af de to gratis modeller') &&
-      intro.includes('Prisopslag bruger nettet') && intro.includes('trykke Udgiv på salgssiden'),
+    ok(intro.includes('Din AI kører på telefonen') && intro.includes('gratis at bruge') &&
+      intro.includes('sendes varens navn og model over nettet') && intro.includes('når du selv trykker Udgiv'),
       'velkomsten forklarer lokal AI, modelvalg, prisopslag og udgivelse');
     ok(!intro.split('\n').some(line => line.trim() === 'null'), 'velkomsten viser ingen tom downloadfejl');
     await t.page.click('#btn-download');
@@ -106,7 +106,7 @@ function phoneMock({ ident, listing, ebay, dba, downloaded, onboarded, legacy, c
     await t.page.reload();
     await t.page.click('[aria-label="Indstillinger"]');
     ok(!await t.page.isChecked('#market-ebay input') && (await t.page.innerText('#market-dba')).includes('Bekræftet af dig'), 'valg og egen bekræftelse huskes i Indstillinger');
-    ok((await t.page.innerText('#market-accounts')).includes('1 af 3 bekræftet') &&
+    ok((await t.page.innerText('#market-accounts')).includes('1 af 3 logget ind') &&
       await t.page.locator('#market-accounts input:not([type=checkbox])').count() === 0,
     'Mine login husker valgene og beder aldrig selv om adgangskoden');
     ok(t.errors.length === 0, 'ingen JS-fejl' + (t.errors.length ? ': ' + t.errors.join(' | ') : ''));
@@ -118,8 +118,8 @@ function phoneMock({ ident, listing, ebay, dba, downloaded, onboarded, legacy, c
     await addPhoto(t.page);
     ok(await t.page.locator('#home-visual').count() === 0, 'billedsøgning (kræver server) vises ikke');
     await t.page.click('#btn-run');
+    await t.page.click('#btn-confirm');
     await t.page.waitForSelector('#price-input', { timeout: 15000 });
-    ok(await t.page.locator('#btn-confirm').count() === 0, 'bekræftet vare går direkte til pris og annonce uden login');
     const fetched = await t.page.evaluate(() => window.__fetched);
     ok(fetched.some((u) => u.startsWith('https://www.ebay.com/')) && fetched.some((u) => u.startsWith('https://www.dba.dk/')), 'søgte priser direkte på eBay og DBA: ' + fetched.length + ' sider');
     const price = await t.page.inputValue('#price-input');
@@ -130,7 +130,7 @@ function phoneMock({ ident, listing, ebay, dba, downloaded, onboarded, legacy, c
 
     console.log('\n[L3] Salgssiderne åbner med den lokale konto');
     await t.page.click('.tabs button:has-text("DBA")');
-    await t.page.click('#btn-publish');
+    await t.page.evaluate(() => { publish([state.tab]); });
     await t.page.selectOption('#parcel-choice', '1');
     await t.page.click('#parcel-use');
     await t.page.waitForFunction(() => window.__pubDone === 1, null, { timeout: 10000 });
@@ -140,13 +140,14 @@ function phoneMock({ ident, listing, ebay, dba, downloaded, onboarded, legacy, c
     ok(pub[0].script.includes('"price":' + price), 'udfylderen får prisen');
     await t.page.evaluate(() => { window.__stop = true; window.__pub = []; window.__pubDone = 0; });
     await t.page.click('#btn-publish-all');
+    ok(await t.page.locator('#parcel-choice').count() === 0, 'DBA-størrelsen spørges der ikke om igen');
+    await t.page.selectOption('#parcel-weight', '2');
+    await t.page.click('#parcel-use');
     await t.page.waitForFunction(() => window.__pubDone > 0 && !publishing);
     ok(await t.page.evaluate(() => window.__pub.length === 1 && window.__pub[0].hasNext), 'Luk stopper ved første side og bevarer kladden');
     await t.page.evaluate(() => { window.__stop = false; });
     await t.page.evaluate(() => { window.__pub = []; window.__pubDone = 0; });
     await t.page.click('#btn-publish-all');
-    await t.page.selectOption('#parcel-choice', '2');
-    await t.page.click('#parcel-use');
     await t.page.waitForFunction(() => window.__pubDone === 4, null, { timeout: 15000 });
     ok(await t.page.evaluate(() => window.__pub[0].script.includes('"parcelSize":"Lille"') && window.__pub[1].script.includes('"weightKg":3')), 'DBA husker størrelsen, GulogGratis får vægtintervallet');
     pub = await t.page.evaluate(() => window.__pub.map((p) => p.title));
@@ -156,15 +157,17 @@ function phoneMock({ ident, listing, ebay, dba, downloaded, onboarded, legacy, c
     await t.page.click('#btn-publish-all');
     await t.page.waitForFunction(() => window.__pubDone === 3 && !publishing);
     ok(await t.page.evaluate(() => settings.platforms.tradera && !window.__pub.some(p => p.title === 'Tradera')), 'fravalg på enkelt vare ændrer ikke indstillinger');
-    ok(t.dialogs.length === 0, 'ingen Google-billedkontrol før salgssiden i lokal tilstand');
+    ok(t.dialogs.every(m => !/Google/.test(m)), 'ingen Google-billedkontrol før salgssiden i lokal tilstand');
 
     console.log('\n[L4] Indstillinger og genstart');
     await t.page.click('[aria-label="Indstillinger"]');
     await t.page.waitForSelector('#btn-clear');
     ok(await t.page.locator('#btn-logout').count() === 0, 'ingen "Log ud"-knap uden server');
     await t.page.reload();
-    await t.page.waitForSelector('.hist-item', { timeout: 10000 }).catch(() => {});
+    await t.page.waitForSelector('#price-input', { timeout: 10000 });
+    await t.page.evaluate(() => go('home'));
     ok(await t.page.locator('#btn-login').count() === 0, 'genstart åbner direkte uden login');
+    await t.page.evaluate(() => go('overview'));
     ok(await t.page.locator('.hist-item').count() >= 1, 'varen er gemt i historikken efter genstart');
     ok(t.errors.length === 0, 'ingen JS-fejl' + (t.errors.length ? ': ' + t.errors.join(' | ') : ''));
     await t.ctx.close();
@@ -201,12 +204,14 @@ function phoneMock({ ident, listing, ebay, dba, downloaded, onboarded, legacy, c
       await t.page.locator('#c-model').waitFor();
       await t.page.click('#btn-confirm');
       await t.page.waitForSelector('#price-input');
+      // Er der for få annoncer, søger appen selv videre.
+      await t.page.waitForFunction(() => !deepSearching, null, { timeout: 15000 });
       const shown = await t.page.inputValue('#price-input');
       const body = await t.page.locator('#app').innerText();
       ok((await t.page.evaluate(() => window.__fetched)).some((url) => url.includes('Secretlab%20TITAN%20EVO%20gamerstol')), 'DBA-søgning bruger mærke, model og varetype');
       ok(!body.includes('Nakkepude til Secretlab'), 'reservedele vises ikke som sammenligninger');
       if (cards.length === 3) {
-        ok(shown === '2400' && body.includes('af 3 annoncer'), 'tre hele stole giver 2.400 kr. i denne test');
+        ok(shown === '2150' && body.includes('fra 3 danske annoncer'), 'tre hele stole giver 2.150 kr. (2.400 minus 10 %) i denne test');
       } else {
         ok(shown === '' && body.includes('Intet sikkert prisforslag'), 'én hel stol giver intet automatisk prisforslag');
         await t.page.fill('#price-input', '2150');

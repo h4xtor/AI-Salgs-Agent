@@ -2,7 +2,7 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { DatabaseSync } from 'node:sqlite';
 import { readFileSync } from 'node:fs';
-import worker, { reserve } from './worker.mjs';
+import worker, { reserve, webHints } from './worker.mjs';
 
 test('one shared budget for 900 distinct requests, no charge on replay, next month resets', async () => {
   const db = new DatabaseSync(':memory:');
@@ -20,4 +20,12 @@ test('one shared budget for 900 distinct requests, no charge on replay, next mon
 test('reject unsigned requests before looking up device or accessing Vision', async () => {
   const response = await worker.fetch(new Request('https://test.invalid/web', { method: 'POST' }), {});
   assert.equal(response.status, 401);
+});
+
+test('hints keep low-scored entities and page titles without markup, and tolerate an empty answer', () => {
+  assert.deepEqual(webHints({
+    webEntities: [{ description: 'Three wise monkeys', score: 0.41 }, { score: 0.9 }],
+    pagesWithMatchingImages: [{ pageTitle: '<b>Three wise</b> monkeys &amp; stand | eBay' }, {}],
+  }), ['Three wise monkeys', 'Three wise monkeys stand | eBay']);
+  assert.deepEqual(webHints({}), []);
 });

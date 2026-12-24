@@ -62,7 +62,10 @@ Elektronik og hvidevarer > Computere > Bærbare computere og laptops: bærbar co
 Elektronik og hvidevarer > Computere > Stationære computere: stationær computer
 Elektronik og hvidevarer > Computere > Skærme: computerskærm
 Elektronik og hvidevarer > Computere > Computertilbehør: tastatur, computermus, printer
-Elektronik og hvidevarer > Computere > Netværk: router
+Elektronik og hvidevarer > Computere > Netværk: router, netværksswitch
+Elektronik og hvidevarer > Computere > Computerdele: RAM-modul, grafikkort, processor, bundkort
+Elektronik og hvidevarer > Computere > Harddiske og lagring: harddisk, ekstern harddisk, SSD, ekstern SSD
+Elektronik og hvidevarer > Telefoner og telefontilbehør > Tilbehør til mobiltelefoner: powerbank
 Elektronik og hvidevarer > Lyd og billede > TV: fjernsyn
 Elektronik og hvidevarer > Lyd og billede > Høretelefoner: hovedtelefoner, øretelefoner
 Elektronik og hvidevarer > Lyd og billede > Højttalere: højttaler
@@ -78,7 +81,7 @@ Elektronik og hvidevarer > Videospil og konsoller > Gaming-udstyr: spilcontrolle
 Elektronik og hvidevarer > Videospil og konsoller > Spil: videospil
 Elektronik og hvidevarer > Personlig pleje: hårtørrer
 Elektronik og hvidevarer > Andet elektronik: oplader, strømforsyning, ledning
-Have og renovering > Værktøj: boremaskine, skruetrækker, hammer, sav, rundsav, stiksav, vinkelsliber, skruenøgle, tang, værktøjskasse, stige, økse, sækkevogn
+Have og renovering > Værktøj: boremaskine, værktøjssæt, skruetrækkersæt, bitsæt, skruetrækker, hammer, sav, rundsav, stiksav, vinkelsliber, skruenøgle, tang, værktøjskasse, stige, økse, sækkevogn
 Have og renovering > Have og gårdhave > Plæneklippere: plæneklipper
 Have og renovering > Have og gårdhave > Havemøbler: havestol, havebord
 Have og renovering > Have og gårdhave > Markiser og parasoller: parasol
@@ -182,8 +185,24 @@ Dyr og udstyr > Bure: fuglebur
     return items.split(', ').map((item) => [item.toLowerCase(), path.split(' > ')]);
   }));
 
+  // Aflæst på rigtige annoncer på dba.dk 22.12.2026. Står typen ikke her, vælger sælgeren selv det sidste led.
+  const WEAR = {
+    Dame: { path: 'Dametøj', shoes: 'Damesko', kjole: 'Kjoler', jeans: 'Jeans', bukser: 'Bukser og shorts', shorts: 'Bukser og shorts', leggings: 'Bukser og shorts',
+      trøje: 'Sweatre og strik', cardigan: 'Sweatre og strik', skjorte: 'Skjorter og bluser', bluse: 'Skjorter og bluser', 't-shirt': 'T-shirts',
+      jakke: 'Jakker og frakker', frakke: 'Jakker og frakker', dunjakke: 'Jakker og frakker' },
+    Herre: { path: 'Herretøj', shoes: 'Herresko', jeans: 'Jeans til mænd', skjorte: 'Skjorter', 't-shirt': 'T-shirts og toppe',
+      trøje: 'Sweatre og strik', cardigan: 'Sweatre og strik', jakkesæt: 'Jakkesæt' },
+  };
+
   /** Kategoristien for en dansk varetype, ellers for gruppen. Tom liste, når vi ikke ved det. */
-  const find = (typeDa, group) => paths.get(String(typeDa || '').trim().toLowerCase()) || GROUPS[group] || [];
+  function find(typeDa, group, gender) {
+    const type = String(typeDa || '').trim().toLowerCase();
+    const path = paths.get(type) || GROUPS[group] || [];
+    const wear = WEAR[gender];
+    if (!wear) return path;
+    if (group === 'shoes') return path.length === 2 ? [...path, wear.shoes] : path;
+    return group === 'clothing' && path.length < 2 ? ['Mode og skønhed', wear.path, wear[type]].filter(Boolean) : path;
+  }
 
   const api = { find, paths, GROUPS };
   if (typeof module !== 'undefined' && module.exports) module.exports = api;

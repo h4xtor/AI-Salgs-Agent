@@ -22,7 +22,7 @@ kitchen|kaffemaskine|kaffebryggare|coffee maker, coffee machine
 kitchen|espressomaskine|espressomaskin|espresso machine
 kitchen|elkedel|vattenkokare|electric kettle, kettle
 kitchen|brødrister|brödrost|toaster
-kitchen|mikrobølgeovn|mikrovågsugn|microwave oven, microwave
+kitchen|mikrobølgeovn|mikrovågsugn|microwave oven, microwave, mikroovn
 kitchen|blender|mixer|blender
 kitchen|røremaskine|köksmaskin|stand mixer, mixer, food processor
 kitchen|airfryer|airfryer|air fryer
@@ -81,6 +81,15 @@ electronics|ekstern harddisk|extern hårddisk|external hard drive, external hard
 electronics|ekstern SSD|extern SSD|external ssd, portable ssd, external solid state drive
 electronics|SSD|SSD|solid state drive, ssd
 electronics|harddisk|hårddisk|hard drive, hard disk, hdd
+electronics|RAM-modul|RAM-minne|RAM module, RAM memory, RAM stick, memory module, computer memory, random access memory
+electronics|grafikkort|grafikkort|graphics card, video card, gpu
+electronics|processor|processor|processor, computer processor, cpu
+electronics|bundkort|moderkort|motherboard, mainboard
+electronics|netværksswitch|nätverksswitch|network switch, ethernet switch
+electronics|powerbank|powerbank|power bank, portable charger
+electronics|projektor|projektor|projector, video projector
+electronics|termostat|termostat|thermostat
+electronics|babyalarm|babyvakt|baby monitor
 electronics|mobiltelefon|mobiltelefon|smartphone, phone, mobile phone, cell phone
 electronics|tablet|surfplatta|tablet computer, tablet
 electronics|bærbar computer|bärbar dator|laptop, laptop computer, notebook computer
@@ -94,7 +103,7 @@ electronics|hub|hubb|hub, smart home hub
 electronics|USB-hub|USB-hubb|USB hub
 electronics|fjernsyn|tv|television, tv
 electronics|fjernbetjening|fjärrkontroll|remote control
-electronics|hovedtelefoner|hörlurar|headphones, headset
+electronics|hovedtelefoner|hörlurar|headphones, headset, høretelefoner, høretelefon
 electronics|øretelefoner|öronsnäckor|earbuds, earphones
 electronics|højttaler|högtalare|speaker, loudspeaker, bluetooth speaker
 electronics|forstærker|förstärkare|audio amplifier, amplifier, receiver
@@ -105,7 +114,7 @@ electronics|kameraobjektiv|kameraobjektiv|camera lens, lens
 electronics|videokamera|videokamera|camcorder, video camera
 electronics|spillekonsol|spelkonsol|game console, console, video game console
 electronics|spilcontroller|spelkontroll|game controller, controller, gamepad
-electronics|smartwatch|smartklocka|smartwatch, smart watch
+electronics|smartwatch|smartklocka|smartwatch, smart watch, smartur
 electronics|oplader|laddare|charger, phone charger, adapter
 electronics|strømforsyning|nätaggregat|power supply
 electronics|ledning|kabel|cable, cord, power cord
@@ -117,6 +126,9 @@ electronics|symaskine|symaskin|sewing machine
 electronics|ventilator|fläkt|electric fan, fan
 electronics|vaskemaskine|tvättmaskin|washing machine
 tool|boremaskine|borrmaskin|electric drill, drill, power drill, cordless drill
+tool|værktøjssæt|verktygssats|tool set, tool kit, toolkit, hand tool set, repair kit, repair tool kit, tool roll, set of tools, tools
+tool|skruetrækkersæt|skruvmejselsats|screwdriver set, screwdriver kit, precision screwdriver set, screwdriver bit set, bit driver kit
+tool|bitsæt|bitssats|bit set, drill bit set
 tool|skruetrækker|skruvmejsel|screwdriver
 tool|hammer|hammare|hammer
 tool|sav|såg|saw, hand saw, handsaw
@@ -129,13 +141,21 @@ tool|værktøjskasse|verktygslåda|toolbox
 tool|stige|stege|ladder
 tool|økse|yxa|axe
 tool|højtryksrenser|högtryckstvätt|pressure washer
-clothing|jakke|jacka|jacket, blazer
+clothing|jakke|jacka|jacket
+clothing|blazer|kavaj|blazer, suit jacket
+clothing|cardigan|kofta|cardigan
+clothing|bluse|blus|blouse
+clothing|tanktop|linne|tank top
+clothing|crop top|crop top|crop top, cropped top
+clothing|leggings|leggings|leggings, tights
+clothing|buksedragt|jumpsuit|jumpsuit, romper
+clothing|vest|väst|vest, waistcoat, gilet
 clothing|frakke|kappa|coat
 clothing|dunjakke|dunjacka|puffer jacket
-clothing|trøje|tröja|sweater, pullover, jumper, cardigan
+clothing|trøje|tröja|sweater, pullover, jumper
 clothing|hættetrøje|huvtröja|hoodie, sweatshirt
 clothing|t-shirt|t-shirt|t-shirt, tshirt, tee
-clothing|skjorte|skjorta|shirt, blouse
+clothing|skjorte|skjorta|shirt
 clothing|kjole|klänning|dress
 clothing|nederdel|kjol|skirt
 clothing|bukser|byxor|trousers, pants

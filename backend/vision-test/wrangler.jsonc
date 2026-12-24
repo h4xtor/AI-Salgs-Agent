@@ -1,0 +1,11 @@
+// Vision relay. VISION_KEY is a secret that already lives on the worker: never write it here.
+{
+  "name": "aisalg-vision-test",
+  "main": "worker.mjs",
+  "compatibility_date": "2026-03-01",
+  "compatibility_flags": ["nodejs_compat"],
+  "workers_dev": true,
+  "d1_databases": [
+    { "binding": "DB", "database_name": "aisalg-vision-test", "database_id": "36711106-7f79-4793-964b-231190daddeb" }
+  ]
+}
